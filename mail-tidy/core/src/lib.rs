@@ -1,0 +1,292 @@
+//! Mail logic with no UI and no way to change mail. `jmap` reads Fastmail and
+//! `gmail` reads Gmail; both produce a `Mailbox`, and everything after is shared.
+
+pub mod analyze;
+pub mod gmail;
+pub mod google;
+pub mod jmap;
+pub mod phishing;
+pub mod sample;
+pub mod urlscan;
+mod web;
+
+use chrono::{DateTime, Utc};
+use phishing::{Auth, Body};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// One message, reduced to what the suggestions need. Its text is read only when
+/// `phishing::to_read` picks it, and then only `Body` is kept.
+#[derive(Clone, Debug, Default)]
+pub struct Message {
+    pub id: String,
+    /// Fastmail's web address needs it. Empty for Gmail.
+    pub thread_id: String,
+    pub from_name: String,
+    /// Lowercased. Empty when the message has no usable From address.
+    pub from_email: String,
+    pub subject: String,
+    pub preview: String,
+    pub received_at: DateTime<Utc>,
+    pub unread: bool,
+    pub pinned: bool,
+    pub answered: bool,
+    /// Sent to a list: has a List-Unsubscribe or List-Id header, or Gmail
+    /// sorted it into Promotions.
+    pub bulk: bool,
+    /// In Trash now, so she (or a rule) deleted it.
+    pub trashed: bool,
+    /// In a folder other than Inbox or Archive, so it was put away on purpose.
+    pub filed: bool,
+    /// In Spam now. Kept out of everything except the search for real mail there.
+    pub spam: bool,
+    pub auth: Auth,
+    /// Where answers would go, if it is a plain address. Otherwise empty.
+    pub reply_to: String,
+    /// The name or subject had characters that hide or reorder text.
+    pub hidden_text: bool,
+    /// None unless the message's text was read.
+    pub body: Option<Body>,
+}
+
+/// People whose mail must never be suggested for deletion. Lowercased.
+#[derive(Clone, Debug, Default)]
+pub struct People {
+    pub contacts: HashSet<String>,
+    pub written_to: HashSet<String>,
+}
+
+impl People {
+    pub(crate) fn know(&self, email: &str) -> bool {
+        self.contacts.contains(email) || self.written_to.contains(email)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Fastmail,
+    Gmail,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Mailbox {
+    pub provider: Provider,
+    pub account: String,
+    /// Names the account in web addresses: Fastmail's account id, or the Gmail address.
+    pub web_account: String,
+    /// Kept mail, Trash and Spam, told apart by `trashed` and `spam`.
+    pub messages: Vec<Message>,
+    pub people: People,
+    /// Messages matching the scan, including any beyond the scan limit.
+    pub total: usize,
+    /// Things the person should know about how complete this scan was.
+    pub notices: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub provider: Provider,
+    pub account: String,
+    pub sample: bool,
+    pub generated_at: DateTime<Utc>,
+    pub scanned: usize,
+    pub total: usize,
+    pub notices: Vec<String>,
+    /// Deleting habits are measured from this date. None: too little in Trash.
+    pub habits_since: Option<DateTime<Utc>>,
+    pub read_known: Vec<ReadItem>,
+    pub read_check: Vec<ReadItem>,
+    /// Several signs of a scam. Never shown as mail from someone she knows.
+    pub read_suspicious: Vec<ReadItem>,
+    /// Mail in Spam that looks genuine.
+    pub spam_rescues: Vec<ReadItem>,
+    pub delete_groups: Vec<DeleteGroup>,
+    pub rules: Vec<RuleIdea>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReadItem {
+    /// Names the message when the window asks to open it. None if it can't be opened.
+    pub id: Option<String>,
+    /// Never sent to the window, which may only ask for an address by `id`.
+    #[serde(skip)]
+    pub web_address: Option<String>,
+    pub from_name: String,
+    pub from_email: String,
+    pub subject: String,
+    pub preview: String,
+    pub received_at: DateTime<Utc>,
+    pub reasons: Vec<String>,
+    /// Sites it links to that nothing here could vouch for. Offered to URLScan.
+    pub sites: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Basis {
+    /// She deletes most of what this sender sends.
+    Usually,
+    /// She deletes a fair share of it.
+    Sometimes,
+    /// Her deleting says nothing, but there is a lot of it. A question, not a
+    /// recommendation: it may be her favorite newsletter.
+    Volume,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DeleteGroup {
+    pub from_name: String,
+    pub from_email: String,
+    /// Messages that could go. Never includes anything held back.
+    pub count: usize,
+    /// Since `habits_since`: how many she deleted, out of how many arrived.
+    pub deleted: usize,
+    pub arrived: usize,
+    pub oldest: DateTime<Utc>,
+    pub newest: DateTime<Utc>,
+    pub basis: Basis,
+    pub held_back: usize,
+    pub held_reasons: Vec<String>,
+    pub samples: Vec<Sample>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Sample {
+    pub subject: String,
+    pub received_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleAction {
+    Trash,
+    Folder,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RuleIdea {
+    pub from_name: String,
+    pub from_email: String,
+    /// Pasted into the mail service's search bar to create a rule.
+    pub search: String,
+    pub action: RuleAction,
+    pub recent_count: usize,
+    pub basis: Basis,
+    pub reason: String,
+}
+
+/// The address if it is a plain one, otherwise empty. Senders write their own
+/// From line, and addresses go into searches, so anything that could change a
+/// search is dropped.
+pub(crate) fn clean_address(raw: &str) -> String {
+    let e = raw.trim().to_lowercase();
+    let ok = |s: &str, extra: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    match e.split_once('@') {
+        Some((user, domain)) if ok(user, "._+-=&'/") && !user.starts_with('-') && ok(domain, ".-") => e,
+        _ => String::new(),
+    }
+}
+
+pub(crate) const MAX_NAME: usize = 200;
+pub(crate) const MAX_SUBJECT: usize = 400;
+pub(crate) const MAX_PREVIEW: usize = 600;
+
+/// Text a sender wrote, made safe to show, copy or hand to another program:
+/// one line, no longer than `max`, with nothing in it a person couldn't see.
+/// Hidden characters are how instructions for an AI assistant are smuggled in.
+pub(crate) fn clean_text(raw: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut length = 0;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if length == max {
+            break;
+        }
+        let last = out.chars().next_back();
+        let keep = match c {
+            c if c.is_control() || c.is_whitespace() => {
+                if last.is_some_and(|l| l != ' ') {
+                    out.push(' ');
+                    length += 1;
+                }
+                continue;
+            }
+            // Joiners shape emoji and some scripts, but mean nothing beside plain letters.
+            '\u{200C}' | '\u{200D}' => last.is_some_and(shaped_by_joiners) && chars.peek().copied().is_some_and(shaped_by_joiners),
+            // Choose between text and emoji style. A run of them can carry hidden data.
+            '\u{FE0E}' | '\u{FE0F}' => last.is_some_and(|l| !is_invisible(l)),
+            c => !is_invisible(c),
+        };
+        if keep {
+            out.push(c);
+            length += 1;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn shaped_by_joiners(c: char) -> bool {
+    !c.is_ascii() && (!is_invisible(c) || c == '\u{FE0F}')
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// Whether text has characters whose only use in a name or subject is to
+/// mislead: ones that reverse the text, and invisible copies of plain letters.
+/// Zero-width spaces don't count, because ordinary newsletters are full of them.
+pub(crate) fn has_hidden_text(raw: &str) -> bool {
+    /// The flags of England, Scotland and Wales end in up to six invisible letters and an end mark.
+    const LONGEST_FLAG: usize = 7;
+    let mut allowed = 0;
+    raw.chars().any(|c| match c {
+        '\u{1F3F4}' => {
+            allowed = LONGEST_FLAG;
+            false
+        }
+        '\u{E0000}'..='\u{E007F}' if allowed > 0 => {
+            allowed -= 1;
+            false
+        }
+        '\u{202D}' | '\u{202E}' | '\u{E0000}'..='\u{E007F}' => true,
+        _ => {
+            allowed = 0;
+            false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_characters_are_removed_and_text_stays_on_one_line() {
+        assert_eq!(clean_text(" Hi\r\nthere\u{1b}[31m ", 99), "Hi there [31m");
+        assert_eq!(clean_text("in\u{200B}voice\u{202E}fdp\u{2066}\u{E0041}\u{FEFF}", 99), "invoicefdp");
+        assert_eq!(clean_text("a\u{200D}b", 99), "ab");
+        assert_eq!(clean_text("x\u{FE0F}\u{FE0F}\u{FE01}y", 99), "x\u{FE0F}y");
+        assert_eq!(clean_text("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn emoji_and_other_scripts_survive() {
+        for text in ["\u{1F469}\u{200D}\u{1F373} soup", "\u{2764}\u{FE0F}\u{200D}\u{1F525}", "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}", "Grüße, 東京"] {
+            assert_eq!(clean_text(text, 99), text);
+        }
+    }
+
+    #[test]
+    fn hidden_text_is_noticed_but_flags_and_padding_are_not() {
+        assert!(has_hidden_text("Hello\u{E0049}\u{E0067}") && has_hidden_text("cod\u{202E}exe"));
+        assert!(!has_hidden_text("\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} wins"));
+        assert!(has_hidden_text(&format!("\u{1F3F4}{}", "\u{E0041}".repeat(20))));
+        assert!(!has_hidden_text("Sale\u{200B}\u{200C}\u{A0}"));
+    }
+}

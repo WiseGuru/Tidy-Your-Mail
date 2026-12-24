@@ -1,0 +1,4 @@
+# Google's client file: never commit one
+client_secret*.json
+.code-audit/
+/mail-tidy.zip

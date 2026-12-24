@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mail Tidy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="who">
+    <h1>Mail Tidy</h1>
+    <p id="account">Opening…</p>
+  </div>
+  <div class="top-actions">
+    <button id="rescan" class="quiet" hidden>Check mail again</button>
+    <button id="disconnect" class="quiet" hidden>Disconnect</button>
+    <button id="open-connect" class="main" hidden>Connect your mail</button>
+  </div>
+</header>
+
+<div class="desk">
+  <nav aria-label="Sections">
+    <button data-view="read"><span>Read these</span><b id="n-read"></b></button>
+    <button data-view="go"><span>Could go</span><b id="n-go"></b></button>
+    <button data-view="rules"><span>Keep it tidy</span><b id="n-rules"></b></button>
+  </nav>
+  <main id="main" tabindex="-1">
+    <div id="notices"></div>
+    <div id="view"></div>
+  </main>
+</div>
+
+<dialog id="connect-dialog" aria-labelledby="connect-title">
+  <form id="connect-form" method="dialog">
+    <h2 id="connect-title">Connect your mail</h2>
+    <p>The app asks for read-only access. It can look at mail, but not change it. It reads the text of a message only when something about it looks suspicious.</p>
+    <fieldset class="pick">
+      <legend>Mail service</legend>
+      <label><input type="radio" name="service" value="fastmail" checked> Fastmail</label>
+      <label><input type="radio" name="service" value="gmail"> Gmail</label>
+    </fieldset>
+
+    <div id="for-fastmail">
+      <ol>
+        <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
+        <li>Under Connected apps &amp; API tokens, click Manage API tokens, then New API token.</li>
+        <li>For the type, choose JMAP. Then choose read-only access, with Email and Contacts included. Leave Email submission off.</li>
+        <li>Copy the token and paste it here.</li>
+      </ol>
+      <label class="field" for="token">Fastmail token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+    </div>
+
+    <div id="for-gmail" hidden>
+      <ol>
+        <li>In Google Cloud, open your project and check that the Gmail API and People API are turned on.</li>
+        <li>Under Google Auth Platform, open Audience. If the project is in Testing, add your Gmail address as a test user.</li>
+        <li>Open Clients and create one with the type Desktop app.</li>
+        <li>Download its JSON file and choose it here.</li>
+        <li>Click Connect and sign in on the page that opens. If Google says it hasn't verified the app, choose Advanced to continue.</li>
+      </ol>
+      <label class="field" for="client-file">Google client file</label>
+      <input id="client-file" type="file" accept=".json,application/json">
+    </div>
+
+    <label class="field" for="limit">How much mail to read</label>
+    <select id="limit"></select>
+    <p id="connect-error" class="error" role="alert"></p>
+    <div id="waiting" class="notice" role="status" hidden>
+      <p>Finish signing in with Google in your browser.</p>
+      <button type="button" id="copy-link" class="quiet">Copy the link if no page opened</button>
+    </div>
+    <div class="row">
+      <button type="button" id="connect-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="connect-go" class="main">Connect</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="check-dialog" aria-labelledby="check-title">
+  <form id="check-form" method="dialog">
+    <h2 id="check-title">Check this site?</h2>
+    <p><span id="check-address" class="search"></span></p>
+    <p>URLScan.io, a separate service, will learn this address and may open the site to look at it. The site may notice the visit.</p>
+    <p>Only the address above is sent. The rest of the link and the message stay on this computer. The app asks URLScan to keep the scan private.</p>
+    <div id="check-key" hidden>
+      <label class="field" for="urlscan-key">URLScan API key</label>
+      <input id="urlscan-key" type="password" autocomplete="off" spellcheck="false">
+      <p>You only need to add this once. To get a key, make an account at urlscan.io.</p>
+    </div>
+    <p id="check-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="check-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="check-go" class="main">Check site</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" role="status"></div>
+<script src="sample-report.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

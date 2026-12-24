@@ -1,0 +1,12 @@
+{
+  "name": "mail-tidy",
+  "private": true,
+  "version": "0.3.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "cargo test --manifest-path core/Cargo.toml",
+    "sample": "cargo run --quiet --manifest-path core/Cargo.toml --example sample_report > ui/sample-report.js"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}

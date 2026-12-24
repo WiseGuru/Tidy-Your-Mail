@@ -1,0 +1,129 @@
+//! Invented mail, so the app can be tried without anyone's account.
+
+use crate::*;
+use chrono::Duration;
+
+struct Sender {
+    name: &'static str,
+    email: &'static str,
+    count: i64,
+    every_days: i64,
+    first_days_ago: i64,
+    /// Of every ten that arrived in the last 45 days, how many she deleted.
+    deletes: i64,
+    /// Kept in a folder of its own.
+    filed: bool,
+    subjects: &'static [&'static str],
+}
+
+const LISTS: &[Sender] = &[
+    Sender { name: "DealDrop Daily", email: "deals@dealdrop.example", count: 142, every_days: 1, first_days_ago: 0, deletes: 9, filed: false,
+        subjects: &["Today only: 60% off everything", "Last chance! Doors close at midnight", "We saved this deal for you", "Flash sale starts NOW"] },
+    Sender { name: "Harbor Lane Shoes", email: "hello@harborlane.example", count: 64, every_days: 3, first_days_ago: 2, deletes: 7, filed: false,
+        subjects: &["New arrivals for winter", "Boots are back in stock", "Your feet will thank you", "Extra 20% off sale styles"] },
+    Sender { name: "Pawprint Pantry", email: "news@pawprintpantry.example", count: 41, every_days: 4, first_days_ago: 1, deletes: 8, filed: false,
+        subjects: &["Treats worth begging for", "Stock up and save on kibble", "Meet our pet of the month", "Your order has shipped"] },
+    Sender { name: "Meadow Kitchen Recipes", email: "weekly@meadowkitchen.example", count: 38, every_days: 7, first_days_ago: 3, deletes: 0, filed: false,
+        subjects: &["Five soups for a cold week", "The lemon cake everyone asks about", "Weeknight dinners in 30 minutes"] },
+    Sender { name: "Sunny Shores Travel", email: "offers@sunnyshores.example", count: 27, every_days: 6, first_days_ago: 5, deletes: 4, filed: false,
+        subjects: &["Cruises from $399", "Escape the cold", "Beach getaways under $500"] },
+    Sender { name: "StepCount Weekly", email: "digest@stepcount.example", count: 22, every_days: 7, first_days_ago: 220, deletes: 0, filed: false,
+        subjects: &["Your week in steps", "You missed your goal", "A new badge is waiting"] },
+    Sender { name: "Rosewood Garden Club", email: "list@rosewoodgardenclub.example", count: 18, every_days: 9, first_days_ago: 4, deletes: 0, filed: true,
+        subjects: &["Meeting notes", "Seed swap this Saturday", "Winter pruning tips"] },
+];
+
+type One = (&'static str, &'static str, &'static str, &'static str, i64, bool, bool);
+
+/// name, address, subject, preview, days ago, unread, from a list
+const SINGLES: &[One] = &[
+    ("Nora Whitfield", "nora@whitfield.example", "Christmas dinner plans", "We're thinking 4 o'clock at our place. Could you bring the rolls again? The kids are asking.", 1, true, false),
+    ("June Abernathy", "june.abernathy@neighbors.example", "Spare key", "Found your spare key in my coat pocket! I'll drop it by tomorrow if you're home.", 4, true, false),
+    ("Theo Whitfield", "theo@whitfield.example", "Photos from the recital", "Here are the ones that came out best. The third one is my favorite.", 9, true, false),
+    ("Larkspur Dental", "frontdesk@larkspurdental.example", "Please confirm your appointment", "You have a cleaning on Tuesday, January 5 at 10:20 am. Reply or call to confirm.", 3, true, true),
+    ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your December statement is available. Sign in from our website or app to view it.", 6, true, true),
+    ("Cedar Valley Security", "alert@cedar-valley-verify.example", "Unusual activity: act within 24 hours", "Your account will be closed unless you confirm your details using the link below.", 2, true, false),
+    ("Theo Whitfield", "theo.whitfield@quick-mail.example", "Quick favor", "Are you free? I need some gift cards today and can't talk. I'll pay you back.", 2, true, false),
+    ("Theo Whitfield", "theo@whitfield.example", "New phone number", "Got a new phone, so here's my new number. The old one stops working on Friday.", 8, true, false),
+    ("Grand Prize Center", "winner@grand-prize.example", "You have been selected", "Claim your reward today.", 1, true, false),
+    ("Martin Oduya", "martin.oduya@example.net", "Question about the piano", "Hello, I saw your notice at the library. Is the piano still available?", 5, true, false),
+];
+/// Senders whose address failed the mail service's check.
+const FORGED: &[&str] = &["alert@cedar-valley-verify.example", "winner@grand-prize.example"];
+/// Subjects of the messages above that landed in Spam.
+const IN_SPAM: &[&str] = &["New phone number", "You have been selected"];
+
+pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
+    let mut messages = Vec::new();
+    for s in LISTS {
+        for i in 0..s.count {
+            let subject = s.subjects[(i as usize) % s.subjects.len()];
+            messages.push(Message {
+                id: format!("{}-{i}", s.email),
+                from_name: s.name.into(),
+                from_email: s.email.into(),
+                subject: subject.into(),
+                preview: "View this email in your browser.".into(),
+                received_at: now - Duration::days(s.first_days_ago + i * s.every_days) - Duration::minutes(i * 37 % 600),
+                bulk: true,
+                trashed: i * s.every_days < 45 && i % 10 < s.deletes,
+                filed: s.filed,
+                auth: Auth::Pass,
+                ..Default::default()
+            });
+        }
+    }
+    for (i, &(name, email, subject, preview, days, unread, bulk)) in SINGLES.iter().enumerate() {
+        messages.push(Message {
+            id: format!("one-{i}"),
+            from_name: name.into(),
+            from_email: email.into(),
+            subject: subject.into(),
+            preview: preview.into(),
+            received_at: now - Duration::days(days) - Duration::hours(i as i64),
+            unread,
+            bulk,
+            auth: if FORGED.contains(&email) { Auth::Fail } else { Auth::Pass },
+            spam: IN_SPAM.contains(&subject),
+            ..Default::default()
+        });
+    }
+    let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    Mailbox {
+        provider: Provider::Fastmail,
+        account: "Practice mailbox".into(),
+        web_account: String::new(),
+        total: messages.iter().filter(|m: &&Message| !m.trashed && !m.spam).count(),
+        messages,
+        people: People {
+            contacts: set(&["nora@whitfield.example", "theo@whitfield.example"]),
+            written_to: set(&["june.abernathy@neighbors.example", "nora@whitfield.example"]),
+        },
+        notices: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_shows_every_kind_of_suggestion() {
+        let now = Utc::now();
+        let r = crate::analyze::analyze(&mailbox(now), now, true);
+        assert_eq!(r.read_known.len(), 3);
+        let from = |list: &[ReadItem]| list.iter().map(|i| i.from_email.split('@').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(from(&r.read_suspicious), ["alert", "theo.whitfield"], "a forged bank and a borrowed name");
+        assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
+        assert_eq!(r.read_check.len(), 3);
+        let basis = |e: &str| r.delete_groups.iter().find(|g| g.from_email.starts_with(e)).map(|g| g.basis);
+        assert_eq!(basis("deals@"), Some(Basis::Usually));
+        assert_eq!(basis("offers@"), Some(Basis::Sometimes));
+        assert_eq!(basis("weekly@"), Some(Basis::Volume));
+        assert_eq!(basis("list@"), None, "mail she files must stay");
+        let rule = |e: &str| r.rules.iter().find(|x| x.from_email.starts_with(e)).map(|x| x.action);
+        assert_eq!(rule("deals@"), Some(RuleAction::Trash));
+        assert_eq!(rule("news@paw"), Some(RuleAction::Folder), "also sends order mail");
+        assert_eq!(rule("digest@"), None, "no rule for a sender that stopped");
+    }
+}

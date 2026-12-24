@@ -1,0 +1,546 @@
+//! Reads mail from Fastmail over JMAP (RFC 8620, 8621, 9610).
+//!
+//! Nothing here can change mail: `call` refuses any method outside
+//! `READ_METHODS`, whatever the token allows.
+
+use crate::phishing;
+use crate::*;
+use reqwest::blocking::{Client as Http, Response};
+use reqwest::{redirect, StatusCode, Url};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const SESSION_URL: &str = "https://api.fastmail.com/jmap/session";
+const CORE: &str = "urn:ietf:params:jmap:core";
+const MAIL: &str = "urn:ietf:params:jmap:mail";
+const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+const PAGE: usize = 200;
+const MAX_SENT: usize = 5_000;
+const MAX_TRASH: usize = 5_000;
+const MAX_SPAM: usize = 500;
+const MAX_CONTACTS: usize = 10_000;
+
+const READ_METHODS: &[&str] = &["Mailbox/get", "Email/query", "Email/get", "ContactCard/query", "ContactCard/get"];
+
+pub struct Client {
+    http: Http,
+    token: String,
+    api_url: Url,
+    pub username: String,
+    mail_account: String,
+    contacts_account: Option<String>,
+    /// What Fastmail reports for this token. None if it reports nothing.
+    pub read_only: Option<bool>,
+    page: usize,
+}
+
+/// The token is only ever sent to Fastmail over HTTPS.
+fn trusted(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    if cfg!(test) && host == "127.0.0.1" {
+        return true;
+    }
+    url.scheme() == "https" && (host == "fastmail.com" || host.ends_with(".fastmail.com"))
+}
+
+fn body(response: Result<Response, reqwest::Error>) -> Result<Value, String> {
+    let response = response.map_err(|e| {
+        if e.is_timeout() {
+            "Fastmail took too long to answer. Try again in a minute.".to_string()
+        } else {
+            "Couldn't reach Fastmail. Check the internet connection, then try again.".to_string()
+        }
+    })?;
+    match response.status() {
+        s if s.is_success() => response.json().map_err(|_| "Fastmail sent an answer this app couldn't read.".into()),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            Err("Fastmail didn't accept the token. Create a new one in Fastmail and connect again.".into())
+        }
+        StatusCode::TOO_MANY_REQUESTS => Err("Fastmail asked this app to slow down. Try again in a few minutes.".into()),
+        s => Err(format!("Fastmail returned an error ({}). Try again later.", s.as_u16())),
+    }
+}
+
+impl Client {
+    pub fn connect(token: &str) -> Result<Self, String> {
+        Self::connect_to(SESSION_URL, token)
+    }
+
+    fn connect_to(session_url: &str, token: &str) -> Result<Self, String> {
+        let token = token.trim().to_string();
+        if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
+            return Err("That doesn't look like a Fastmail API token. Copy it again from Fastmail.".into());
+        }
+        let http = Http::builder()
+            .timeout(Duration::from_secs(60))
+            .redirect(redirect::Policy::none())
+            .user_agent("MailTidy/0.1")
+            .build()
+            .map_err(|e| format!("Couldn't start a secure connection: {e}"))?;
+        let session = body(http.get(session_url).bearer_auth(&token).send())?;
+
+        let api_url = session["apiUrl"]
+            .as_str()
+            .and_then(|u| Url::parse(u).ok())
+            .filter(trusted)
+            .ok_or("Fastmail sent an unexpected address, so the app stopped.")?;
+        let primary = |cap: &str| session["primaryAccounts"][cap].as_str().map(str::to_string);
+        let mail_account = primary(MAIL).ok_or("This token can't read mail. Create a new one that includes Email.")?;
+        let limit = session["capabilities"][CORE]["maxObjectsInGet"].as_u64().unwrap_or(PAGE as u64) as usize;
+
+        Ok(Client {
+            read_only: session["accounts"][&mail_account]["isReadOnly"].as_bool(),
+            username: session["username"].as_str().unwrap_or("Fastmail account").to_string(),
+            contacts_account: primary(CONTACTS),
+            page: PAGE.min(limit.max(1)),
+            http,
+            token,
+            api_url,
+            mail_account,
+        })
+    }
+
+    fn call(&self, calls: Value) -> Result<Vec<Value>, String> {
+        let calls_list = calls.as_array().ok_or("Internal error: bad request")?;
+        for c in calls_list {
+            let name = c[0].as_str().unwrap_or("");
+            if !READ_METHODS.contains(&name) {
+                return Err(format!("Blocked: {name} is not a read-only request."));
+            }
+        }
+        let expected: Vec<String> = calls_list.iter().map(|c| c[0].as_str().unwrap_or("").to_string()).collect();
+        // Only claim the contacts capability when needed: a token without it
+        // would have the whole request rejected.
+        let mut using = vec![CORE, MAIL];
+        if expected.iter().any(|n| n.starts_with("ContactCard/")) {
+            using.push(CONTACTS);
+        }
+        let request = json!({ "using": using, "methodCalls": calls });
+        let answer = body(self.http.post(self.api_url.clone()).bearer_auth(&self.token).json(&request).send())?;
+
+        let responses = answer["methodResponses"].as_array().cloned().unwrap_or_default();
+        let mut results = Vec::new();
+        for (i, name) in expected.iter().enumerate() {
+            match responses.get(i) {
+                Some(r) if r[0] == name.as_str() => results.push(r[1].clone()),
+                Some(r) => {
+                    let kind = r[1]["type"].as_str().unwrap_or("unknown");
+                    return Err(format!("Fastmail couldn't complete {name} ({kind})."));
+                }
+                None => return Err(format!("Fastmail didn't answer {name}.")),
+            }
+        }
+        Ok(results)
+    }
+
+    /// Pages through a query, newest first, and returns (items, total).
+    fn fetch(
+        &self,
+        kind: &str,
+        account: &str,
+        query: Value,
+        properties: Value,
+        limit: usize,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<(Vec<Value>, usize), String> {
+        let (mut items, mut seen, mut position) = (Vec::new(), HashSet::new(), 0);
+        loop {
+            let mut q = query.clone();
+            q["accountId"] = json!(account);
+            q["position"] = json!(position);
+            q["limit"] = json!(self.page.min(limit - position));
+            q["calculateTotal"] = json!(true);
+            let results = self.call(json!([
+                [format!("{kind}/query"), q, "q"],
+                [format!("{kind}/get"), {
+                    "accountId": account,
+                    "#ids": { "resultOf": "q", "name": format!("{kind}/query"), "path": "/ids" },
+                    "properties": properties,
+                }, "g"]
+            ]))?;
+            let got = results[0]["ids"].as_array().map_or(0, Vec::len);
+            // Mail arriving mid-scan shifts positions, so pages can overlap.
+            for item in results[1]["list"].as_array().into_iter().flatten() {
+                if seen.insert(item["id"].as_str().unwrap_or("").to_string()) {
+                    items.push(item.clone());
+                }
+            }
+            position += got;
+            let total = results[0]["total"].as_u64().unwrap_or(position as u64) as usize;
+            progress(position, total.min(limit));
+            if got == 0 || position >= total || position >= limit {
+                return Ok((items, total));
+            }
+        }
+    }
+
+    /// Reads up to `limit` of the newest messages. `progress` gets
+    /// (what's happening, done, out of).
+    pub fn scan(&self, limit: usize, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
+        progress("Finding your folders", 0, 0);
+        let boxes = self.call(json!([["Mailbox/get", {
+            "accountId": self.mail_account, "ids": null, "properties": ["id", "role"]
+        }, "m"]]))?;
+        let role = |wanted: &str| {
+            boxes[0]["list"].as_array().into_iter().flatten()
+                .find(|b| b["role"] == wanted)
+                .and_then(|b| b["id"].as_str().map(str::to_string))
+        };
+        let mut notices = Vec::new();
+        let mut people = People::default();
+        people.written_to.insert(self.username.to_lowercase());
+
+        // People first. If Sent can't be read, stop: suggesting deletions
+        // without knowing who she writes to would be unsafe.
+        let sent = role("sent").ok_or("Couldn't find the Sent folder, which is needed to protect people she writes to.")?;
+        let (messages, total_sent) = self.fetch(
+            "Email", &self.mail_account,
+            json!({ "filter": { "inMailbox": sent }, "sort": [{ "property": "receivedAt", "isAscending": false }] }),
+            json!(["id", "to", "cc", "bcc"]),
+            MAX_SENT,
+            |done, of| progress("Learning who you write to", done, of),
+        )?;
+        for m in &messages {
+            for field in ["to", "cc", "bcc"] {
+                for a in m[field].as_array().into_iter().flatten() {
+                    if let Some(email) = a["email"].as_str() {
+                        people.written_to.insert(email.trim().to_lowercase());
+                    }
+                }
+            }
+        }
+        if total_sent > MAX_SENT {
+            notices.push(format!("Only the newest {MAX_SENT} sent messages were checked, so someone you wrote to long ago may not be recognized."));
+        }
+
+        let contacts = match &self.contacts_account {
+            None => Err("not included in this token".to_string()),
+            Some(account) => self.fetch("ContactCard", account, json!({}), json!(["id", "emails"]), MAX_CONTACTS, |done, of| {
+                progress("Reading your contacts", done, of)
+            }),
+        };
+        match contacts {
+            Ok((cards, _)) => {
+                for card in &cards {
+                    for e in card["emails"].as_object().into_iter().flat_map(|o| o.values()) {
+                        if let Some(address) = e["address"].as_str() {
+                            people.contacts.insert(address.trim().to_lowercase());
+                        }
+                    }
+                }
+            }
+            Err(why) => notices.push(format!(
+                "Contacts weren't checked ({}). Only people you've written to are protected.",
+                why.trim_end_matches('.')
+            )),
+        }
+
+        let skip: Vec<String> = ["trash", "junk", "drafts", "sent"].iter().filter_map(|r| role(r)).collect();
+        let properties = json!(["id", "threadId", "from", "replyTo", "subject", "preview", "receivedAt", "keywords", "mailboxIds",
+                                "header:Authentication-Results:asRaw:all",
+                                "header:List-Unsubscribe:asRaw", "header:List-Id:asRaw"]);
+        let by_newest = json!([{ "property": "receivedAt", "isAscending": false }]);
+
+        // Trash is read only to learn what she deletes. Role lookups can come
+        // back empty, and an empty Trash just means no habits to show.
+        let mut messages = Vec::new();
+        let mut in_trash = HashSet::new();
+        if let Some(trash) = role("trash") {
+            let (raw, _) = self.fetch(
+                "Email", &self.mail_account,
+                json!({ "filter": { "inMailbox": trash }, "sort": by_newest }),
+                properties.clone(),
+                MAX_TRASH,
+                |done, of| progress("Seeing what you usually delete", done, of),
+            )?;
+            for mut m in raw.iter().filter_map(message) {
+                m.trashed = true;
+                in_trash.insert(m.id.clone());
+                messages.push(m);
+            }
+        }
+        if let Some(junk) = role("junk") {
+            let (raw, found) = self.fetch(
+                "Email", &self.mail_account,
+                json!({ "filter": { "inMailbox": junk }, "sort": by_newest }),
+                properties.clone(),
+                MAX_SPAM,
+                |done, of| progress("Looking for real mail in Spam", done, of),
+            )?;
+            messages.extend(raw.iter().filter_map(message).filter(|m| !in_trash.contains(&m.id)).map(|m| Message { spam: true, ..m }));
+            if found > MAX_SPAM {
+                notices.push(format!("Only the newest {MAX_SPAM} of {found} messages in Spam were checked."));
+            }
+        }
+        let everyday: Vec<String> = ["inbox", "archive"].iter().filter_map(|r| role(r)).collect();
+
+        let (raw, total) = self.fetch(
+            "Email", &self.mail_account,
+            json!({ "filter": { "inMailboxOtherThan": skip }, "sort": by_newest }),
+            properties,
+            limit,
+            |done, of| progress("Reading your mail", done, of),
+        )?;
+        for v in &raw {
+            let Some(mut m) = message(v) else { continue };
+            if in_trash.contains(&m.id) {
+                continue; // labeled and in Trash: count it once, as deleted
+            }
+            m.filed = v["mailboxIds"].as_object().is_some_and(|ids| {
+                ids.keys().any(|id| !everyday.contains(id) && !skip.contains(id))
+            });
+            messages.push(m);
+        }
+        if total > limit {
+            notices.push(format!("Only the newest {limit} of {total} messages were read."));
+        }
+        let (ids, more) = phishing::to_read(&messages, &people, &self.username, Utc::now());
+        if !ids.is_empty() {
+            progress("Checking suspicious messages", 0, 0);
+            // The headers still count without this, so a failure doesn't stop the scan.
+            let bodies = self.bodies(&ids).unwrap_or_default();
+            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
+        }
+        Ok(Mailbox {
+            provider: Provider::Fastmail,
+            account: self.username.clone(),
+            web_account: self.mail_account.clone(),
+            messages,
+            people,
+            total,
+            notices,
+        })
+    }
+
+    /// Reads the text of these messages and keeps only what `Body` holds.
+    fn bodies(&self, ids: &[String]) -> Result<HashMap<String, phishing::Body>, String> {
+        let mut found = HashMap::new();
+        for ids in ids.chunks(self.page) {
+            let results = self.call(json!([["Email/get", {
+                "accountId": self.mail_account, "ids": ids,
+                "properties": ["id", "htmlBody", "bodyValues"], "bodyProperties": ["partId", "type"],
+                "fetchHTMLBodyValues": true, "maxBodyValueBytes": phishing::MAX_BODY_BYTES,
+            }, "b"]]))?;
+            for m in results[0]["list"].as_array().into_iter().flatten() {
+                // Fastmail lists plain text here too when a message has no HTML.
+                let (mut html, mut plain) = (String::new(), String::new());
+                for part in m["htmlBody"].as_array().into_iter().flatten() {
+                    let text = part["partId"].as_str().and_then(|id| m["bodyValues"][id]["value"].as_str()).unwrap_or("");
+                    match part["type"].as_str() {
+                        Some("text/html") => html.push_str(text),
+                        Some("text/plain") => plain.push_str(text),
+                        _ => {}
+                    }
+                }
+                if let Some(id) = m["id"].as_str() {
+                    found.insert(id.to_string(), phishing::read_body(&html, &plain));
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn message(v: &Value) -> Option<Message> {
+    let keyword = |k: &str| v["keywords"][k].as_bool().unwrap_or(false);
+    let text = |v: &Value, max| clean_text(v.as_str().unwrap_or(""), max);
+    let from = &v["from"][0];
+    let from_email = from["email"].as_str().unwrap_or("").trim().to_lowercase();
+    // Asked for with ":all", because without it Fastmail returns the last copy,
+    // which the sender may have written.
+    let topmost = v["header:Authentication-Results:asRaw:all"][0].as_str();
+    Some(Message {
+        id: v["id"].as_str()?.to_string(),
+        thread_id: v["threadId"].as_str().unwrap_or("").to_string(),
+        from_name: text(&from["name"], MAX_NAME),
+        subject: text(&v["subject"], MAX_SUBJECT),
+        preview: text(&v["preview"], MAX_PREVIEW),
+        received_at: v["receivedAt"].as_str()?.parse().ok()?,
+        unread: !keyword("$seen"),
+        pinned: keyword("$flagged"),
+        answered: keyword("$answered"),
+        bulk: v["header:List-Unsubscribe:asRaw"].is_string() || v["header:List-Id:asRaw"].is_string(),
+        auth: phishing::read_auth(topmost, Provider::Fastmail, &from_email),
+        reply_to: clean_address(v["replyTo"][0]["email"].as_str().unwrap_or("")),
+        hidden_text: [&from["name"], &v["subject"]].iter().any(|t| t.as_str().is_some_and(has_hidden_text)),
+        from_email,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// A small stand-in for Fastmail: 450 promos, one contact, one sent message.
+    fn fake_fastmail(contacts: bool, status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (url, seen) = (base.clone(), log.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut length, mut auth, mut first) = (0, false, String::new());
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let l = line.to_lowercase();
+                    if let Some(n) = l.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    auth |= line.trim().ends_with("Bearer fmu1-test");
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                assert!(auth, "token missing");
+                let mut buf = vec![0; length];
+                reader.read_exact(&mut buf).unwrap();
+                let answer = if first.starts_with("GET") {
+                    let mut primary = json!({ MAIL: "acc" });
+                    if contacts {
+                        primary[CONTACTS] = json!("acc");
+                    }
+                    json!({
+                        "username": "Pat@fastmail.example", "apiUrl": format!("{url}/api"),
+                        "primaryAccounts": primary, "accounts": { "acc": { "isReadOnly": true } },
+                        "capabilities": { CORE: { "maxObjectsInGet": 500 } }
+                    })
+                } else {
+                    let request: Value = serde_json::from_slice(&buf).unwrap();
+                    seen.lock().unwrap().push(request.clone());
+                    respond(&request)
+                };
+                let text = answer.to_string();
+                write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}", text.len()).unwrap();
+            }
+        });
+        (format!("{base}/session"), log)
+    }
+
+    fn respond(request: &Value) -> Value {
+        let calls = request["methodCalls"].as_array().unwrap();
+        let name = calls[0][0].as_str().unwrap();
+        if name == "Mailbox/get" {
+            return json!({ "methodResponses": [["Mailbox/get", { "list": [
+                { "id": "in", "role": "inbox" }, { "id": "se", "role": "sent" }, { "id": "tr", "role": "trash" },
+                { "id": "sp", "role": "junk" },
+                { "id": "cu", "role": null }
+            ]}, "m"]] });
+        }
+        let args = &calls[0][1];
+        if name == "Email/get" {
+            // Only suspicious messages may have their text read, and m2 is the only one.
+            assert_eq!(args["ids"], json!(["m2"]));
+            return json!({ "methodResponses": [["Email/get", { "list": [{
+                "id": "m2", "htmlBody": [{ "partId": "1", "type": "text/html" }],
+                "bodyValues": { "1": { "value": "Private words <a href='https://evil.example/token'>https://bank.example</a>" } }
+            }]}, "b"]] });
+        }
+        let all: Vec<Value> = if name == "ContactCard/query" {
+            vec![json!({ "id": "c1", "emails": { "a": { "address": "Nora@Family.example" } } })]
+        } else if args["filter"]["inMailbox"] == "se" {
+            vec![json!({ "id": "s1", "to": [{ "email": "Friend@x.example" }], "cc": null, "bcc": null })]
+        } else if args["filter"]["inMailbox"] == "tr" {
+            (0..12).map(|i| json!({
+                // m0 is also labeled, so it turns up in the main scan too.
+                "id": if i == 0 { "m0".to_string() } else { format!("t{i}") }, "mailboxIds": { "tr": true },
+                "from": [{ "email": "news@shop.example" }], "receivedAt": "2026-10-02T10:00:00Z", "keywords": {}
+            })).collect()
+        } else if args["filter"]["inMailbox"] == "sp" {
+            vec![json!({ "id": "j1", "from": [{ "email": "news@shop.example" }], "receivedAt": "2026-10-02T10:00:00Z" })]
+        } else {
+            assert_eq!(args["filter"]["inMailboxOtherThan"], json!(["tr", "sp", "se"]));
+            (0..450).map(|i| if i == 2 { json!({
+                "id": "m2", "threadId": "T2", "from": [{ "name": "Bank\u{202e}", "email": "a@stranger.example" }], "subject": "Hello\r\nthere",
+                "replyTo": [{ "email": "B@Elsewhere.example" }],
+                "preview": "", "receivedAt": Utc::now().to_rfc3339(), "keywords": {}, "mailboxIds": { "in": true },
+                "header:Authentication-Results:asRaw:all": [" mx2.messagingengine.com;\r\n dmarc=fail", " mx2.messagingengine.com; dmarc=pass"]
+            }) } else { json!({
+                "id": format!("m{i}"), "from": [{ "name": "Shop", "email": "News@Shop.example" }], "subject": "Sale",
+                "preview": "Hi", "receivedAt": "2026-10-01T10:00:00Z", "keywords": {},
+                "mailboxIds": if i == 1 { json!({ "in": true, "cu": true }) } else { json!({ "in": true }) },
+                "header:List-Unsubscribe:asRaw": " <https://x>", "header:List-Id:asRaw": null
+            }) }).collect()
+        };
+        let (start, limit) = (args["position"].as_u64().unwrap() as usize, args["limit"].as_u64().unwrap() as usize);
+        let page: Vec<_> = all.iter().skip(start).take(limit).cloned().collect();
+        let ids: Vec<_> = page.iter().map(|p| p["id"].clone()).collect();
+        json!({ "methodResponses": [
+            [name, { "ids": ids, "total": all.len() }, "q"], [calls[1][0], { "list": page }, "g"]
+        ]})
+    }
+
+    #[test]
+    fn scans_every_page_and_learns_people() {
+        let (url, log) = fake_fastmail(true, 200);
+        let c = Client::connect_to(&url, " fmu1-test \n").unwrap();
+        assert_eq!(c.read_only, Some(true));
+        let mb = c.scan(10_000, |_, _, _| {}).unwrap();
+        let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
+        assert_eq!((count(|m| !m.trashed && !m.spam), count(|m| m.trashed), count(|m| m.filed), mb.total), (449, 12, 1, 450));
+        assert_eq!(count(|m| m.spam), 1);
+        assert_eq!(mb.web_account, "acc");
+        assert!(mb.people.contacts.contains("nora@family.example"));
+        assert!(mb.people.written_to.contains("friend@x.example"));
+        assert!(mb.people.written_to.contains("pat@fastmail.example"));
+        let first = mb.messages.iter().find(|m| !m.trashed && !m.spam).unwrap();
+        assert!(first.bulk && first.unread);
+        assert_eq!(first.from_email, "news@shop.example");
+        for request in log.lock().unwrap().iter() {
+            for c in request["methodCalls"].as_array().unwrap() {
+                assert!(READ_METHODS.contains(&c[0].as_str().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_suspicious_message_is_read_but_its_text_is_not_kept() {
+        let (url, _) = fake_fastmail(true, 200);
+        let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(10_000, |_, _, _| {}).unwrap();
+        let m = mb.messages.iter().find(|m| m.id == "m2").unwrap();
+        assert_eq!((m.from_name.as_str(), m.subject.as_str(), m.reply_to.as_str()), ("Bank", "Hello there", "b@elsewhere.example"));
+        assert_eq!(m.auth, phishing::Auth::Fail, "the sender's own copy below must not count");
+        assert!(m.hidden_text);
+        let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
+        assert_eq!(m.body.as_ref().unwrap().links, [link]);
+        assert_eq!(mb.messages.iter().filter(|m| m.body.is_some()).count(), 1);
+        assert!(!format!("{mb:?}").contains("Private words") && !format!("{mb:?}").contains("token"));
+        assert_eq!(mb.notices.len(), 1);
+        assert!(mb.notices[0].contains("read the text of 1 suspicious message."), "{}", mb.notices[0]);
+    }
+
+    #[test]
+    fn limit_and_missing_contacts_are_reported() {
+        let (url, _) = fake_fastmail(false, 200);
+        let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(250, |_, _, _| {}).unwrap();
+        assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len()), (249, 450, 3));
+    }
+
+    #[test]
+    fn writes_are_refused_before_they_are_sent() {
+        let (url, log) = fake_fastmail(true, 200);
+        let c = Client::connect_to(&url, "fmu1-test").unwrap();
+        for method in ["Email/set", "Email/import", "EmailSubmission/set", "Mailbox/set"] {
+            assert!(c.call(json!([[method, {}, "x"]])).unwrap_err().starts_with("Blocked"));
+        }
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn bad_tokens_and_untrusted_hosts_are_refused() {
+        let (url, _) = fake_fastmail(true, 401);
+        assert!(Client::connect_to(&url, "fmu1-test").err().unwrap().contains("didn't accept"));
+        assert!(Client::connect_to(&url, "  ").is_err());
+        for bad in ["http://api.fastmail.com/", "https://fastmail.com.evil.example/", "https://evilfastmail.com/"] {
+            assert!(!trusted(&Url::parse(bad).unwrap()), "{bad}");
+        }
+        assert!(trusted(&Url::parse("https://api.fastmail.com/jmap/api/").unwrap()));
+    }
+}
