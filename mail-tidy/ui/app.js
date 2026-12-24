@@ -98,15 +98,22 @@ function siteCheck(item, site) {
   return el("div", { class: "site" }, el("div", { class: "choose" }, button, remove), status);
 }
 
+function samples(list) {
+  return el("ul", { class: "samples" }, ...list.map((s) =>
+    el("li", {}, el("span", {}, s.subject || "(no subject)"), el("span", { class: "when" }, day(s.received_at)))));
+}
+
 function readItem(item, kind) {
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
   const open = openButton(item);
+  const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item ${kind}` },
     el("div", { class: "head" }, el("div", {}, ...sender(item.from_name, item.from_email).filter(Boolean)),
       el("span", { class: "when" }, when)),
     el("p", { class: "subject" }, item.subject || "(no subject)"),
     el("p", { class: "preview" }, item.preview),
     ...item.reasons.map((reason) => el("p", { class: "why" }, reason)),
+    more,
     open ? el("div", { class: "choose" }, open) : null,
     ...(item.id ? item.sites.map((site) => siteCheck(item, site)) : []));
 }
@@ -162,8 +169,7 @@ function goItem(group) {
     group.held_back
       ? el("p", { class: "held" }, `Not counted: ${group.held_back} more from this sender that ${group.held_reasons.join(", or ")}.`) : null,
     el("details", {}, el("summary", {}, "Show the newest few"),
-      el("ul", { class: "samples" }, ...group.samples.map((s) =>
-        el("li", {}, el("span", {}, s.subject || "(no subject)"), el("span", { class: "when" }, day(s.received_at)))))),
+      samples(group.samples)),
     el("div", { class: "choose" }, ...buttons));
 }
 

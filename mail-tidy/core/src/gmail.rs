@@ -82,6 +82,7 @@ struct Headers {
     preview: String,
     received_at: DateTime<Utc>,
     bulk: bool,
+    padded: bool,
     auth: Auth,
     reply_to: String,
     hidden_text: bool,
@@ -258,10 +259,6 @@ impl Client {
             notices.push(format!("Only the newest {} messages were read.", kept.len()));
         }
         let (trash, _) = self.ids(&[("labelIds", "TRASH"), ("includeSpamTrash", "true")], MAX_TRASH)?;
-        // Plenty of advertising leaves out the headers that mark list mail, but
-        // Gmail sorts it into Promotions anyway.
-        let (promotions, _) = self.ids(&[("labelIds", "CATEGORY_PROMOTIONS"), ("includeSpamTrash", "true")], limit + MAX_TRASH)?;
-        let promotions: HashSet<String> = promotions.into_iter().collect();
         let (spam, more) = self.ids(&[("labelIds", "SPAM"), ("includeSpamTrash", "true")], MAX_SPAM)?;
         if more {
             notices.push(format!("Only the newest {MAX_SPAM} messages in Spam were checked."));
@@ -299,7 +296,8 @@ impl Client {
                     unread: unread.contains(*id),
                     pinned: starred.contains(*id),
                     answered: false, // Gmail has no such mark; written_to covers it
-                    bulk: h.bulk || promotions.contains(*id),
+                    bulk: h.bulk,
+                    padded: h.padded,
                     trashed: trash.contains(*id),
                     filed: filed.contains(*id),
                     spam: spam.contains(*id),
@@ -484,6 +482,7 @@ fn headers(v: &Value) -> Option<Headers> {
     let millis: i64 = v["internalDate"].as_str()?.parse().ok()?;
     let (from_name, from_email) = split_from(header("From").unwrap_or(""));
     let subject = header("Subject").unwrap_or("");
+    let snippet = unescape(v["snippet"].as_str().unwrap_or(""));
     Some(Headers {
         // The first one found is the topmost, which is the one Gmail added.
         auth: phishing::read_auth(header("Authentication-Results"), Provider::Gmail, &from_email),
@@ -492,7 +491,8 @@ fn headers(v: &Value) -> Option<Headers> {
         from_name: clean_text(&from_name, MAX_NAME),
         from_email,
         subject: clean_text(subject, MAX_SUBJECT),
-        preview: clean_text(&unescape(v["snippet"].as_str().unwrap_or("")), MAX_PREVIEW),
+        preview: clean_text(&snippet, MAX_PREVIEW),
+        padded: has_padding(&snippet),
         received_at: DateTime::from_timestamp_millis(millis)?,
         bulk: header("List-Unsubscribe").is_some() || header("List-Id").is_some(),
     })
@@ -569,7 +569,6 @@ mod tests {
             "/p/connections" if contacts => (200, json!({ "connections": [{ "emailAddresses": [{ "value": "Nora@Family.example" }] }] })),
             "/p/connections" => (403, json!({ "error": { "message": "people.googleapis.com", "details": [{ "reason": "SERVICE_DISABLED" }] } })),
             "/g/messages" if q("labelIds") == "TRASH" => list(named("t", 40)),
-            "/g/messages" if q("labelIds") == "CATEGORY_PROMOTIONS" => list(vec!["k6".into(), "t6".into()]),
             "/g/messages" if q("labelIds") == "SPAM" => list(named("j", 3)),
             "/g/messages" if search.starts_with("in:sent") => list(if search.contains("to:friend@x.example") { named("s", 1) } else { vec![] }),
             "/g/messages" if search.contains("is:unread") => list(named("k", 2)),
@@ -597,8 +596,7 @@ mod tests {
                     _ => "\"Shop, Inc\" <News@Shop.example>",
                 };
                 let auth = if id == "k1" { "mx.google.com; dmarc=fail" } else { "mx.google.com; dmarc=pass" };
-                // Some advertisers leave out the headers that mark mail sent to a list.
-                let marker = if ["k1", "k6", "k7", "t6"].contains(&id) { "x-other" } else { "list-id" };
+                let marker = if id == "k1" { "x-other" } else { "list-id" };
                 (200, json!({ "id": id, "snippet": "It&#39;s here &amp;lt;", "internalDate": Utc::now().timestamp_millis().to_string(),
                     "payload": { "headers": [{ "name": "From", "value": from }, { "name": "Subject", "value": "Hi" }, { "name": marker, "value": "x" },
                         { "name": "Authentication-Results", "value": auth }, { "name": "Authentication-Results", "value": "mx.google.com; dmarc=pass" }] } }))
@@ -640,9 +638,6 @@ mod tests {
         for kept in [format!("{mb:?}"), fs::read_to_string(&path).unwrap()] {
             assert!(!kept.contains("Private words") && !kept.contains("token"));
         }
-        let bulk = |id: &str| mb.messages.iter().find(|m| m.id == id).unwrap().bulk;
-        assert!(bulk("k6") && bulk("t6"), "Promotions counts as mailing list mail");
-        assert!(!bulk("k7"));
         // Reading is all it ever does; the only POST is for a sign-in token.
         assert!(log.lock().unwrap().iter().all(|l| l.starts_with("GET ") || l.starts_with("POST /token")));
 
@@ -664,6 +659,13 @@ mod tests {
     }
 
     #[test]
+    fn padding_is_noticed_before_it_is_removed() {
+        let h = headers(&json!({ "internalDate": "0", "snippet": "Sale\u{34F}\u{200C} \u{34F}\u{200C}" })).unwrap();
+        assert!(h.padded);
+        assert_eq!(h.preview, "Sale");
+    }
+
+    #[test]
     fn hostile_senders_cannot_change_a_search() {
         for bad in ["a@b.example} OR in:inbox", "a b@c.example", "a@b@c.example", "x{y@z.example", "", "-a@b.example", "a@"] {
             assert_eq!(clean_address(bad), "", "{bad}");
@@ -676,7 +678,7 @@ mod tests {
     fn another_accounts_cache_is_not_used() {
         let path = temp("other");
         let mut cache = Cache::open(&path, "a@x.example");
-        cache.file.messages.insert("1".into(), Headers { from_name: String::new(), from_email: String::new(), subject: String::new(), preview: String::new(), received_at: Utc::now(), bulk: false, auth: Auth::Pass, reply_to: String::new(), hidden_text: false });
+        cache.file.messages.insert("1".into(), Headers { from_name: String::new(), from_email: String::new(), subject: String::new(), preview: String::new(), received_at: Utc::now(), bulk: false, padded: false, auth: Auth::Pass, reply_to: String::new(), hidden_text: false });
         cache.try_save().unwrap();
         assert_eq!(Cache::open(&path, "a@x.example").file.messages.len(), 1);
         assert!(Cache::open(&path, "b@x.example").file.messages.is_empty());

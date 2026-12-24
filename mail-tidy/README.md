@@ -104,9 +104,21 @@ If a suspicious message links to a site the app can't vouch for, you can ask [UR
 - 60% or more deleted is "usually", 30% or more is "sometimes". Any other list with 20 or more older emails is asked about, not recommended.
 - With fewer than 10 messages in Trash it says so instead of guessing.
 - It can't tell who deleted something, so a Fastmail rule or another mail app that moves mail to Trash looks the same as her.
-- Mail counts as mailing list mail if the sender marked it that way or Gmail sorted it into Promotions. Only mailing list mail can be suggested for deletion.
+- Only mailing list mail can be suggested for deletion.
 
 The thresholds are at the top of `core/src/analyze.rs`.
+
+**What counts as mailing list mail.** The app decides this itself and doesn't use Gmail's categories. Mail counts if the sender marked it as list mail, or if it has at least two of these signs:
+
+- The address has sent three or more messages.
+- The address is a role, such as `info@` or `noreply@`.
+- The same company also sends marked list mail.
+- It comes from a mailing host, such as `email.shop.example`.
+- The preview is padded with invisible characters.
+
+Mail from personal providers such as gmail.com never counts unless it is marked. Neither does an unmarked message from an address that usually marks its mail, because that is more likely a receipt or an answer.
+
+**Look at these carefully.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. Each sender appears once, with their other messages under it.
 
 **Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason:
 

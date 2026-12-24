@@ -27,7 +27,7 @@ const MIN_LOOKALIKE: usize = 6;
 
 /// Anyone can have an address or a page here, so knowing one person who does
 /// says nothing about a link to it.
-const SHARED_SITES: &[&str] = &[
+pub(crate) const SHARED_SITES: &[&str] = &[
     "gmail.com", "googlemail.com", "google.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "office.com",
     "sharepoint.com", "yahoo.com", "aol.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com",
     "fastmail.com", "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com", "dropbox.com", "box.com",
@@ -129,7 +129,7 @@ fn without_comments_and_quotes(raw: &str) -> Option<String> {
 
 /// The part of a host name that somebody registered: `shop.example` for
 /// `mail.shop.example`.
-fn registered(host: &str) -> Option<&str> {
+pub(crate) fn registered(host: &str) -> Option<&str> {
     psl::domain_str(host.trim_end_matches('.'))
 }
 

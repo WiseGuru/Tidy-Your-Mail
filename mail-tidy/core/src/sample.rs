@@ -41,6 +41,7 @@ const SINGLES: &[One] = &[
     ("June Abernathy", "june.abernathy@neighbors.example", "Spare key", "Found your spare key in my coat pocket! I'll drop it by tomorrow if you're home.", 4, true, false),
     ("Theo Whitfield", "theo@whitfield.example", "Photos from the recital", "Here are the ones that came out best. The third one is my favorite.", 9, true, false),
     ("Larkspur Dental", "frontdesk@larkspurdental.example", "Please confirm your appointment", "You have a cleaning on Tuesday, January 5 at 10:20 am. Reply or call to confirm.", 3, true, true),
+    ("Larkspur Dental", "frontdesk@larkspurdental.example", "Your appointment is booked", "Thank you for scheduling your cleaning. We look forward to seeing you.", 13, true, true),
     ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your December statement is available. Sign in from our website or app to view it.", 6, true, true),
     ("Cedar Valley Security", "alert@cedar-valley-verify.example", "Unusual activity: act within 24 hours", "Your account will be closed unless you confirm your details using the link below.", 2, true, false),
     ("Theo Whitfield", "theo.whitfield@quick-mail.example", "Quick favor", "Are you free? I need some gift cards today and can't talk. I'll pay you back.", 2, true, false),
@@ -116,6 +117,7 @@ mod tests {
         assert_eq!(from(&r.read_suspicious), ["alert", "theo.whitfield"], "a forged bank and a borrowed name");
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
         assert_eq!(r.read_check.len(), 3);
+        assert_eq!(r.read_check.iter().map(|i| i.more.len()).sum::<usize>(), 1, "the second dental message");
         let basis = |e: &str| r.delete_groups.iter().find(|g| g.from_email.starts_with(e)).map(|g| g.basis);
         assert_eq!(basis("deals@"), Some(Basis::Usually));
         assert_eq!(basis("offers@"), Some(Basis::Sometimes));

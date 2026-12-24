@@ -1,5 +1,6 @@
 //! Turns messages into suggestions. Protections run first and always win.
 
+use crate::automated::Senders;
 use crate::phishing::{self, Known, Sign};
 use crate::*;
 use chrono::Duration;
@@ -64,12 +65,16 @@ pub(crate) fn normalized(text: &str) -> String {
 }
 
 /// Whole-word match, so "irs" does not match "first" or "deed" "indeed".
-fn sensitive_topic(m: &Message) -> Option<&'static str> {
-    let text = normalized(&format!("{} {}", m.subject, m.preview));
+fn topic_in(text: &str) -> Option<&'static str> {
+    let text = normalized(text);
     SENSITIVE
         .iter()
         .find(|(_, phrases)| phrases.iter().any(|p| text.contains(&format!(" {p} "))))
         .map(|(topic, _)| *topic)
+}
+
+fn sensitive_topic(m: &Message) -> Option<&'static str> {
+    topic_in(&format!("{} {}", m.subject, m.preview))
 }
 
 fn protected_domain(email: &str) -> bool {
@@ -78,7 +83,7 @@ fn protected_domain(email: &str) -> bool {
 }
 
 /// Why this message must stay, or None if it may be suggested.
-fn hold_reason(m: &Message, now: DateTime<Utc>) -> Option<String> {
+fn hold_reason(m: &Message, automated: bool, now: DateTime<Utc>) -> Option<String> {
     if m.pinned {
         return Some("are pinned".into());
     }
@@ -88,7 +93,7 @@ fn hold_reason(m: &Message, now: DateTime<Utc>) -> Option<String> {
     if m.filed {
         return Some("have one of your folders or labels".into());
     }
-    if !m.bulk {
+    if !automated {
         return Some("don't look like mailing list mail".into());
     }
     if let Some(topic) = sensitive_topic(m) {
@@ -130,6 +135,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     // Spam says nothing about her habits, and nothing in it needs tidying.
     let (spam, messages): (Vec<&Message>, Vec<&Message>) = mailbox.messages.iter().partition(|m| m.spam);
     let since = habits_since(&messages, now);
+    let senders = Senders::new(&messages);
     let mut by_sender: BTreeMap<&str, Vec<&Message>> = BTreeMap::new();
     for &m in &messages {
         by_sender.entry(&m.from_email).or_default().push(m);
@@ -148,7 +154,8 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         let mut mixed = false; // sender also sends mail she may need
         let (mut deleted, mut arrived) = (0, 0);
         for m in &messages {
-            mixed |= m.pinned || m.answered || !m.bulk || sensitive_topic(m).is_some();
+            let automated = senders.automated(m);
+            mixed |= m.pinned || m.answered || !automated || sensitive_topic(m).is_some();
             if since.is_some_and(|s| m.received_at >= s) {
                 arrived += 1;
                 deleted += m.trashed as usize;
@@ -156,7 +163,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             if m.trashed {
                 continue; // evidence only: it is already deleted
             }
-            match hold_reason(m, now) {
+            match hold_reason(m, automated, now) {
                 None => go.push(m),
                 Some(reason) => {
                     held_reasons.insert(reason);
@@ -232,7 +239,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     rules.sort_by_key(|r| (r.basis as u8, std::cmp::Reverse(r.recent_count)));
 
     let known = Known::new(&mailbox.messages, &mailbox.people, &mailbox.account);
-    let mut lists = reading_lists(mailbox, &messages, &spam, &known, now);
+    let mut lists = reading_lists(mailbox, &messages, &spam, &known, &senders, now);
     let scanned = messages.iter().filter(|m| !m.trashed).count();
     let mut notices = mailbox.notices.clone();
     for (list, what) in [
@@ -242,7 +249,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         (&mut lists.rescues, "messages in Spam that look genuine"),
     ] {
         if list.len() > MAX_READ_ITEMS {
-            notices.push(format!("Showing the newest {MAX_READ_ITEMS} of {} {what}.", list.len()));
+            notices.push(format!("Showing {MAX_READ_ITEMS} of {} {what}.", list.len()));
             list.truncate(MAX_READ_ITEMS);
         }
         if sample {
@@ -290,12 +297,14 @@ pub(crate) fn could_be_listed(m: &Message, people: &People, now: DateTime<Utc>) 
 /// Unread mail worth her time. Strangers go in a separate list: scam mail is
 /// written to look urgent, so "important" from an unknown address must never be
 /// presented as trusted. Neither must a known address that failed its check.
-fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], known: &Known, now: DateTime<Utc>) -> Lists {
+fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], known: &Known, senders: &Senders, now: DateTime<Utc>) -> Lists {
     let people = &mailbox.people;
     let mut unread: Vec<&Message> = messages.iter().copied().filter(|m| could_be_listed(m, people, now)).collect();
     unread.sort_by_key(|m| std::cmp::Reverse(m.received_at));
 
     let mut lists = Lists { known: Vec::new(), check: Vec::new(), suspicious: Vec::new(), rescues: spam_rescues(mailbox, spam, messages, known) };
+    // Mail that may be personal goes above automated mail.
+    let (mut personal, mut automated) = (Vec::new(), Vec::new());
     for m in unread {
         let signs = known.signs(m);
         let item = |reason: Option<String>| ReadItem { sites: known.sites_to_check(m, &signs), ..read_item(mailbox, m, reason, &signs) };
@@ -304,17 +313,38 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
         } else if people.know(&m.from_email) {
             if m.auth == Auth::Fail {
                 // Only list mail gets here. Lists break the check, but so could a forger posing as one.
-                lists.check.push(item(Some("Says it's from someone you know, but that couldn't be confirmed. Mailing lists can cause this".into())));
+                personal.push(item(Some("Says it's from someone you know, but that couldn't be confirmed. Mailing lists can cause this".into())));
             } else {
                 lists.known.push(item(Some(how_known(people, &m.from_email).into())));
             }
+        } else if senders.automated(m) {
+            // Advertising mentions loans and insurance in passing, so only the subject counts.
+            if let Some(topic) = topic_in(&m.subject) {
+                automated.push(item(Some(format!("May be about {topic}"))));
+            }
         } else if let Some(topic) = sensitive_topic(m) {
-            lists.check.push(item(Some(format!("May be about {topic}"))));
-        } else if !m.bulk && now - m.received_at < Duration::days(RECENT_DAYS) {
-            lists.check.push(item(Some("Doesn't look like a mailing list".into())));
+            personal.push(item(Some(format!("May be about {topic}"))));
+        } else if now - m.received_at < Duration::days(RECENT_DAYS) {
+            personal.push(item(Some("Doesn't look like a mailing list".into())));
         }
     }
+    personal.append(&mut automated);
+    lists.check = one_per_sender(personal);
     lists
+}
+
+/// Folds each sender's messages into the first, so a busy one can't crowd out
+/// the rest. A message with a warning of its own keeps its place.
+fn one_per_sender(items: Vec<ReadItem>) -> Vec<ReadItem> {
+    let has_warning = |i: &ReadItem| i.reasons.len() > 1 || !i.sites.is_empty();
+    let mut out: Vec<ReadItem> = Vec::new();
+    for item in items {
+        match out.iter_mut().find(|first| first.from_email == item.from_email) {
+            Some(first) if !has_warning(&item) => first.more.push(Sample { subject: item.subject, received_at: item.received_at }),
+            _ => out.push(item),
+        }
+    }
+    out
 }
 
 /// Mail in Spam that looks genuine, newest first. Spam is where forgeries land,
@@ -361,6 +391,7 @@ fn read_item(mailbox: &Mailbox, m: &Message, reason: Option<String>, signs: &[Si
         preview: m.preview.clone(),
         received_at: m.received_at,
         reasons: reason.into_iter().chain(signs.iter().map(|s| s.reason().to_string())).collect(),
+        more: Vec::new(),
         sites: Vec::new(),
     }
 }
@@ -509,10 +540,58 @@ mod tests {
             let unread = |i| Message { bulk: false, unread: true, ..promo(&format!("s{i}@x.example"), 1) };
             analyze(&mailbox((0..n).map(unread).collect()), now(), false)
         };
-        let says_so = |r: &Report| r.notices.iter().any(|n| n.contains("newest 25 of 30"));
+        let says_so = |r: &Report| r.notices.iter().any(|n| n.contains("Showing 25 of 30"));
         assert!(says_so(&strangers(30)));
         assert_eq!(strangers(30).read_check.len(), 25);
-        assert!(!strangers(25).notices.iter().any(|n| n.contains("newest 25")));
+        assert!(!strangers(25).notices.iter().any(|n| n.contains("Showing 25")));
+    }
+
+    fn unmarked(m: Message) -> Message {
+        Message { bulk: false, unread: true, ..m }
+    }
+    fn listed(r: &Report) -> Vec<&str> {
+        r.read_check.iter().map(|i| i.from_email.as_str()).collect()
+    }
+
+    #[test]
+    fn advertising_without_a_list_marker_is_still_list_mail() {
+        let ads = sender("info@shop.example", 30, 0).into_iter().map(unmarked).collect();
+        let r = analyze(&mailbox(ads), now(), false);
+        assert_eq!(r.delete_groups.first().map(|g| g.basis), Some(Basis::Volume));
+        assert!(r.read_check.is_empty());
+    }
+
+    #[test]
+    fn a_person_who_writes_often_is_not_list_mail() {
+        let letters = sender("maria@studio.example", 30, 0).into_iter().map(unmarked).collect();
+        let r = analyze(&mailbox(letters), now(), false);
+        assert!(r.delete_groups.is_empty() && r.rules.is_empty());
+        assert_eq!(listed(&r)[0], "maria@studio.example");
+    }
+
+    #[test]
+    fn an_important_word_only_in_a_list_preview_protects_without_listing() {
+        let with = |change: fn(&mut Message)| {
+            let mut msgs = sender("info@shop.example", 30, 0);
+            msgs.iter_mut().for_each(|m| m.unread = true);
+            change(msgs.iter_mut().find(|m| now() - m.received_at == Duration::days(20)).unwrap());
+            let r = analyze(&mailbox(msgs), now(), false);
+            (r.read_check.len(), r.delete_groups[0].held_reasons.concat().contains("insurance"))
+        };
+        assert_eq!(with(|m| m.preview = "Save on insurance".into()), (0, true));
+        assert_eq!(with(|m| m.subject = "Your insurance".into()), (1, true));
+    }
+
+    #[test]
+    fn the_careful_list_shows_each_sender_once_with_personal_mail_first() {
+        let bill = |days| Message { unread: true, subject: format!("Invoice {days}"), ..promo("billing@shop.example", days) };
+        let letter = |email: &str, days| unmarked(promo(email, days));
+        let warned = Message { reply_to: "x@elsewhere.example".into(), ..letter("ann@home.example", 4) };
+        let r = analyze(&mailbox(vec![bill(1), bill(2), bill(3), letter("ann@home.example", 2), letter("ann@home.example", 3), warned]), now(), false);
+        assert_eq!(listed(&r), ["ann@home.example", "ann@home.example", "billing@shop.example"]);
+        assert_eq!(r.read_check[1].reasons.len(), 2, "the message with a warning is not folded away");
+        let more: Vec<_> = r.read_check[2].more.iter().map(|s| s.subject.as_str()).collect();
+        assert_eq!(more, ["Invoice 2", "Invoice 3"]);
     }
 
     #[test]

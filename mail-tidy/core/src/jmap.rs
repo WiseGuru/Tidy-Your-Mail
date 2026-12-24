@@ -359,6 +359,7 @@ fn message(v: &Value) -> Option<Message> {
         unread: !keyword("$seen"),
         pinned: keyword("$flagged"),
         answered: keyword("$answered"),
+        padded: v["preview"].as_str().is_some_and(has_padding),
         bulk: v["header:List-Unsubscribe:asRaw"].is_string() || v["header:List-Id:asRaw"].is_string(),
         auth: phishing::read_auth(topmost, Provider::Fastmail, &from_email),
         reply_to: clean_address(v["replyTo"][0]["email"].as_str().unwrap_or("")),
@@ -475,6 +476,13 @@ mod tests {
         json!({ "methodResponses": [
             [name, { "ids": ids, "total": all.len() }, "q"], [calls[1][0], { "list": page }, "g"]
         ]})
+    }
+
+    #[test]
+    fn padding_is_noticed_before_it_is_removed() {
+        let m = message(&json!({ "id": "1", "receivedAt": "2026-10-01T10:00:00Z", "preview": "Sale\u{34F}\u{200C} \u{34F}\u{200C}" })).unwrap();
+        assert!(m.padded);
+        assert_eq!(m.preview, "Sale");
     }
 
     #[test]

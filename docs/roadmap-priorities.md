@@ -27,14 +27,14 @@ Empty is the healthy state. An occupant here is blocking or urgent.
 | # | Item | What it needs |
 |---|---|---|
 | 1 | Fastmail in the app on Linux | Try Disconnect, the last step in [TESTING.md](TESTING.md#state-on-linux) |
-| 2 | Gmail on Linux | Finish the by-hand list in [TESTING.md](TESTING.md#state-on-linux). Check on a real account that counting Promotions as mailing list mail clears the careful list without hiding anything important |
-| 3 | First commit | Owner's go-ahead. The code audit and the doc-sync rules both need tracked files |
+| 2 | Gmail on Linux | Finish the by-hand list in [TESTING.md](TESTING.md#state-on-linux). Check on a real account that the app's own signs of list mail (`automated.rs`) clear the careful list without hiding anything important |
+| 3 | Doc-sync rules | Set up `.docs-sync.json` with the `docs-infra` skill, now that files are tracked |
 
 ## P2: scheduled behind P1
 
 | # | Item | What it needs |
 |---|---|---|
-| 4 | Code audit | Run the `code-audit` skill in a new session, after the first commit |
+| 4 | Code audit | Run the `code-audit` skill in a new session |
 | 5 | How much mail to read can only be chosen while connecting | Decide whether to add it to the main window. Today, changing it means disconnecting, which deletes Gmail's saved details and downloads them again |
 | 6 | [FR-1](ROADMAP.md#fr-1-separate-keys-for-reading-and-changing-mail) | Nothing until the app is allowed to change mail |
 

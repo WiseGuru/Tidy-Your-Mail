@@ -2,6 +2,7 @@
 //! `gmail` reads Gmail; both produce a `Mailbox`, and everything after is shared.
 
 pub mod analyze;
+mod automated;
 pub mod gmail;
 pub mod google;
 pub mod jmap;
@@ -31,9 +32,10 @@ pub struct Message {
     pub unread: bool,
     pub pinned: bool,
     pub answered: bool,
-    /// Sent to a list: has a List-Unsubscribe or List-Id header, or Gmail
-    /// sorted it into Promotions.
+    /// Has a List-Unsubscribe or List-Id header, so it was sent to a list.
     pub bulk: bool,
+    /// The preview was padded with invisible characters, as advertising often is.
+    pub padded: bool,
     /// In Trash now, so she (or a rule) deleted it.
     pub trashed: bool,
     /// In a folder other than Inbox or Archive, so it was put away on purpose.
@@ -119,6 +121,8 @@ pub struct ReadItem {
     pub preview: String,
     pub received_at: DateTime<Utc>,
     pub reasons: Vec<String>,
+    /// Other messages from this sender that this entry stands for.
+    pub more: Vec<Sample>,
     /// Sites it links to that nothing here could vouch for. Offered to URLScan.
     pub sites: Vec<String>,
 }
@@ -238,6 +242,23 @@ fn is_invisible(c: char) -> bool {
         | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
+/// Whether a preview has a run of invisible characters. Advertisers add them so
+/// the start of the message doesn't show up in the inbox. Emoji and scripts that
+/// need joiners never have several in a row.
+pub(crate) fn has_padding(raw: &str) -> bool {
+    const RUN: usize = 3;
+    let mut run = 0;
+    raw.chars().any(|c| {
+        // Flags are spelled with invisible letters.
+        if is_invisible(c) && !matches!(c, '\u{E0000}'..='\u{E0FFF}') {
+            run += 1;
+        } else if !c.is_whitespace() {
+            run = 0;
+        }
+        run >= RUN
+    })
+}
+
 /// Whether text has characters whose only use in a name or subject is to
 /// mislead: ones that reverse the text, and invisible copies of plain letters.
 /// Zero-width spaces don't count, because ordinary newsletters are full of them.
@@ -280,6 +301,13 @@ mod tests {
         for text in ["\u{1F469}\u{200D}\u{1F373} soup", "\u{2764}\u{FE0F}\u{200D}\u{1F525}", "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}", "Grüße, 東京"] {
             assert_eq!(clean_text(text, 99), text);
         }
+    }
+
+    #[test]
+    fn padding_is_told_from_joiners() {
+        assert!(has_padding("Sale \u{34F} \u{200C}\u{A0}\u{AD} "));
+        assert!(!has_padding("\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{645}\u{6CC}\u{200C}\u{62E}\u{648}"));
+        assert!(!has_padding("\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"));
     }
 
     #[test]
