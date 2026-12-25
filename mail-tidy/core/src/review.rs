@@ -12,7 +12,7 @@ pub(crate) const FILE: &str = "reviewed-messages.json";
 const WHAT: &str = "messages you cleared";
 
 /// By `message_key`.
-type Reviewed = BTreeMap<String, SetAside>;
+pub(crate) type Reviewed = BTreeMap<String, SetAside>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "state")]
@@ -91,6 +91,20 @@ impl Store {
             _ = match state {
                 Some(state) => all.insert(key, state),
                 None => all.remove(&key),
+            }
+        })
+    }
+
+    /// Everything she cleared, in every account.
+    pub(crate) fn all_set_aside(&self) -> Result<Reviewed, String> {
+        self.saved(FILE, WHAT)
+    }
+
+    /// Adds what was cleared on another computer. What was done here since counts for more.
+    pub(crate) fn add_set_aside(&self, others: Reviewed) -> Result<(), String> {
+        self.change_saved(FILE, WHAT, |all: &mut Reviewed| {
+            for (key, state) in others {
+                all.entry(key).or_insert(state);
             }
         })
     }

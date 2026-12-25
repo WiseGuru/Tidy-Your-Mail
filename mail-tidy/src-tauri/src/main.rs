@@ -2,6 +2,7 @@
 
 mod accounts;
 mod ai;
+mod setup;
 
 use accounts::SignIn;
 use chrono::{DateTime, Local, Utc};
@@ -386,13 +387,18 @@ async fn allow_changes(app: AppHandle, account: String, token: String) -> Result
                 SignIn::Google(google::sign_in_to_change(&reading, |url| show_sign_in(&app, url), cancelled)?)
             }
         };
-        let service = changer(&account, sign_in.clone())?;
-        accounts::save_changing(&account, &sign_in)?;
-        store.allow_changes(&account, true)?;
-        app.state::<Changers>().lock().insert(account.id(), service);
-        Ok(())
+        start_changes(&app, &store, &account, &sign_in)
     })
     .await
+}
+
+/// Fails unless the sign-in works, is for this account and can change its mail.
+fn start_changes(app: &AppHandle, store: &Store, account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    let service = changer(account, sign_in.clone())?;
+    accounts::save_changing(account, sign_in)?;
+    store.allow_changes(account, true)?;
+    app.state::<Changers>().lock().insert(account.id(), service);
+    Ok(())
 }
 
 #[tauri::command]
@@ -453,13 +459,14 @@ async fn has_urlscan_key() -> Result<bool, String> {
 }
 
 /// Checks the key with URLScan first, so a bad one is never saved.
+fn try_urlscan_key(key: &str) -> Result<(), String> {
+    urlscan::Client::new(key)?.private_scans_left()?;
+    accounts::save_urlscan_key(key.trim())
+}
+
 #[tauri::command]
 async fn save_urlscan_key(key: String) -> Result<(), String> {
-    background(move || {
-        urlscan::Client::new(&key)?.private_scans_left()?;
-        accounts::save_urlscan_key(key.trim())
-    })
-    .await
+    background(move || try_urlscan_key(&key)).await
 }
 
 #[tauri::command]
@@ -546,10 +553,12 @@ async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<
         let progress = |label: &str, done, of| {
             let _ = app.emit("scan-progress", Progress { label: label.into(), done, of });
         };
-        let mailbox = match accounts::load(&account)? {
+        let mut mailbox = match accounts::load(&account)? {
             SignIn::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, &others, progress)?,
             SignIn::Google(c) => gmail::Client::connect(c, |_| store.gmail_cache(&account))?.scan(limit, &others, progress)?,
         };
+        progress("Comparing links with lists of scam sites", 0, 0);
+        store.bad_sites().compare(&mut mailbox);
         store.save_mailbox(&account, mailbox, Utc::now())
     })
     .await
@@ -563,6 +572,7 @@ fn main() {
         .manage(Busy::default())
         .manage(Changers::default())
         .manage(ai::Reader::default())
+        .manage(setup::Opened::default())
         // An empty window is white, which would flash before a dark page.
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Finished {
@@ -604,7 +614,12 @@ fn main() {
             ai::remove_ai_key,
             ai::read_with_ai,
             ai::stop_ai,
-            ai::message_headers
+            ai::message_headers,
+            setup::save_setup,
+            setup::choose_setup_file,
+            setup::read_setup,
+            setup::use_setup,
+            setup::forget_setup
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mail Tidy");

@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod ai;
 pub mod analyze;
 mod automated;
+pub mod bad_sites;
 mod companies;
 pub mod filing;
 pub mod gmail;
@@ -15,7 +16,9 @@ pub mod jmap;
 pub mod marks;
 pub mod overview;
 pub mod phishing;
+mod qr;
 pub mod review;
+pub mod setup;
 pub mod sample;
 pub mod site_checks;
 pub mod source;
@@ -25,7 +28,7 @@ mod web;
 use ai::reading::Note;
 pub use chrono::{DateTime, Utc};
 use filing::Destination;
-use phishing::{Auth, Body};
+use phishing::{Auth, Body, ListedSite};
 use review::SetAside;
 use site_checks::SiteCheck;
 use serde::{Deserialize, Serialize};
@@ -68,6 +71,9 @@ pub struct Message {
     pub hidden_text: bool,
     /// None unless the message's text was read.
     pub body: Option<Body>,
+    /// Its sender or a site it leads to is on a public list of scam sites.
+    #[serde(default)]
+    pub listed_site: Option<ListedSite>,
     /// She said this message isn't a scam. Filled in from her marks.
     #[serde(skip)]
     pub cleared: bool,
@@ -323,13 +329,16 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let temp = path.with_extension("tmp");
+    // Added to the whole name, because the person may have picked the folder and
+    // have a file there that ends in .tmp.
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(&temp)?.write_all(bytes)?;
-    std::fs::rename(temp, path)
+    std::fs::rename(&temp, path)
 }
 
 pub(crate) const MAX_NAME: usize = 200;

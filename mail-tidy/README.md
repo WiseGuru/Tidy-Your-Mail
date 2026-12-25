@@ -47,7 +47,7 @@ To work on the dashboard alone, open `ui/index.html` in any browser. It uses mad
 
 ## Check a real account from the terminal
 
-This reads the newest 100 messages, Trash, Spam and who you write to, and the text of the messages it checks for scams. It prints counts only, with how often each reason was given. It saves nothing, so it doesn't affect a sign-in made in the app.
+This reads the newest 100 messages, Trash, Spam and who you write to, and the text of the messages it checks for scams. It prints counts only, with how often each reason was given. It also downloads the two lists of scam sites. It saves nothing, so it doesn't affect a sign-in made in the app.
 
 Fastmail, with a read-only JMAP token that includes Email and Contacts. The token isn't shown as you paste it:
 
@@ -100,7 +100,20 @@ Settings also has:
 | Text size | From 70% to 140%. In a very small window, text is shown smaller than chosen so that it fits |
 | AI reading | [Have an AI model help](#let-an-ai-model-help) with the mail under "Read these", and choose which one |
 | URLScan key | Add, replace or remove it. The key is never shown |
+| Move to another computer | [Save your setup in a file](#use-the-same-setup-on-another-computer), or open one |
 | Trash and Keep marks | Clear all of them |
+
+## Use the same setup on another computer
+
+In Settings, under Move to another computer, choose Save setup. Then choose Open setup in Mail Tidy on the other computer. The file has your accounts' addresses, everything you marked or cleared, the folders you file into, and your colors, text size and reading limits. It never holds any mail.
+
+- **A password protects the file.** It needs at least 12 characters, and it can't be reset.
+- **Sign-ins and keys are left out unless you tick the box.** Without them, you sign in to each account again. With them, anyone who has the file and its password can read your mail, and change it if you allowed [filing](#file-and-mark-mail). Delete the file once you've used it.
+- **Opening a file only adds.** What you already chose on that computer stays. You see what is in the file first.
+- **Each sign-in is tried before it is saved**, so the computer has to be online. If one doesn't work, the app says so, and you can sign in again.
+- **Only open a file you saved yourself.** Someone else's could mark their own address as known.
+- **The two computers don't stay in step.** To bring over newer marks, save and open a file again.
+- An AI model file or your own AI server has to be set up on each computer. A remote AI service comes along with the sign-ins, and you're asked again before any mail goes to it.
 
 ## Check a link with URLScan
 
@@ -153,7 +166,7 @@ Choosing No AI deletes everything it wrote. Remove key in Settings also makes th
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), files mail (`filing.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), files mail (`filing.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 | `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
@@ -259,6 +272,8 @@ These marks count in every account and take effect right away. They change only 
 | A box for typing a password inside the message | A shortened link |
 | An attachment that can run a program | Hidden characters or instructions for AI assistants |
 | A link that shows one site but opens another | A web address that can disguise where it goes |
+| A web address on CERT Polska's list of scam sites, even from someone you know | A web address that is only on Phishing.Database's list, unless you know the sender |
+| | A QR code from someone you don't know, unless the sender is confirmed and it opens their own site |
 
 **Instructions for AI assistants** are flagged whoever sent them. Even a message from someone you know then goes under "Not sure" with the reason, because its sender is trying to manipulate what you're told. The app looks for common wordings, so it can miss some. An AI model, if you use one, looks for the rest. It turns the message yellow, and the app ignores everything else the model says about it.
 
@@ -267,6 +282,10 @@ Real mail shows some of these signs too, so a few count for less:
 - **Newsletters** count clicks through other sites. A confirmed sender's link that shows its own site is no sign, and other mismatched links in confirmed list mail are a weaker one. So are those in confirmed mail from people you know, and links rewritten by a work mail system.
 - **Short links that belong to one company** aren't counted as shortened links, and may show that company's site. The app knows those of Google (such as `c.gle`), Microsoft (`aka.ms`), Amazon (`amzn.to`), Meta (`fb.me`) and Apple (`apple.co`). They don't make a message trusted, because scams have used them too. LinkedIn's `lnkd.in` and X's `t.co` can open any site, so they count as shortened links.
 - **Companies you have a history with** aren't doubted for their name, urgent wording, reply address or short links. That takes three or more confirmed messages you opened and kept, the oldest at least 30 days old.
+
+**Lists of scam sites.** Once a day, when it checks mail, the app downloads two public lists: [CERT Polska's](https://cert.pl/en/warning-list/), from Poland's national security team, and [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database), which volunteers keep. It compares them with your mail on this computer, so nobody learns which sites your mail links to. Phishing.Database also names some innocent sites, so it counts for less. Neither list is used for sites where anyone can have a page, such as Google Sites, or for well-known companies. Alerts says if a list is missing or more than a week old.
+
+**QR codes.** In recent unread mail from people you don't know, the app looks for QR codes in the pictures that came with the message, and checks the sites they open like any other link. It reads up to three pictures in a message, of up to 2 MB each. It doesn't look at pictures that are loaded from the web, because that would tell the sender you got the message. It also can't see codes in PDFs.
 
 Government agencies are recognized by their `.gov` address. About 40 companies, mostly banks, shops, delivery services and online accounts, are recognized from a list in `core/src/companies.rs`; a company that isn't on it gets no such check.
 
@@ -286,7 +305,7 @@ Mail from government addresses, mail that mentions something like a bill or an a
 
 ## Things that must stay true
 
-- Mail is read with a sign-in that is only used for reading. In `core/src/jmap.rs`, `Client` refuses any request not listed in `READ_METHODS`. In `core/src/gmail.rs`, it only sends GET requests, and its sign-in only asks for read-only permissions.
+- Mail is read with a sign-in that is only used for reading. In `core/src/jmap.rs`, `Client` refuses any request not listed in `READ_METHODS`, apart from downloading a picture. In `core/src/gmail.rs`, it only sends GET requests, and its sign-in only asks for read-only permissions.
 - Mail changes only when the person presses a button, in an account where they allowed it. `Changer`, in the same two files, can only move one message, mark one as read or unread, or make one folder. It can't delete or send.
 - Tokens go only to Fastmail or Google, over HTTPS. A key for an AI service goes only to the address it was saved for.
 - The dashboard can save or remove a sign-in or key, but cannot read it back.
@@ -295,8 +314,10 @@ Mail from government addresses, mail that mentions something like a bill or an a
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
-It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. It also saves what you mark as known, not a scam or not spam, which messages you cleared, and the folders you file into, with the one last used for each sender. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks, the AI settings and every key. Nothing goes anywhere except between this computer and the mail service. What to know about that:
+It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. It also saves what you mark as known, not a scam or not spam, which messages you cleared, and the folders you file into, with the one last used for each sender. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
 
-- **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments but never downloads them.
+- **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
+- **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.
+- **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).
 - **A site's address goes to URLScan** when you agree to check it, or when an AI model picks it from a doubtful message and you added a URLScan key.
 - **Messages under "Read these" go to an AI model** if you [turn that on](#let-an-ai-model-help).

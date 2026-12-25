@@ -86,14 +86,14 @@ Current version: **0.3.0**.
 | FR-7 | [Settings panel](#fr-7-settings-panel) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-8 | [Mark a sender as known](#fr-8-mark-a-sender-as-known) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-9 | [List mail that looks like spam](#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Not started; needs a decision on each source |
+| FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-11 | [Say that a message isn't a scam or spam](#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-13 | [One screen for all real mail](#fr-13-one-screen-for-all-real-mail) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-14 | [Make more room for mail](#fr-14-make-more-room-for-mail) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | Built; waits for a check in the app |
 | FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
-| FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Not started; the setup file is ready to build, sync needs a decision |
+| FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Built; waits for a check on a second computer |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -277,17 +277,25 @@ Point out ordinary spam that reached the inbox: unwanted bulk mail that isn't a 
 
 ## FR-10: Check QR codes and known bad sites
 
-Two ways to catch scams the current signs miss. Neither is started.
+Two ways to catch scams that the other signs miss: read the QR codes in pictures, and compare links with public lists of scam sites.
 
-| Idea | What it takes | What to decide |
-| --- | --- | --- |
-| Read QR codes in pictures | Downloading pictures from doubtful mail, and an image decoder that handles hostile files | Whether the extra risk and download are worth it |
-| Compare links with a downloaded list of bad sites | A source that allows it, and a download that says nothing about the person's mail | Which source |
+**Built, both.** What they do is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** run the live check on both services and see whether either list or the QR code sign flags real mail, that Phishing.Database can be downloaded day after day, and that a picture from a real Fastmail message can be downloaded. Its address comes from an example of Fastmail's answer that someone else published.
 
-What is known about the sources:
+The owner decided on 2026-12-25:
 
-- **[CERT Polska's list](https://cert.pl/en/warning-list/)** is free for any use and needs no key as far as its page says, but covers sites aimed at people in Poland.
-- **[Google Safe Browsing](https://developers.google.com/safe-browsing/v4/usage-limits)** is for non-commercial use only, needs a Google API key, and has rules for how a warning is worded.
+- **Pictures are downloaded only from recent unread mail from strangers.** Waiting for another sign would miss the scams that are nothing but a picture. Pictures on the web stay unloaded.
+- **Both CERT Polska's list and Phishing.Database are used**, and a match only in the second counts for less.
+
+Why it works as it does:
+
+- **The lists were counted on 2026-12-25.** CERT Polska's had about 130,000 sites, of which only about 2,000 end in `.pl`, so it is of use outside Poland. Phishing.Database had about 390,000, and named all of `sites.google.com`. That is why sites that anyone can have a page on are never compared.
+- **A list is downloaded once a day, and a failed download isn't tried again for 12 hours.** Phishing.Database's host began to refuse the owner's address (error 403) on 2026-12-25, after a few downloads within hours while this was built. Whether one a day is always accepted isn't known. The app works without the list, and Alerts says so.
+- **A QR code alone is a weaker sign**, since tickets and parcel returns have them too.
+- **Mail is compared once, when it is checked**, and the result is saved with it. The lists are 14 MB, too much to search each time the window is drawn.
+- **A picture with many corner marks is refused before it is decoded.** `rqrr` has no limit of its own, so `corner_marks` counts them with the same test it uses. Check that they still agree when updating it.
+- **`qr_sites` has a default value when read back**, because a Gmail cache from before it existed would otherwise be thrown away whole, with every header in it.
+
+**Declined:** [Google Safe Browsing](https://developers.google.com/safe-browsing/v4/usage-limits) is for non-commercial use only, needs a Google key and has rules for how a warning is worded. URLhaus needs a key for every person. The OpenPhish feed is small and lists whole shared hosts.
 
 ## FR-11: Say that a message isn't a scam or spam
 
@@ -401,3 +409,21 @@ Why it works as it does:
 - **A clean result changes nothing**, and the model isn't told of it. Scam pages can hide from scanners, so it could only lower suspicion wrongly.
 - **Mail that instructs an AI gets no lookup.**
 - **A caution from the AI also offers the person a check** of the message's sites. The rules alone offered one only where they had doubts of their own.
+
+## FR-17: Use the same setup on several devices
+
+Bring accounts, marks and settings to another computer without doing it all again.
+
+**Built** as a file that the person saves on one computer and opens on the other. What it holds is in the [README](../mail-tidy/README.md#use-the-same-setup-on-another-computer), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** move a real setup to a second computer, once with sign-ins and once without.
+
+The owner decided on 2026-12-25:
+
+- **A file, and no sync.** Sync through a shared folder would also have to carry over what was taken back, such as a removed mark, and settle which computer is right.
+- **Sign-ins and keys are optional**, off by default, and the file is always encrypted. What that risks is in [S-4](closed/s-4.md).
+
+Why it works as it does:
+
+- **Opening a file only adds**, so it can be done twice or on a computer already in use. The cost is that a mark removed on one computer comes back when an older file is opened there.
+- **Marks and cleared messages fit on any computer**, because accounts and messages are named by ids that come from the mail service.
+- **A model file and the person's own AI server are left out.** Another computer may not have or reach them.
+- **The password's cost is a constant in `setup.rs`.** The library's own suggested values may change with an update, and older files would no longer open.

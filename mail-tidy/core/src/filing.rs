@@ -6,7 +6,8 @@
 
 use crate::accounts::{delete, Account, Store};
 use crate::review::SetAside;
-use crate::{clean_text, MAX_NAME};
+use crate::web::plain;
+use crate::{clean_address, clean_text, MAX_NAME};
 use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +16,8 @@ pub(crate) const FILE: &str = "filing.json";
 const WHAT: &str = "folders you file into";
 /// Folders nest a few levels deep. More means the list goes in circles.
 const MAX_DEPTH: usize = 20;
+/// Several names, one inside the other.
+const MAX_PATH: usize = 1_000;
 const YEARS: std::ops::RangeInclusive<i32> = 1970..=2100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +269,24 @@ type Saved = BTreeMap<String, Filing>;
 impl Store {
     pub fn filing(&self, account: &Account) -> Result<Filing, String> {
         Ok(self.saved::<Saved>(FILE, WHAT)?.remove(&account.id()).unwrap_or_default())
+    }
+
+    /// Adds what was set up for the account on another computer. What was chosen
+    /// here stays as it is, and being allowed to change mail isn't carried over.
+    pub(crate) fn add_filing(&self, account: &Account, other: &Filing) -> Result<(), String> {
+        self.change_filing(account, |here| {
+            for topic in &other.topics {
+                if plain(&topic.folder).is_some() && !here.topics.iter().any(|t| t.folder == topic.folder) {
+                    here.topics.push(Topic { path: clean_text(&topic.path, MAX_PATH), ..topic.clone() });
+                }
+            }
+            for (sender, folder) in &other.last {
+                let known = here.topics.iter().any(|t| t.folder == *folder);
+                if known && !clean_address(sender).is_empty() {
+                    here.last.entry(clean_address(sender)).or_insert_with(|| folder.clone());
+                }
+            }
+        })
     }
 
     fn change_filing(&self, account: &Account, change: impl FnOnce(&mut Filing)) -> Result<(), String> {

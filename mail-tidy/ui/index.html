@@ -34,7 +34,8 @@
 <dialog id="connect-dialog" aria-labelledby="connect-title">
   <form id="connect-form" method="dialog">
     <h2 id="connect-title">Connect your mail</h2>
-    <p>The app asks for read-only access. It can look at mail, but not change it. If you want it to file messages for you, you can allow that later in Settings. It reads the text of a message only when something about it looks suspicious.</p>
+    <p>The app asks for read-only access. It can look at mail, but not change it. If you want it to file messages for you, you can allow that later in Settings. To look for scams, it reads the text of recent unread messages, and looks for QR codes in pictures from people you don't know.</p>
+    <p id="connect-from-setup">Already use Mail Tidy on another computer? <button type="button" id="connect-open-setup" class="quiet">Open a setup file</button></p>
     <fieldset class="pick">
       <legend>Mail service</legend>
       <label><input type="radio" name="service" value="fastmail" checked> Fastmail</label>
@@ -203,6 +204,14 @@
     <div id="key-remove"></div>
   </section>
   <section>
+    <h3>Move to another computer</h3>
+    <p>Save your accounts, marks and settings in a file, then open it in Mail Tidy on the other computer. The file never holds any mail.</p>
+    <div class="choose">
+      <button type="button" id="open-save-setup">Save setup</button>
+      <button type="button" id="open-use-setup">Open setup</button>
+    </div>
+  </section>
+  <section>
     <h3>Trash and Keep marks</h3>
     <p>These are the marks you made under Could go. Clearing them doesn't change any mail.</p>
     <div id="clear-marks"></div>
@@ -258,6 +267,47 @@
     <div class="row">
       <button type="button" id="ai-cancel" class="quiet">Close</button>
       <button type="submit" id="ai-save" class="main">Try it and save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="save-setup-dialog" aria-labelledby="save-setup-title">
+  <form id="save-setup-form" method="dialog">
+    <h2 id="save-setup-title">Save setup</h2>
+    <p>The file holds the addresses of your accounts, the senders and messages you marked, the folders you file into and your settings. A password protects it.</p>
+    <label class="field" for="setup-password">Password for this file</label>
+    <input id="setup-password" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="setup-password-hint" required>
+    <p id="setup-password-hint">At least 12 characters. A few random words work well. Without it, nobody can open the file, and it can't be reset.</p>
+    <label class="field" for="setup-password-again">The same password again</label>
+    <input id="setup-password-again" type="password" autocomplete="new-password" spellcheck="false" required>
+    <label class="agree"><input id="setup-sign-ins" type="checkbox"> <span>Include my sign-ins and keys, so that I don't have to sign in again</span></label>
+    <p id="setup-warning" class="notice warn" hidden>Anyone with this file and its password can read your mail. If you let Mail Tidy file mail, they can also change or delete it. Delete the file once you've opened it on the other computer.</p>
+    <p id="save-setup-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="save-setup-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="save-setup-go" class="main">Choose where to save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="use-setup-dialog" aria-labelledby="use-setup-title">
+  <form id="use-setup-form" method="dialog">
+    <h2 id="use-setup-title">Open setup</h2>
+    <p>Only open a file that you saved yourself. Someone else's file could make the app trust the wrong people.</p>
+    <div id="use-setup-pick">
+      <div class="choose"><button type="button" id="setup-pick">Choose a file…</button> <span id="setup-file-name" class="addr"></span></div>
+      <label class="field" for="use-setup-password">Its password</label>
+      <input id="use-setup-password" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="use-setup-found" hidden>
+      <p id="setup-made"></p>
+      <ul id="setup-list"></ul>
+      <p>This is added to what is on this computer. Nothing here is replaced.</p>
+      <label id="setup-ai-box" class="agree"><input id="setup-ai" type="checkbox"> <span id="setup-ai-text"></span></label>
+    </div>
+    <p id="use-setup-error" class="error" role="alert"></p>
+    <p id="use-setup-status" role="status"></p>
+    <div class="row">
+      <button type="button" id="use-setup-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="use-setup-go" class="main">Open</button>
     </div>
   </form>
 </dialog>

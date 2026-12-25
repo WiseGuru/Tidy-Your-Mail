@@ -14,6 +14,7 @@
 use crate::filing::{Folder, Folders, Role, Service};
 use crate::google::{self, Access, Credentials};
 use crate::phishing::{self, Auth, Body, FINDINGS_VERSION};
+use crate::qr::{Allowance, Codes, Picture};
 use crate::source::{Source, Sources};
 use crate::web::plain;
 use crate::*;
@@ -35,6 +36,7 @@ const LIST: f64 = 5.0;
 const GET: f64 = 20.0;
 /// Reading a message with its text.
 const GET_FULL: f64 = 60.0;
+const GET_PICTURE: f64 = 20.0;
 const CHANGE: f64 = 5.0;
 const PAGE: usize = 500;
 const MAX_TRASH: usize = 2_000;
@@ -195,6 +197,13 @@ impl Session {
     fn gmail(&mut self, path: &str, query: &[(&str, &str)], cost: f64) -> Result<Option<Value>, String> {
         self.pace.spend(cost);
         self.get(&format!("{}{path}", self.endpoints.gmail), query)
+    }
+
+    /// None if it couldn't be downloaded.
+    fn picture(&mut self, message: &str, picture: &Picture) -> Option<Vec<u8>> {
+        let path = format!("/messages/{}/attachments/{}", plain(message)?, picture_id(&picture.id)?);
+        let answer = self.gmail(&path, &[("fields", "data")], GET_PICTURE).ok()??;
+        URL_SAFE_NO_PAD.decode(answer["data"].as_str()?.trim_end_matches('=')).ok()
     }
 
     /// Ok(None) means the thing asked for no longer exists.
@@ -371,9 +380,10 @@ impl Client {
             .collect();
         self.find_written_to(&messages, &mut people, &progress)?;
 
-        let (ids, more) = phishing::to_read(&messages, &people.with(others), Utc::now());
+        let others_too = &people.with(others);
+        let (ids, more) = phishing::to_read(&messages, others_too, Utc::now());
         if !ids.is_empty() {
-            let bodies = self.bodies(&ids, &progress);
+            let bodies = self.bodies(&ids, &phishing::from_strangers(&messages, others_too), &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
         }
 
@@ -389,13 +399,16 @@ impl Client {
         })
     }
 
-    /// Reads the text and attachment names of these messages, and keeps only what
-    /// `Body` holds. That never changes, so it is cached. A failure ends the
+    /// Reads the text and attachment names of these messages, and any QR codes in
+    /// the pictures of those from strangers. Keeps only what `Body` holds. That
+    /// never changes, so it is cached once every picture was seen. A failure ends the
     /// reading but not the scan, since the headers still count: `add_bodies` says
     /// how many are missing.
-    fn bodies(&mut self, ids: &[String], progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
+    fn bodies(&mut self, ids: &[String], strangers: &HashSet<String>, progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
         let missing: Vec<&String> = ids.iter().filter(|id| !self.cache.file.bodies.contains_key(*id)).collect();
         let mut downloaded = 0;
+        let mut allowance = Allowance::default();
+        let mut unfinished: HashMap<String, Body> = HashMap::new();
         for (i, id) in missing.iter().enumerate() {
             progress("Checking for scams", i, missing.len());
             let answer = self.session.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET_FULL);
@@ -403,8 +416,11 @@ impl Client {
             if let Some(v) = answer {
                 let mut parts = Parts::default();
                 parts.read(&v["payload"]);
-                let body = phishing::read_body(&parts.html, &parts.plain, parts.attachments.iter().map(String::as_str));
-                self.cache.file.bodies.insert(id.to_string(), body);
+                let mut body = phishing::read_body(&parts.html, &parts.plain, parts.attachments.iter().map(String::as_str));
+                let codes = if strangers.contains(*id) { allowance.read(&parts.pictures, |p| self.session.picture(id, p)) } else { Codes { complete: true, ..Default::default() } };
+                body.qr_sites = codes.sites;
+                let keep = if codes.complete { &mut self.cache.file.bodies } else { &mut unfinished };
+                keep.insert(id.to_string(), body);
                 downloaded += 1;
             }
             if i % SAVE_EVERY == SAVE_EVERY - 1 {
@@ -414,8 +430,8 @@ impl Client {
         if downloaded > 0 {
             self.cache.save();
         }
-        let found = ids.iter().filter_map(|id| Some((id.clone(), self.cache.file.bodies.get(id)?.clone()))).collect();
-        phishing::Bodies { found, downloaded }
+        let found = ids.iter().filter_map(|id| Some((id.clone(), self.cache.file.bodies.get(id).or_else(|| unfinished.get(id))?.clone()))).collect();
+        phishing::Bodies { found, downloaded, pictures: allowance.count }
     }
 
     fn read_headers(&mut self, all: &[&String], progress: &impl Fn(&str, usize, usize)) -> Result<(), String> {
@@ -676,12 +692,20 @@ fn unescape(s: &str) -> String {
     s.replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-/// A message's text, up to the reading limit, and the names of its attachments.
+/// Like `plain`, but Gmail's ids for attachments are several hundred characters long.
+fn picture_id(id: &str) -> Option<&str> {
+    let ok = !id.is_empty() && id.len() <= 2_000 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    ok.then_some(id)
+}
+
+/// A message's text, up to the reading limit, and its attachments by name.
 #[derive(Default)]
 struct Parts {
     html: String,
     plain: String,
     attachments: Vec<String>,
+    /// Those that are in Gmail's answer only by id. None is downloaded here.
+    pictures: Vec<Picture>,
 }
 
 impl Sources for Client {
@@ -699,9 +723,11 @@ impl Sources for Client {
 
 impl Parts {
     /// Collects from this part and those nested in it. Attachments themselves
-    /// aren't in Gmail's answer, and are never asked for.
+    /// aren't in Gmail's answer. Only pictures are ever asked for: see `bodies`.
     fn read(&mut self, part: &Value) {
         self.attachments.extend(part["filename"].as_str().filter(|name| !name.is_empty()).map(str::to_string));
+        let (body, text) = (&part["body"], |name: &str| part[name].as_str().unwrap_or(""));
+        self.pictures.extend(Picture::new(text("mimeType"), text("filename"), body["attachmentId"].as_str().unwrap_or(""), body["size"].as_u64().unwrap_or(0)));
         let text = match part["mimeType"].as_str() {
             Some("text/html") => &mut self.html,
             Some("text/plain") => &mut self.plain,
@@ -834,6 +860,7 @@ pub(crate) mod tests {
             ] })),
             "/g/messages/filed/modify" => (200, json!({ "id": "filed", "labelIds": ["Label_2", "UNREAD"] })),
             "/g/messages/gone/modify" => (404, json!({})),
+            "/g/messages/k1/attachments/a2" => (200, json!({ "data": base64::engine::general_purpose::URL_SAFE.encode(crate::qr::tests::code_as_png()) })),
             "/g/profile" => (200, json!({ "emailAddress": "Me@Gmail.example" })),
             "/p/connections" if contacts => (200, json!({ "connections": [{ "emailAddresses": [{ "value": "Nora@Family.example" }] }] })),
             "/p/connections" => (403, json!({ "error": { "message": "people.googleapis.com", "details": [{ "reason": "SERVICE_DISABLED" }] } })),
@@ -863,7 +890,8 @@ pub(crate) mod tests {
                     return (200, json!({ "payload": { "mimeType": "multipart/mixed", "headers": [{ "name": "Received", "value": "from a.example" }], "parts": [
                         { "mimeType": "multipart/alternative", "parts": [
                             part("text/plain", "Private words"), part("text/html", "Private words <a href='https://evil.example/token'>https://bank.example</a>")
-                        ] }, { "mimeType": "application/pdf", "filename": "Private name.pdf.exe", "body": { "attachmentId": "a1" } }
+                        ] }, { "mimeType": "application/pdf", "filename": "Private name.pdf.exe", "body": { "attachmentId": "a1" } },
+                        { "mimeType": "image/png", "filename": "Private code.png", "body": { "attachmentId": "a2", "size": 900 } }
                     ] } }));
                 }
                 let from = match id {
@@ -917,11 +945,14 @@ pub(crate) mod tests {
         let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
         let body = read[4].body.as_ref().unwrap();
         assert!(body.links == [link] && body.program_attached, "{body:?}");
-        assert!(mb.notices.len() == 1 && mb.notices[0].contains("text of 5 messages."), "{:?}", mb.notices);
+        assert!(mb.notices.len() == 2 && mb.notices[0].contains("text of 5 messages.") && mb.notices[1].contains("1 picture"), "{:?}", mb.notices);
         for kept in [format!("{mb:?}"), fs::read_to_string(&path).unwrap()] {
             assert!(!kept.contains("Private") && !kept.contains("token"));
         }
-        assert!(!log.lock().unwrap().iter().any(|l| l.contains("attachments")), "attachments are never asked for");
+        // Only pictures from strangers are downloaded, which k1 is from, and only their codes kept.
+        let asked: Vec<_> = log.lock().unwrap().iter().filter(|l| l.contains("attachments")).cloned().collect();
+        assert_eq!(asked, ["GET /g/messages/k1/attachments/a2 "]);
+        assert!(body.qr_sites == ["evil.example"] && read[..4].iter().all(|m| m.body.as_ref().unwrap().qr_sites.is_empty()));
         // Reading is all it ever does; the only POST is for a sign-in token.
         assert!(log.lock().unwrap().iter().all(|l| l.starts_with("GET ") || l.starts_with("POST /token")));
 
@@ -1026,7 +1057,10 @@ pub(crate) mod tests {
         assert_eq!(file.messages.keys().collect::<Vec<_>>(), ["1"], "a signature may settle the unclear one");
         assert!(file.messages["1"].can_unsubscribe, "not recorded, so it raises no doubt");
 
-        let saved = |version: u32| json!({ "address": "a@x.example", "messages": messages, "bodies": { "1": Body::default() }, "findings_version": version });
+        // As version 2 saved it, without what was added since.
+        let mut body = serde_json::to_value(Body::default()).unwrap();
+        body.as_object_mut().unwrap().remove("qr_sites").unwrap();
+        let saved = |version: u32| json!({ "address": "a@x.example", "messages": messages, "bodies": { "1": body }, "findings_version": version });
         let current = open(saved(FINDINGS_VERSION));
         assert_eq!((current.messages.len(), current.bodies.len()), (2, 1));
         let outdated = open(saved(FINDINGS_VERSION + 1));

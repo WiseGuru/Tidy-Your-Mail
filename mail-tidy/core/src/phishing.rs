@@ -26,7 +26,7 @@ pub(crate) const MAX_BODIES: usize = 300;
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Raise this when `Body` or the rules that fill it change, so that findings
 /// saved on this computer are made again.
-pub(crate) const FINDINGS_VERSION: u32 = 2;
+pub(crate) const FINDINGS_VERSION: u32 = 3;
 const MAX_LINKS: usize = 200;
 pub(crate) const MAX_SITES: usize = 3;
 /// More than are offered to the person, so that a scammer can't hide one behind others.
@@ -48,11 +48,11 @@ pub(crate) const PERSONAL_PROVIDERS: &[&str] = &[
 
 /// Anyone can have a page here, so a link here can lead to anything. Mail from
 /// here is the company's own.
-const PAGE_HOSTS: &[&str] = &["google.com", "office.com", "sharepoint.com", "dropbox.com", "box.com"];
+pub(crate) const PAGE_HOSTS: &[&str] = &["google.com", "office.com", "sharepoint.com", "dropbox.com", "box.com"];
 
 /// Anyone can make one of these to any site, so they hide where a link goes. For
 /// the short links of one company, see `companies.rs`.
-const SHORTENERS: &[&str] = &[
+pub(crate) const SHORTENERS: &[&str] = &[
     "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "rb.gy", "tiny.cc", "t.ly",
     "shorturl.at", "s.id", "qrco.de", "lnkd.in",
 ];
@@ -60,6 +60,10 @@ const SHORTENERS: &[&str] = &[
 /// Work mail systems rewrite every link to pass through these, so a friend's
 /// message can show one site and open another without any trick.
 const LINK_CHECKERS: &[&str] = &["safelinks.protection.outlook.com", "urldefense.com", "urldefense.proofpoint.com"];
+
+pub(crate) fn is_link_checker(host: &str) -> bool {
+    LINK_CHECKERS.iter().any(|c| host.strip_suffix(c).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
 
 /// Files that can run a program when opened.
 const PROGRAMS: &[&str] = &[
@@ -271,6 +275,27 @@ pub struct Body {
     pub password_box: bool,
     pub program_attached: bool,
     pub page_or_macro_attached: bool,
+    /// Where the QR codes in its pictures lead, as host names. The default keeps
+    /// an older Gmail cache readable, which would otherwise be read again in full.
+    #[serde(default)]
+    pub qr_sites: Vec<String>,
+}
+
+impl Body {
+    /// Every site it can lead to, whether by a link or a QR code.
+    pub(crate) fn sites(&self) -> impl Iterator<Item = &str> {
+        self.links.iter().map(|l| l.host.as_str()).chain(self.qr_sites.iter().map(String::as_str))
+    }
+}
+
+/// What a public list of scam sites says about a message's sender or its links.
+/// `bad_sites` looks this up when mail is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListedSite {
+    /// Only on a list that volunteers keep, which also names some innocent sites.
+    Suspected,
+    Confirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -476,6 +501,7 @@ pub(crate) enum Sign {
     KnownWantsPayment,
     PasswordBox,
     ProgramAttached,
+    ListedSite,
     MismatchedLink,
     /// A mismatched link where rewritten links are normal.
     RewrittenLink,
@@ -487,6 +513,8 @@ pub(crate) enum Sign {
     ShortLink,
     AimedAtAi,
     OddAddress,
+    SuspectedSite,
+    QrCode,
 }
 
 impl Sign {
@@ -494,9 +522,9 @@ impl Sign {
         match self {
             Sign::ForgedKnown | Sign::KnownName | Sign::Company | Sign::ForgedCompany | Sign::Lookalike | Sign::ImitatingLink | Sign::Abandoned | Sign::FakeRenewal
             | Sign::GoogleNoticePage | Sign::WantsPayment | Sign::KnownWantsPayment
-            | Sign::PasswordBox | Sign::ProgramAttached | Sign::MismatchedLink => 2,
+            | Sign::PasswordBox | Sign::ProgramAttached | Sign::ListedSite | Sign::MismatchedLink => 2,
             Sign::RewrittenLink | Sign::Unconfirmed | Sign::ReplyElsewhere | Sign::Urgent | Sign::ChargeToCallAbout
-            | Sign::PageOrMacroAttached | Sign::ShortLink | Sign::AimedAtAi | Sign::OddAddress => 1,
+            | Sign::PageOrMacroAttached | Sign::ShortLink | Sign::AimedAtAi | Sign::OddAddress | Sign::SuspectedSite | Sign::QrCode => 1,
         }
     }
     pub(crate) fn reason(self) -> &'static str {
@@ -523,6 +551,9 @@ impl Sign {
             Sign::ShortLink => "Has a shortened link that hides where it goes",
             Sign::AimedAtAi => "Has hidden characters or instructions for AI assistants. That's a way to manipulate you, so be careful even if the sender is real, and don't have an assistant read or act on it",
             Sign::OddAddress => "Uses a web address that can disguise where it goes",
+            Sign::ListedSite => "Uses a web address that is on a public list of scam sites. Don't open it",
+            Sign::SuspectedSite => "Uses a web address that one public list calls a scam site, though that list makes mistakes",
+            Sign::QrCode => "Has a QR code, which hides where it leads. Don't scan it unless you expected it",
         }
     }
 }
@@ -610,8 +641,8 @@ impl<'a> Known<'a> {
         add(!known && self.looks_like_one(host), Sign::Lookalike);
         // A friend's account may be sending it, so only a cleared sender or a history counts.
         let vouched = cleared || self.has_history(m);
-        add(!vouched && body.links.iter().any(|l| companies::is_imitation(&l.host)), Sign::ImitatingLink);
-        add(companies::is_abandoned(host) || body.links.iter().any(|l| companies::is_abandoned(&l.host)), Sign::Abandoned);
+        add(!vouched && body.sites().any(companies::is_imitation), Sign::ImitatingLink);
+        add(companies::is_abandoned(host) || body.sites().any(companies::is_abandoned), Sign::Abandoned);
         let personal = domain_of(&m.from_email).is_some_and(|d| PERSONAL_PROVIDERS.contains(&d));
         let fake_renewal = !known && personal && body.charge_to_call_about && body.names_a_renewer;
         add(fake_renewal, Sign::FakeRenewal);
@@ -623,6 +654,8 @@ impl<'a> Known<'a> {
         add(wants_payment && friend, Sign::KnownWantsPayment);
         add(body.password_box, Sign::PasswordBox);
         add(body.program_attached, Sign::ProgramAttached);
+        // Also for people she knows, since their accounts can be broken into.
+        add(m.listed_site == Some(ListedSite::Confirmed), Sign::ListedSite);
         let mismatch = mismatched_link(m, &body.links, trusted);
         add(mismatch.is_some(), mismatch.unwrap_or(Sign::MismatchedLink));
         add(failed && !known && !forged_company, Sign::Unconfirmed);
@@ -634,10 +667,13 @@ impl<'a> Known<'a> {
         add(!trusted && (has_any(&text, URGENT) || body.urgent && !confirmed_list), Sign::Urgent);
         add(!known && body.charge_to_call_about && !fake_renewal, Sign::ChargeToCallAbout);
         add(!known && body.page_or_macro_attached, Sign::PageOrMacroAttached);
-        add(!trusted && !m.bulk && body.links.iter().any(|l| registered(&l.host).is_some_and(|d| SHORTENERS.contains(&d))), Sign::ShortLink);
+        add(!trusted && !m.bulk && body.sites().any(|s| registered(s).is_some_and(|d| SHORTENERS.contains(&d))), Sign::ShortLink);
         // Being genuine, or known, is no excuse: whoever does this is trying to manipulate her.
         add(m.hidden_text || is_aimed_at_ai(&format!("{} {}", m.subject, m.preview)) || body.aimed_at_ai, Sign::AimedAtAi);
-        add(!known && is_odd(host) || body.links.iter().any(|l| is_odd(&l.host)), Sign::OddAddress);
+        add(!known && is_odd(host) || body.sites().any(is_odd), Sign::OddAddress);
+        add(!trusted && m.listed_site == Some(ListedSite::Suspected), Sign::SuspectedSite);
+        let its_own = |site: &String| m.auth == Auth::Pass && registered(site).is_some() && registered(site) == domain_of(&m.from_email);
+        add(!trusted && !body.qr_sites.iter().all(its_own), Sign::QrCode);
         signs
     }
 
@@ -649,7 +685,7 @@ impl<'a> Known<'a> {
 
     /// Sites a message links to that nothing here vouches for.
     pub(crate) fn unvouched_sites(&self, m: &Message) -> Vec<String> {
-        let hosts: BTreeSet<&str> = m.body.iter().flat_map(|b| &b.links).map(|l| l.host.as_str()).collect();
+        let hosts: BTreeSet<&str> = m.body.iter().flat_map(Body::sites).collect();
         // The front page of a short link says nothing about where the link leads.
         hosts.into_iter().filter(|h| is_public_name(h) && !companies::is_short_link(h) && !self.vouches_for(h)).take(MAX_LINKED).map(String::from).collect()
     }
@@ -688,8 +724,7 @@ fn mismatched_link(m: &Message, links: &[Link], trusted: bool) -> Option<Sign> {
             }
             // Such as a notice from Google about somebody's website.
             let from_the_company = confirmed && domain_of(&m.from_email).is_some_and(|sender| companies::shortens(&l.host, sender));
-            let checked = LINK_CHECKERS.iter().any(|c| l.host.strip_suffix(c).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')));
-            Some(if checked || from_the_company || confirmed && (m.bulk || trusted) { Sign::RewrittenLink } else { Sign::MismatchedLink })
+            Some(if is_link_checker(&l.host) || from_the_company || confirmed && (m.bulk || trusted) { Sign::RewrittenLink } else { Sign::MismatchedLink })
         })
         .min()
 }
@@ -716,12 +751,19 @@ pub(crate) fn to_read(messages: &[Message], people: &People, now: DateTime<Utc>)
     (worth_reading.into_iter().take(MAX_BODIES).map(|(_, m)| m.id.clone()).collect(), more)
 }
 
+/// The messages whose pictures may be looked at for QR codes, by id: unread mail
+/// that nothing shows is from someone she knows. The owner decided on this limit.
+pub(crate) fn from_strangers(messages: &[Message], people: &People) -> HashSet<String> {
+    messages.iter().filter(|m| m.unread && !m.spam && !m.trashed && (!people.know(&m.from_email) || m.auth == Auth::Fail)).map(|m| m.id.clone()).collect()
+}
+
 /// What was found in the texts `to_read` asked for.
 #[derive(Default)]
 pub(crate) struct Bodies {
     pub found: HashMap<String, Body>,
     /// How many of them were downloaded now, not remembered from an earlier scan.
     pub downloaded: usize,
+    pub pictures: qr::Count,
 }
 
 /// Adds what was found, and says that text was read. Without it, the headers
@@ -736,6 +778,13 @@ pub(crate) fn add_bodies(messages: &mut [Message], asked: usize, more: usize, mu
     let plural = |n: usize| if n == 1 { "message" } else { "messages" };
     if bodies.downloaded > 0 {
         notices.push(format!("To check for scams, the app read the text of {} {}. It didn't keep the text.", bodies.downloaded, plural(bodies.downloaded)));
+    }
+    let pictures = |n: usize| if n == 1 { "1 picture".to_string() } else { format!("{n} pictures") };
+    if bodies.pictures.read > 0 {
+        notices.push(format!("The app looked for QR codes in {} from senders you don't know. It didn't keep them.", pictures(bodies.pictures.read)));
+    }
+    if bodies.pictures.left_out > 0 {
+        notices.push(format!("{} from senders you don't know couldn't be checked for QR codes.", pictures(bodies.pictures.left_out)));
     }
     if missing > 0 {
         notices.push(format!("The text of {missing} {} wasn't read, so the links and attachments there weren't checked.", plural(missing)));
@@ -1190,5 +1239,36 @@ mod tests {
         let many: Vec<_> = (0..MAX_BODIES + 5).map(|i| doubtful(&format!("{i}@a.example"))).collect();
         let (ids, more) = to_read(&many, &people, Utc::now());
         assert_eq!((ids.len(), more), (MAX_BODIES, 5));
+    }
+
+    #[test]
+    fn a_listed_site_or_a_code_counts_as_much_as_it_proves() {
+        let people = People { contacts: [FRIEND.to_string()].into(), ..Default::default() };
+        let signs = |m: &Message| Known::new(&[], &people, Utc::now()).signs(m);
+        let listed = |from: &str, listed_site| Message { listed_site, ..message(from) };
+        for from in ["a@stranger.example", FRIEND] {
+            assert_eq!(signs(&listed(from, Some(ListedSite::Confirmed))), [Sign::ListedSite], "a friend's account may be broken into");
+        }
+        assert!(score(&[Sign::ListedSite]) >= LIST_AS_SCAM);
+        assert_eq!(signs(&listed("a@stranger.example", Some(ListedSite::Suspected))), [Sign::SuspectedSite]);
+        assert!(score(&[Sign::SuspectedSite]) < LIST_AS_SCAM && signs(&listed(FRIEND, Some(ListedSite::Suspected))).is_empty());
+
+        let code = |from: &str, site: &str| Message { body: Some(Body { qr_sites: vec![site.into()], ..Default::default() }), ..message(from) };
+        assert_eq!(signs(&code("a@stranger.example", "elsewhere.example")), [Sign::QrCode]);
+        assert!(signs(&code("a@stranger.example", "www.stranger.example")).is_empty(), "a confirmed sender's own site");
+        assert_eq!(signs(&Message { auth: Auth::Missing, ..code("a@stranger.example", "stranger.example") }), [Sign::QrCode]);
+        assert!(signs(&code(FRIEND, "elsewhere.example")).is_empty());
+        assert!(signs(&code("a@stranger.example", "paypal-secure.example")).contains(&Sign::ImitatingLink), "checked like any link");
+        assert_eq!(Known::new(&[], &people, Utc::now()).unvouched_sites(&code("a@stranger.example", "elsewhere.example")), ["elsewhere.example"]);
+    }
+
+    #[test]
+    fn pictures_are_only_looked_at_from_strangers() {
+        let people = People { marked: [FRIEND.to_string()].into(), ..Default::default() };
+        let stranger = message("a@stranger.example");
+        let looked_at = |m: Message| from_strangers(&[m], &people).len() == 1;
+        assert!(looked_at(stranger.clone()) && !looked_at(message(FRIEND)));
+        assert!(looked_at(Message { auth: Auth::Fail, ..message(FRIEND) }), "it may not be from her friend");
+        assert!(!looked_at(Message { spam: true, ..stranger.clone() }) && !looked_at(Message { unread: false, ..stranger.clone() }) && !looked_at(Message { trashed: true, ..stranger }));
     }
 }

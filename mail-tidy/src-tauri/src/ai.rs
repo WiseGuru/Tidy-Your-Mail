@@ -10,6 +10,7 @@ use mail_tidy_core::ai::client::{is_nearby, server_address};
 use mail_tidy_core::ai::engine;
 use mail_tidy_core::ai::run::{Model, Waiting, Watch};
 use mail_tidy_core::ai::settings::{is_gguf, Choice, Service, Settings};
+use mail_tidy_core::setup::RemoteAi;
 use mail_tidy_core::source::{Header, Sources};
 use mail_tidy_core::urlscan::{self, LookUp};
 use mail_tidy_core::{gmail, jmap};
@@ -252,6 +253,25 @@ pub async fn remove_ai_key(app: AppHandle, place: String) -> Result<(), String> 
         store.save_ai_settings(&settings)
     })
     .await
+}
+
+/// The remote service in use and its key, for a setup file.
+pub fn remote(store: &Store) -> Result<Option<RemoteAi>, String> {
+    let choice = store.ai_settings()?.choice;
+    let key = choice.place().filter(|_| matches!(choice, Choice::Remote { .. })).map(accounts::ai_key).transpose()?.flatten();
+    Ok(key.map(|key| RemoteAi { choice, key }))
+}
+
+/// Uses the service from a setup file, once the person agreed to where mail goes.
+/// An AI that is already chosen here stays.
+pub fn use_remote(store: &Store, ai: &RemoteAi) -> Result<(), String> {
+    let mut settings = store.ai_settings()?;
+    let Some(place) = ai.place().filter(|_| settings.choice == Choice::Off).map(str::to_string) else { return Ok(()) };
+    accounts::save_ai_key(&place, &ai.key)?;
+    settings.keys.insert(place.clone());
+    settings.agreed.insert(place);
+    settings.choice = ai.choice.clone();
+    store.save_ai_settings(&settings)
 }
 
 /// For when the last account is disconnected, which deletes the settings too.

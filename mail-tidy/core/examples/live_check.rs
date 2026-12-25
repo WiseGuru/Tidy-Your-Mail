@@ -5,7 +5,7 @@
 //!
 //! Prints counts only, never senders, subjects or addresses, so the output is
 //! safe to share. Saves nothing: no sign-in and no mail details.
-use mail_tidy_core::{analyze::analyze, gmail, google, jmap, phishing::Auth, Mailbox, People, ReadItem};
+use mail_tidy_core::{analyze::analyze, bad_sites, gmail, google, jmap, phishing::Auth, Mailbox, People, ReadItem};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::Instant;
@@ -30,7 +30,8 @@ fn main() {
     };
     eprintln!();
     match scanned {
-        Ok(mailbox) => {
+        Ok(mut mailbox) => {
+            bad_sites::Lists::download().compare(&mut mailbox);
             print_counts(&mailbox);
             println!("Finished in {} seconds.", started.elapsed().as_secs());
         }

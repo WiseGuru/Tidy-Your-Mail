@@ -1236,6 +1236,7 @@ const AI_SERVICES = {
   fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "accounts/fireworks/models/glm-5p3-flash" },
   claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
 };
+const sendsMailTo = (service) => `Send the full text and headers of the mail under Read these to ${service}. It may keep them for as long as its own rules allow.`;
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
 
 async function showAiState() {
@@ -1269,7 +1270,7 @@ function showAiForm() {
   $("ai-agree-box").hidden = !["server", "remote"].includes(kind);
   $("ai-agree-text").textContent = kind === "server"
     ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Read these."
-    : `Send the full text and headers of the mail under Read these to ${known ? known.name : "this service"}. It may keep them for as long as its own rules allow.`;
+    : sendsMailTo(known ? known.name : "this service");
   $("ai-save").textContent = kind === "off" ? "Save" : "Try it and save";
 }
 function aiDraft() {
@@ -1351,6 +1352,136 @@ $("ai-dialog").addEventListener("close", () => {
   // A model that is still being tried isn't wanted any more.
   if ($("ai-save").disabled) invoke("stop_ai").catch(() => {});
   $("ai-key").value = "";
+});
+
+/* Moving the setup to another computer. The app never tells the window a sign-in or where a file is. */
+function windowSettings() {
+  const accounts = isConnected() ? report.accounts : [];
+  return {
+    theme: savedTheme(), text_size: savedTextSize(),
+    limits: Object.fromEntries(accounts.map((a) => [a.id, Number(savedLimit(a.id)) || 10000])),
+    choices: Object.fromEntries(accounts.map((a) => [a.address, choices(a)])),
+  };
+}
+/* Adds the settings from a file. Whatever was chosen on this computer stays. */
+function addWindowSettings({ theme, text_size: size, limits, choices: marks }) {
+  const saveNew = (key, value) => { if (localStorage.getItem(key) === null) localStorage.setItem(key, value); };
+  try {
+    if (THEMES.includes(theme)) saveNew("theme", theme);
+    if (TEXT_SIZES.includes(size)) saveNew("text-size", String(size));
+    for (const account of report.accounts) {
+      const limit = String(limits[account.id]);
+      if (LIMITS[account.provider].some(([value]) => value === limit)) saveNew(`limit:${account.id}`, limit);
+      const added = Object.entries(marks[account.address] || {}).filter(([, value]) => value in CHOSEN_TONES);
+      if (added.length) localStorage.setItem(choicesKey(account), JSON.stringify({ ...Object.fromEntries(added), ...choices(account) }));
+    }
+  } catch { return ["Colors, text size and Trash and Keep marks: Couldn't save them."]; }
+  finally { showTheme(); showTextSize(); }
+  return [];
+}
+
+$("open-save-setup").addEventListener("click", () => {
+  if (!isConnected()) return say("Connect an account first. There is nothing to save yet.");
+  $("save-setup-form").reset();
+  $("setup-warning").hidden = true;
+  $("save-setup-error").textContent = "";
+  $("save-setup-dialog").showModal();
+});
+$("setup-sign-ins").addEventListener("change", () => { $("setup-warning").hidden = !$("setup-sign-ins").checked; });
+$("save-setup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = $("setup-password").value;
+  $("save-setup-error").textContent = "";
+  if (password !== $("setup-password-again").value) { $("save-setup-error").textContent = "The two passwords aren't the same."; return; }
+  $("save-setup-go").disabled = true;
+  try {
+    const name = await invoke("save_setup", { password, withSignIns: $("setup-sign-ins").checked, window: windowSettings() });
+    if (!name) return;
+    $("save-setup-dialog").close();
+    say(`Saved as ${name}. Open it in Settings on the other computer.`);
+  } catch (e) { $("save-setup-error").textContent = String(e); }
+  finally { $("save-setup-go").disabled = false; }
+});
+$("save-setup-cancel").addEventListener("click", () => $("save-setup-dialog").close());
+$("save-setup-dialog").addEventListener("close", () => $("save-setup-form").reset());
+
+/* What `read_setup` found in the file, or null until its password was right. */
+let setupFound = null;
+let addingSetup = false;
+function showSetup() {
+  $("use-setup-pick").hidden = Boolean(setupFound);
+  $("use-setup-found").hidden = !setupFound;
+  $("use-setup-go").textContent = setupFound ? "Add to this computer" : "Open";
+  if (!setupFound) return;
+  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
+  const signIns = ({ sign_in: reads, changes }) => (reads ? changes ? "with sign-ins for reading and changing mail" : "with its sign-in" : "you'll need to sign in");
+  const counts = [[known, "sender marked as known", "senders marked as known"], [notScam, "sender marked as not a scam", "senders marked as not a scam"],
+    [notSpam, "sender marked as not spam", "senders marked as not spam"], [cleared, "message you cleared", "messages you cleared"], [topics, "folder to file into", "folders to file into"]];
+  $("setup-made").textContent = `Saved on ${moment(made)}. It holds:`;
+  $("setup-list").replaceChildren(...accounts.map((a) => el("li", {}, `${a.address}, ${signIns(a)}`)),
+    ...counts.filter(([n]) => n).map(([n, one, many]) => el("li", {}, plural(n, one, many))), key ? el("li", {}, "Your URLScan key") : "");
+  $("setup-ai-box").hidden = !place || (ai && ai.choice.kind !== "off");
+  $("setup-ai").checked = false;
+  $("setup-ai-text").textContent = place ? `Turn on AI reading here too. ${sendsMailTo(placeName(place))}` : "";
+}
+async function openSetup() {
+  if (!tauri) return toast("This works in the app, not in a browser");
+  await showAiState();
+  setupFound = null;
+  $("setup-file-name").textContent = $("use-setup-error").textContent = $("use-setup-status").textContent = "";
+  showSetup();
+  $("use-setup-dialog").showModal();
+}
+$("open-use-setup").addEventListener("click", openSetup);
+$("connect-open-setup").addEventListener("click", () => { $("connect-dialog").close(); openSetup(); });
+$("setup-pick").addEventListener("click", async () => {
+  $("use-setup-error").textContent = "";
+  try {
+    const name = await invoke("choose_setup_file");
+    if (name) { $("setup-file-name").textContent = name; $("use-setup-password").focus(); }
+  } catch (e) { $("setup-file-name").textContent = ""; $("use-setup-error").textContent = String(e); }
+});
+$("use-setup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (addingSetup) return;
+  $("use-setup-error").textContent = "";
+  $("use-setup-go").disabled = true;
+  try {
+    if (!setupFound) {
+      setupFound = await invoke("read_setup", { password: $("use-setup-password").value });
+      $("use-setup-password").value = "";
+      return showSetup();
+    }
+    addingSetup = true;
+    $("use-setup-cancel").disabled = true;
+    $("use-setup-status").textContent = "Adding it, and trying the sign-ins…";
+    const { window: settings, problems: missed } = await invoke("use_setup", { agreedToAi: $("setup-ai").checked });
+    await refresh();
+    await finishSetup([...(isConnected() ? addWindowSettings(settings) : []), ...missed]);
+  } catch (e) { $("use-setup-error").textContent = String(e); }
+  finally {
+    addingSetup = false;
+    $("use-setup-status").textContent = "";
+    $("use-setup-go").disabled = $("use-setup-cancel").disabled = false;
+  }
+});
+async function finishSetup(missed) {
+  $("use-setup-dialog").close();
+  render();
+  showSettings();
+  showKeyState();
+  await showAiState();
+  if (!$("settings-dialog").open) $("settings-dialog").showModal();
+  say(["Your setup was added.", ...missed].join(" "));
+  if (isConnected()) check(report.accounts);
+}
+$("use-setup-cancel").addEventListener("click", () => $("use-setup-dialog").close());
+/* Escape would hide the dialog while the setup is still being added. */
+$("use-setup-dialog").addEventListener("cancel", (event) => { if (addingSetup) event.preventDefault(); });
+$("use-setup-dialog").addEventListener("close", () => {
+  $("use-setup-password").value = "";
+  setupFound = null;
+  invoke("forget_setup").catch(() => {}); // Only ever drops what this dialog opened.
 });
 
 document.querySelectorAll("input[name=theme]").forEach((r) => r.addEventListener("change", () => {

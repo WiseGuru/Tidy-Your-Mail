@@ -95,3 +95,6 @@ not-scam-*.json
 not-spam-*.json
 reviewed-messages.json
 sites-*.json
+bad-sites-*.txt
+# A setup saved for another computer, which can hold sign-ins
+*.mailtidy

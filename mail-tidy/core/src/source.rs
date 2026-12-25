@@ -29,7 +29,7 @@ pub struct Source {
     /// In the order they arrived in, which puts the mail service's own on top.
     pub headers: Vec<Header>,
     pub text: String,
-    /// Only their names. Attachments themselves are never requested.
+    /// Only their names, never what is in them.
     pub attachments: Vec<String>,
 }
 

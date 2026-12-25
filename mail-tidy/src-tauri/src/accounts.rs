@@ -22,12 +22,21 @@ pub enum SignIn {
 }
 
 impl SignIn {
-    fn read(provider: Provider, secret: String) -> Result<Self, String> {
+    /// From the form that `secret` gives.
+    pub fn read(provider: Provider, secret: String) -> Result<Self, String> {
         match provider {
             Provider::Fastmail => Ok(SignIn::Fastmail(secret)),
             Provider::Gmail => serde_json::from_str(&secret)
                 .map(SignIn::Google)
                 .map_err(|_| "The saved Google sign-in is damaged. In Settings, choose Sign in again.".into()),
+        }
+    }
+
+    /// As the password store keeps it.
+    fn secret(&self) -> Result<String, String> {
+        match self {
+            SignIn::Fastmail(token) => Ok(token.clone()),
+            SignIn::Google(c) => serde_json::to_string(c).map_err(|e| e.to_string()),
         }
     }
 }
@@ -78,11 +87,12 @@ pub fn save_changing(account: &Account, sign_in: &SignIn) -> Result<(), String> 
 }
 
 fn save_as(name: &str, sign_in: &SignIn) -> Result<(), String> {
-    let secret = match sign_in {
-        SignIn::Fastmail(token) => token.clone(),
-        SignIn::Google(c) => serde_json::to_string(c).map_err(|e| e.to_string())?,
-    };
-    write(name, &secret)
+    write(name, &sign_in.secret()?)
+}
+
+/// The account's two sign-ins, for a setup file. None for one that isn't saved.
+pub fn secrets(account: &Account) -> Result<(Option<String>, Option<String>), String> {
+    Ok((read(&entry_name(account))?, read(&changing_entry_name(account))?))
 }
 
 pub fn load(account: &Account) -> Result<SignIn, String> {
@@ -164,6 +174,9 @@ mod tests {
 
         save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();
         assert!(is_token("fmu1-second") && matches!(load_changing(&fastmail), Ok(SignIn::Fastmail(t)) if t == "fmu1-changes"));
+        assert_eq!(secrets(&fastmail).unwrap(), (Some("fmu1-second".into()), Some("fmu1-changes".into())));
+        let (google, none) = secrets(&gmail).unwrap();
+        assert!(none.is_none() && matches!(SignIn::read(Provider::Gmail, google.unwrap()), Ok(SignIn::Google(_))));
         forget_changing(&fastmail).unwrap();
         assert!(is_token("fmu1-second") && load_changing(&fastmail).is_err());
         save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();

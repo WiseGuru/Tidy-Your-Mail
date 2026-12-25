@@ -6,7 +6,7 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, sign-in and URLScan, against fake servers | No |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, against fake servers | No |
 | Keyring test | Both sign-ins of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
 | Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
@@ -17,6 +17,12 @@ The keyring test needs a working password store, so it only runs when asked. It 
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
+```
+
+One core test downloads both lists of scam sites, and also only runs when asked. It fails if a list has moved, or names a site that a lot of ordinary mail comes from:
+
+```bash
+cargo test --manifest-path core/Cargo.toml -- --ignored
 ```
 
 ### The app without a real account
@@ -68,6 +74,13 @@ In Settings, once:
 - The URLScan key can be added, replaced and removed.
 - The text size slider applies while it is dragged and works with the arrow keys, and the size is kept after reopening.
 
+Moving the setup, once, with a second computer or a second user on this one:
+
+- Save setup without sign-ins, and open the file there: accounts, marks, cleared messages, folders and settings arrive, and each account asks to sign in again.
+- Save it with sign-ins: each account is checked right away. Where filing was allowed, File works there too.
+- A wrong password is refused, and so is a file that isn't a setup.
+- Open the same file again on a computer that is in use: nothing chosen there changes.
+
 The layout, once:
 
 - Drag the window from large to its smallest and back, at 70%, 100% and 140% text. Nothing is cut off or scrolls sideways, and Settings stays in view. Text shrinks only once the window is small, and grows back.
@@ -82,6 +95,7 @@ In the live check's output:
 
 - Most "Sender checks" passed, and few are unclear, untrusted or missing. Many unclear ones mean the result isn't in a header `read_auth` looks at. Many untrusted ones mean the service uses a name `read_auth` doesn't expect.
 - "Reasons in" shows how often each reason was given in each list. If one reason accounts for real mail in "Possible scams", lower its weight in `phishing.rs`. The counts are safe to share.
+- "Notice" lines say how many pictures were looked at for QR codes, and don't say that a list of scam sites is missing. If no picture from Fastmail is ever read, compare `downloadUrl` in its session with `trusted_for_downloads`.
 - "Web address shape" matches the address bar when a message is open in the browser. Compare the lengths. Gmail's own page shows a longer id, so for Gmail only the Open test counts.
 
 AI reading, once with each of the three choices:
@@ -129,7 +143,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Sender checks, Found in Spam | Not run | Not run |
 | By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
 
-URLScan has not been tried with a real key.
+URLScan has not been tried with a real key. A setup file was moved between two sets of empty folders with an invented account, without sign-ins. QR codes and the lists of scam sites have not been tried with real mail.
 
 The built-in engine has only run on Linux. The builds for macOS and Windows are downloaded and checked by the same script, but nobody has started the app with them, or signed and installed a package that holds one.
 

@@ -12,6 +12,12 @@ html5ever = "0.40"
 psl = "2"
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+# Encrypts the setup file with a password. Pure Rust, with nothing to configure.
+orion = "0.18"
+# Finds and reads QR codes in a grey picture.
+rqrr = { version = "0.11", default-features = false }
+# Only the kinds of picture that mail programs show.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # native-tls uses the Mac's own TLS and certificate store.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }

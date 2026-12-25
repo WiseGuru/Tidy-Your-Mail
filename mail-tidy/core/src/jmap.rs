@@ -1,17 +1,19 @@
 //! Reads mail from Fastmail over JMAP (RFC 8620, 8621, 9610).
 //!
 //! `Client` can't change mail: `call` refuses any method outside `READ_METHODS`,
-//! whatever the token allows. `Changer` uses a token of its own, and can ask only
+//! whatever the token allows, and its only other request downloads a picture. `Changer` uses a token of its own, and can ask only
 //! for what `Change` can describe.
 
 use crate::filing::{Folder, Folders, Role, Service};
 use crate::phishing;
+use crate::qr::{Allowance, Picture, MAX_PICTURE_BYTES};
 use crate::source::{Source, Sources};
 use crate::web::plain;
 use crate::*;
 use reqwest::blocking::{Client as Http, Response};
 use reqwest::{redirect, StatusCode, Url};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::time::Duration;
 
 const SESSION_URL: &str = "https://api.fastmail.com/jmap/session";
@@ -32,6 +34,8 @@ pub struct Client {
     http: Http,
     token: String,
     api_url: Url,
+    /// Where pictures are downloaded from, with gaps to fill in. See `picture`.
+    download_url: String,
     pub username: String,
     mail_account: String,
     contacts_account: Option<String>,
@@ -47,6 +51,11 @@ fn trusted(url: &Url) -> bool {
         return true;
     }
     url.scheme() == "https" && (host == "fastmail.com" || host.ends_with(".fastmail.com"))
+}
+
+/// Fastmail serves what people send from a host of its own, apart from its website.
+fn trusted_for_downloads(url: &Url) -> bool {
+    trusted(url) || url.scheme() == "https" && url.host_str() == Some("www.fastmailusercontent.com")
 }
 
 fn body(response: Result<Response, reqwest::Error>) -> Result<Value, String> {
@@ -102,6 +111,7 @@ impl Client {
             http,
             token,
             api_url,
+            download_url: session["downloadUrl"].as_str().unwrap_or("").to_string(),
             mail_account,
         })
     }
@@ -309,9 +319,10 @@ impl Client {
         if total > limit {
             notices.push(format!("Only the newest {limit} of {total} messages were read."));
         }
-        let (ids, more) = phishing::to_read(&messages, &people.with(others), Utc::now());
+        let others_too = &people.with(others);
+        let (ids, more) = phishing::to_read(&messages, others_too, Utc::now());
         if !ids.is_empty() {
-            let bodies = self.bodies(&ids, &progress);
+            let bodies = self.bodies(&ids, &phishing::from_strangers(&messages, others_too), &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
         }
         Ok(Mailbox {
@@ -325,16 +336,17 @@ impl Client {
         })
     }
 
-    /// Reads the text and attachment names of these messages, and keeps only what
-    /// `Body` holds. A failure ends the reading but not the scan, since the headers
+    /// Reads the text and attachment names of these messages, and any QR codes in
+    /// the pictures of those from strangers. Keeps only what `Body` holds. A failure ends the reading but not the scan, since the headers
     /// still count: `add_bodies` says how many are missing.
-    fn bodies(&self, ids: &[String], progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
+    fn bodies(&self, ids: &[String], strangers: &HashSet<String>, progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
         let mut found = HashMap::new();
+        let mut allowance = Allowance::default();
         for some in ids.chunks(self.page.min(BODIES_PER_CALL)) {
             progress("Checking for scams", found.len(), ids.len());
             let answer = self.call(json!([["Email/get", {
                 "accountId": self.mail_account, "ids": some,
-                "properties": ["id", "htmlBody", "bodyValues", "attachments"], "bodyProperties": ["partId", "type", "name"],
+                "properties": ["id", "htmlBody", "bodyValues", "attachments"], "bodyProperties": ["partId", "type", "name", "blobId", "size"],
                 "fetchHTMLBodyValues": true, "maxBodyValueBytes": phishing::MAX_BODY_BYTES,
             }, "b"]]));
             let Ok(results) = answer else { break };
@@ -342,12 +354,38 @@ impl Client {
                 let (html, plain) = texts(m);
                 let attachments = m["attachments"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str());
                 if let Some(id) = m["id"].as_str() {
-                    found.insert(id.to_string(), phishing::read_body(&html, &plain, attachments));
+                    let mut body = phishing::read_body(&html, &plain, attachments);
+                    if strangers.contains(id) {
+                        body.qr_sites = allowance.read(&pictures(m), |p| self.picture(p)).sites;
+                    }
+                    found.insert(id.to_string(), body);
                 }
             }
         }
-        phishing::Bodies { downloaded: found.len(), found }
+        phishing::Bodies { downloaded: found.len(), found, pictures: allowance.count }
     }
+
+    /// Downloads one picture. Nothing the sender wrote goes into the address.
+    fn picture(&self, picture: &Picture) -> Option<Vec<u8>> {
+        let gaps = [("{accountId}", plain(&self.mail_account)?), ("{blobId}", plain(&picture.id)?), ("{name}", "picture"), ("{type}", "application/octet-stream")];
+        let address = gaps.iter().fold(self.download_url.clone(), |address, (gap, value)| address.replace(gap, value));
+        let url = Url::parse(&address).ok().filter(trusted_for_downloads)?;
+        let answer = self.http.get(url).bearer_auth(&self.token).send().ok().filter(|r| r.status().is_success())?;
+        let mut bytes = Vec::new();
+        answer.take(MAX_PICTURE_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+}
+
+/// The pictures in a message. Fastmail lists those between the text with the text.
+fn pictures(m: &Value) -> Vec<Picture> {
+    let parts = [&m["htmlBody"], &m["attachments"]].into_iter().filter_map(Value::as_array).flatten();
+    let mut found: Vec<Picture> = Vec::new();
+    for part in parts {
+        let text = |name: &str| part[name].as_str().unwrap_or("");
+        found.extend(Picture::new(text("type"), text("name"), text("blobId"), part["size"].as_u64().unwrap_or(0)).filter(|p| !found.contains(p)));
+    }
+    found
 }
 
 /// The HTML and plain text of a message.
@@ -579,13 +617,20 @@ pub(crate) mod tests {
                 assert!(auth, "token missing");
                 let mut buf = vec![0; length];
                 reader.read_exact(&mut buf).unwrap();
+                if let Some(rest) = first.strip_prefix("GET /download/") {
+                    assert_eq!(rest.split(' ').next(), Some("acc/G1/picture?type=application/octet-stream"));
+                    let code = crate::qr::tests::code_as_png();
+                    write!(stream, "HTTP/1.1 200 X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", code.len()).unwrap();
+                    stream.write_all(&code).unwrap();
+                    continue;
+                }
                 let answer = if first.starts_with("GET") {
                     let mut primary = json!({ MAIL: "acc" });
                     if contacts {
                         primary[CONTACTS] = json!("acc");
                     }
                     json!({
-                        "username": "Pat@fastmail.example", "apiUrl": format!("{url}/api"),
+                        "username": "Pat@fastmail.example", "apiUrl": format!("{url}/api"), "downloadUrl": format!("{url}/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
                         "primaryAccounts": primary, "accounts": { "acc": { "isReadOnly": read_only } },
                         "capabilities": { CORE: { "maxObjectsInGet": 500 } }
                     })
@@ -642,7 +687,8 @@ pub(crate) mod tests {
             let ids = args["ids"].as_array().unwrap();
             assert!(ids.iter().all(|id| id == "m2" || id == "j1"), "{ids:?}");
             let texts: Vec<Value> = ids.iter().map(|id| json!({
-                "id": id, "attachments": [{ "partId": "2", "type": "image/svg+xml", "name": "Private name.svg" }], "htmlBody": [{ "partId": "1", "type": "text/html" }],
+                "id": id, "attachments": [{ "partId": "2", "type": "image/svg+xml", "name": "Private name.svg", "blobId": "G2", "size": 9 }],
+                "htmlBody": [{ "partId": "1", "type": "text/html" }, { "partId": "3", "type": "image/png", "name": "Private code.png", "blobId": "G1", "size": 900 }],
                 "bodyValues": { "1": { "value": "Private words <a href='https://evil.example/token'>https://bank.example</a>" } }
             })).collect();
             return json!({ "methodResponses": [["Email/get", { "list": texts }, "b"]] });
@@ -738,18 +784,29 @@ pub(crate) mod tests {
         assert!(m.hidden_text);
         let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
         let body = m.body.as_ref().unwrap();
-        assert!(body.links == [link] && body.page_or_macro_attached, "{body:?}");
+        assert!(body.links == [link] && body.page_or_macro_attached && body.qr_sites == ["evil.example"], "{body:?}");
         assert_eq!(mb.messages.iter().filter(|m| m.body.is_some()).count(), 1);
         assert!(!format!("{mb:?}").contains("Private") && !format!("{mb:?}").contains("token"));
-        assert_eq!(mb.notices.len(), 1);
-        assert!(mb.notices[0].contains("read the text of 1 message."), "{}", mb.notices[0]);
+        assert_eq!(mb.notices.len(), 2);
+        assert!(mb.notices[0].contains("read the text of 1 message.") && mb.notices[1].contains("1 picture"), "{:?}", mb.notices);
+    }
+
+    #[test]
+    fn pictures_are_only_downloaded_from_fastmail() {
+        let trusts = |url: &str| trusted_for_downloads(&Url::parse(url).unwrap());
+        assert!(trusts("https://www.fastmailusercontent.com/jmap/download/a/b/c") && trusts("https://api.fastmail.com/x"));
+        for bad in ["http://www.fastmailusercontent.com/x", "https://evil.fastmailusercontent.com/x", "https://fastmailusercontent.com.evil.example/x", "https://evil.example/x"] {
+            assert!(!trusts(bad), "{bad}");
+        }
+        assert!(!trusted(&Url::parse("https://www.fastmailusercontent.com/x").unwrap()), "mail itself never comes from there");
+
     }
 
     #[test]
     fn limit_and_missing_contacts_are_reported() {
         let (url, _) = fake_fastmail(false, 200);
         let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(250, &People::default(), |_, _, _| {}).unwrap();
-        assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len()), (249, 450, 3));
+        assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len()), (249, 450, 4));
     }
 
     #[test]

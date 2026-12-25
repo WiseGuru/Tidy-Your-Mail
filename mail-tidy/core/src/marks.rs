@@ -9,7 +9,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mark {
     /// An address to treat like a contact's.
@@ -55,6 +55,11 @@ impl Store {
 
     pub fn mark_sender(&self, mark: Mark, email: &str) -> Result<(), String> {
         self.change(mark, |all| _ = all.insert(email.to_string()))
+    }
+
+    /// For marks made on another computer.
+    pub(crate) fn add_marks(&self, mark: Mark, others: BTreeSet<String>) -> Result<(), String> {
+        self.change(mark, |all| all.extend(others))
     }
 
     pub fn unmark_sender(&self, mark: Mark, email: &str) -> Result<(), String> {

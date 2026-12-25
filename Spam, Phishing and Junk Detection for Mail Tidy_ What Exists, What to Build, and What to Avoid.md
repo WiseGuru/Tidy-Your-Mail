@@ -97,7 +97,7 @@ There is no ready-made public or FOSS rule set or guide written for an LLM to cl
 | abuse.ch Feodo Tracker, SSLBL | CC0 for commercial and non-commercial use (as quoted)\[67\]\[68\] | Yes | Private | Low relevance to phishing links |
 | OpenPhish community feed | "Non-commercial use only," updated every 12 hours, no redistribution\[69\]\[70\] | Yes | Private | Small and stale; non-commercial only |
 | PhishTank | Free key, but new registrations reported suspended (Nov 2026, secondary)\[71\] | Yes, with key | Private | Unreliable access |
-| Phishing.Database | MIT, but reported frozen since 2026-10-02\[72\]\[73\] | Yes | Private | Stale; avoid as primary |
+| Phishing.Database | MIT. Two projects reported it frozen on 2026-10-02\[72\]\[73\], but its list of active sites was updated on 2026-12-25 | Yes | Private | Usable as a second source; names some whole shared hosts |
 | CERT Polska warning list | Reported to permit commercial use (secondary)\[73\] | Yes | Private | Worth evaluating |
 | SURBL, URIBL, Tranco, disposable and free-mail domain lists, Public Suffix List, RDAP | Not re-verified in this research; PSL is generally distributed under MPL-2.0; SURBL/URIBL have free low-volume tiers that typically require your own resolver | Varies | DNSBL queries leak domains; RDAP leaks queried domains to registries | PSL is essential; Tranco useful as a "popular domain" prior; verify others before shipping |
 
@@ -381,7 +381,7 @@ OUTPUT
   - Spoofed known senders: display-name spoofing and lookalike domains are caught by code; exact-domain spoofing is caught by DMARC only if the domain publishes an enforcing policy, so DMARC `none` on a familiar domain is weaker evidence than it looks.
   - Prompt injection: hidden or visible text instructing the model. Strip hidden text, tag untrusted content, constrain output, and never let the LLM's verdict bypass code-level danger flags.
 - **Hidden constraints:** Gmail's metadata-only scope cannot read bodies; Google may require additional verification for apps using restricted Gmail scopes (not researched here); DNS-based reputation and DKIM re-verification leak sender domains to resolvers and list operators; Spamhaus blocks public resolvers;\[85\]\[86\] several feeds forbid commercial use or redistribution.
-- **Unverified items:** Gmail's authserv-id and absence of a spam-score header rest on observed headers and secondary sources; abuse.ch terms are quoted via integrators rather than read directly; Web Risk pricing, PhishTank registration status, Phishing.Database's freeze, the Nazario license, mail-parser's current license, Rspamd macOS support, and the licensing of CISA, FTC, NCSC, MITRE ATT&CK, M3AAWG and Microsoft guidance were not confirmed on primary pages. Check these before shipping.
+- **Unverified items:** Gmail's authserv-id and absence of a spam-score header rest on observed headers and secondary sources; abuse.ch terms are quoted via integrators rather than read directly; Web Risk pricing, PhishTank registration status, the Nazario license, mail-parser's current license, Rspamd macOS support, and the licensing of CISA, FTC, NCSC, MITRE ATT&CK, M3AAWG and Microsoft guidance were not confirmed on primary pages. Check these before shipping.
 - **Evidence quality:** most LLM phishing papers are preprints using old, corporate, English-language corpora with leakage risks; treat reported accuracies as optimistic and rely on your own private evaluation.
 
 ## Sources

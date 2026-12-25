@@ -6,6 +6,7 @@
 //! A damaged mailbox only means that the account has to be checked again.
 
 use crate::ai::settings;
+use crate::bad_sites;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
 use crate::marks::Mark;
@@ -101,6 +102,9 @@ impl Store {
         delete(&self.readings_file(account))?;
         delete(&self.site_checks_file(account))?;
         if left.is_empty() {
+            for name in bad_sites::files() {
+                delete(&self.folder.join(name))?;
+            }
             for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, settings::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
@@ -309,6 +313,9 @@ pub(crate) mod tests {
         assert_eq!(left.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [id]);
         assert!(!left.read_suspicious.is_empty());
 
+        for name in bad_sites::files() {
+            write_private(&store.file(&name), b"").unwrap();
+        }
         store.remove(&fastmail).unwrap();
         assert!(store.files().is_empty(), "{:?}", store.files());
         assert!(overview(&store, Utc::now()).unwrap().is_none());
