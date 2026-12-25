@@ -19,7 +19,7 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 
 ### The app without a real account
 
-To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox.
+To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox. Done and Later work there, but only until it closes.
 
 ## By hand
 
@@ -34,7 +34,9 @@ For each service:
 - Under "Could go", tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
 - "Possible scams" and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
-- Mark a sender as known under "Look at these carefully": they move up to people you know at once. Remove the mark, and they move back.
+- Under "Read these", press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
+- With many messages, the list and the chosen message scroll, and Done stays in view.
+- Mark a sender as known under "Not sure": they move up to people you know at once. Remove the mark, and they move back.
 - Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
 
@@ -87,14 +89,15 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Sign-in carried over from a version with one account | Not run | Not run |
 | Two accounts together | Not run | Not run |
 | Open a message | Not run | Passed for "Read these"; Spam not tried |
-| "Look at these carefully" has no automated mail without an important subject | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
+| "Not sure" has no automated mail without an important subject | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Not run | Not run |
+| Done, Later, Undo and Put back | Not run | Not run |
 | Mark a sender as known, Not a scam, Not spam | Not run | Not run |
 | Sender checks, Found in Spam | Not run | Not run |
 | By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
 
 URLScan has not been tried with a real key.
 
-The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly and opened dark without a white flash. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
+The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly, opened dark without a white flash, and kept Done and Later after reopening. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
 
 If the window is blank or closes with "Error 71", start the app with `__NV_DISABLE_EXPLICIT_SYNC=1`, or failing that `WEBKIT_DISABLE_DMABUF_RENDERER=1`. These are [Tauri's suggestions](https://v2.tauri.app/develop/debug/linux-graphics/) for NVIDIA; the test machine starts without them.

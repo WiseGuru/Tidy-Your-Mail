@@ -169,6 +169,8 @@ const TONES = {
   known: { tone: "keep", label: "Looks real" },
   rescue: { tone: "keep", label: "Looks real" },
   check: { tone: "unsure", label: "Not sure" },
+  done: { tone: "aside", label: "Done" },
+  later: { tone: "aside", label: "Later: back tomorrow" },
   scam: { tone: "trash", label: "Possible scam" },
   spam: { tone: "unsure", label: "Looks like spam" },
 };
@@ -182,7 +184,7 @@ const CHOSEN_TONES = { go: { tone: "trash", label: "Trash" }, keep: { tone: "kee
 function readItem(item, kind) {
   const { tone, label } = TONES[kind];
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
-  const actions = [openButton(item), ...markButtons(item)].filter(Boolean);
+  const actions = [...setAsideButtons(item, kind), openButton(item), ...markButtons(item)].filter(Boolean);
   const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item tone-${tone}` },
     el("div", { class: "head" }, el("span", { class: "badge" }, label), el("span", { class: "when" }, when)),
@@ -198,29 +200,180 @@ function readItem(item, kind) {
     ...(item.id ? item.sites.map((site) => siteCheck(item, site)) : []));
 }
 
-function readView() {
-  const { read_known: known, read_check: check, read_suspicious: suspicious, spam_rescues: rescues } = report;
-  const out = [
-    el("h2", {}, known.length ? `${plural(known.length, "unread message")} from people you know` : "Nothing waiting from people you know"),
-    el("p", { class: "lede" }, `To read or answer one, open it in ${mailNames()}. That usually marks it as read.`),
-    ...known.map((i) => readItem(i, "known")),
+/* The dashboard: every message that may be real, one line each, with the chosen one beside them. */
+const REVIEW = [
+  { kind: "known", list: "read_known", title: "People you know",
+    advice: () => "" },
+  { kind: "rescue", list: "spam_rescues", title: "Found in Spam",
+    advice: (item) => (mailName(accountOf(item)) === "Gmail"
+      ? "This looks genuine. To rescue it, open it in Gmail and choose Not spam. Gmail deletes spam after 30 days."
+      : "This looks genuine. To rescue it, open it in Fastmail and choose Not spam.") },
+  { kind: "check", list: "read_check", title: "Not sure",
+    advice: () => "This may matter, but look carefully. If it asks for money, a password or a quick decision, don't use its links. Go to the company's website or call them." },
+];
+const ASIDE = "set_aside";
+const keyOf = (item) => `${item.account} ${item.id || `${item.from_email} ${item.received_at} ${item.subject}`}`;
+const toReview = () => REVIEW.flatMap(({ kind, list }) => report[list].map((item) => ({ item, kind })));
+const setAsideMail = () => report[ASIDE].map((item) => ({ item, kind: item.set_aside.state }));
+
+/* Which messages the list shows: "all", a kind from REVIEW, an account's id, or ASIDE. */
+let filter = "all";
+/* The chosen message, and its place in the list, which the next one takes when it leaves. */
+let selected = { key: "", at: 0 };
+/* The last message set aside, for Undo. */
+let lastSetAside = null;
+/* Where each message was before it was set aside, so it can go back there at once. */
+const cameFrom = new Map();
+/* Choices on their way to being saved, by message. */
+const unsaved = new Map();
+let saving = Promise.resolve();
+
+/* Moves the message between the lists on the page. */
+function applyChoice(key, choice) {
+  const find = (list) => report[list].findIndex((item) => keyOf(item) === key);
+  if (choice === "put-back") {
+    const at = find(ASIDE);
+    if (at < 0) return;
+    const [item] = report[ASIDE].splice(at, 1);
+    const place = cameFrom.get(key);
+    if (place) report[place.list].splice(place.at, 0, { ...item, set_aside: null });
+    return;
+  }
+  for (const { list } of REVIEW) {
+    const at = find(list);
+    if (at < 0) continue;
+    const [item] = report[list].splice(at, 1);
+    cameFrom.set(key, { list, at });
+    report[ASIDE].unshift({ ...item, set_aside: { state: choice } });
+  }
+}
+
+/* Shown at once and saved after, in order, so that several can be cleared quickly. */
+function setAside(item, choice) {
+  const key = keyOf(item);
+  applyChoice(key, choice);
+  lastSetAside = choice === "put-back" ? null : { item, choice };
+  render();
+  focusOn(`row ${selected.key}`);
+  // Practice mail is only in memory.
+  if (report.sample) return;
+  const change = { choice };
+  unsaved.set(key, change);
+  saving = saving.then(async () => {
+    try { await invoke("set_aside", { account: item.account, id: item.id, choice }); } catch (e) { toast(String(e)); }
+    if (unsaved.get(key) === change) unsaved.delete(key);
+    if (!unsaved.size) await refresh();
+  });
+}
+
+function undoSetAside() {
+  const { item } = lastSetAside;
+  filter = "all";
+  selected = { key: keyOf(item), at: 0 };
+  setAside(item, "put-back");
+}
+
+function setAsideButtons(item, kind) {
+  const about = item.subject || "(no subject)";
+  const button = (label, name, choice, look) =>
+    el("button", { class: look, "aria-label": `${name}: ${about}`, "data-focus": choice, onclick: () => setAside(item, choice) }, label);
+  if (item.set_aside) return [button("Put back", "Put back", "put-back", "go-ahead")];
+  if (!REVIEW.some((r) => r.kind === kind)) return [];
+  return [button("Done", "Done", "done", "go-ahead"), button("Later", "Later, hide until tomorrow", "later", "")];
+}
+
+const ago = (iso) => ["today", "yesterday"][days(iso)] || `${days(iso)} days ago`;
+
+function summary(all) {
+  const undo = lastSetAside && accountOf(lastSetAside.item)
+    ? el("button", { class: "quiet", "aria-label": `Undo ${lastSetAside.choice}: ${lastSetAside.item.subject || "(no subject)"}`, onclick: undoSetAside }, "Undo") : null;
+  const heading = (text) => el("div", { class: "heading" }, el("h2", {}, text), undo);
+  if (!all.length) return [heading("Nothing left to review")];
+  const oldest = all.map(({ item }) => item.received_at).reduce((a, b) => (new Date(a) < new Date(b) ? a : b));
+  const topics = new Map();
+  for (const { item } of all) if (item.topic) topics.set(item.topic, (topics.get(item.topic) || 0) + 1);
+  const listed = [...topics].sort((a, b) => b[1] - a[1]).map(([topic, n]) => `${topic} (${n})`).join("; ");
+  return [
+    heading(`${plural(all.length, "message")} to review`),
+    el("p", { class: "about" }, `The oldest came ${ago(oldest)}.${listed && ` May be about: ${listed}.`}`),
   ];
-  if (rescues.length) out.push(
-    el("h3", { class: "sub" }, "Found in Spam"),
-    el("p", { class: "lede" }, `These look genuine. To rescue one, open it in ${mailNames()} and choose Not spam.${rescues.some((i) => accountOf(i).provider === "gmail") ? " Gmail deletes spam after 30 days." : ""}`),
-    ...rescues.map((i) => readItem(i, "rescue")));
-  if (check.length) out.push(
-    el("h3", { class: "sub" }, "Look at these carefully"),
-    el("p", { class: "lede" }, "These may matter, but the app doesn't recognize the sender. If one asks for money, a password or a quick decision, don't use its links. Go to the company's website or call them."),
-    ...check.map((i) => readItem(i, "check")));
-  if (suspicious.length) out.push(
-    el("h3", { class: "sub" }, "Possible scams"),
-    el("p", { class: "lede" }, "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."),
-    ...suspicious.map((i) => readItem(i, "scam")));
-  out.push(
+}
+
+/* Every filter, with what it lets through. */
+function filters(all) {
+  const kinds = REVIEW.map(({ kind, title }) => ({ id: kind, title, mail: all.filter((m) => m.kind === kind) }));
+  const accounts = hasSeveral() ? report.accounts.map((a) => ({ id: a.id, title: a.address, mail: all.filter((m) => m.item.account === a.id) })) : [];
+  return [{ id: "all", title: "All", mail: all }, ...kinds, ...accounts, { id: ASIDE, title: "Done and Later", mail: setAsideMail() }];
+}
+
+function choose(mail, at) {
+  selected = { key: keyOf(mail[at].item), at };
+  render();
+  focusOn(`row ${selected.key}`);
+}
+
+function reviewList(mail) {
+  const row = ({ item, kind }, at) => el("li", {}, el("button", {
+    class: `mail-row tone-${TONES[kind].tone}`, "aria-current": String(keyOf(item) === selected.key), "data-focus": `row ${keyOf(item)}`,
+    onclick: () => choose(mail, at),
+  }, el("span", { class: "name" }, item.from_name || item.from_email), el("span", { class: "when" }, day(item.received_at)),
+  el("span", { class: "about" }, item.subject || "(no subject)")));
+  const rows = mail.map(row);
+  const titles = filter === ASIDE ? [["Done and Later", rows]]
+    : REVIEW.map(({ kind, title }) => [title, rows.filter((_, at) => mail[at].kind === kind)]);
+  const step = { ArrowDown: 1, ArrowUp: -1 };
+  return el("div", { class: "mail-list", "data-scroll": `list ${filter}`, onkeydown: (event) => {
+    const at = selected.at + step[event.key];
+    if (!mail[at]) return;
+    event.preventDefault();
+    choose(mail, at);
+  } }, ...titles.filter(([, group]) => group.length).flatMap(([title, group]) => [el("h3", {}, title), el("ul", { "aria-label": title }, ...group)]));
+}
+
+function reviewDetail({ item, kind }) {
+  const advice = REVIEW.find((r) => r.kind === kind)?.advice(item);
+  return el("section", { class: "mail-detail", "aria-label": "Chosen message", "data-scroll": `detail ${keyOf(item)}` },
+    advice ? el("p", { class: "advice" }, advice) : null,
+    readItem(item, kind),
+    el("p", { class: "about" }, report.sample ? "This is practice mail. Done and Later are forgotten when the app closes."
+      : `Done and Later only change this list. The message stays as it is in ${mailName(accountOf(item))}.`));
+}
+
+function readView() {
+  const all = toReview();
+  const choicesOfMail = filters(all);
+  if (!choicesOfMail.some((f) => f.id === filter)) filter = "all";
+  const { mail } = choicesOfMail.find((f) => f.id === filter);
+  const found = mail.findIndex(({ item }) => keyOf(item) === selected.key);
+  const at = found >= 0 ? found : Math.min(selected.at, mail.length - 1);
+  selected = mail.length ? { key: keyOf(mail[at].item), at } : { key: "", at: 0 };
+
+  const chip = ({ id, title, mail: { length } }) => el("button", { "aria-pressed": String(id === filter), "data-focus": `filter ${id}`, onclick: () => {
+    filter = id;
+    selected = { key: "", at: 0 };
+    render();
+  } }, title, " ", el("b", {}, length.toLocaleString()));
+  // An empty one says nothing, unless it is being looked at.
+  const chips = choicesOfMail.filter((f) => f.mail.length || f.id === filter).map(chip);
+  return [
+    ...summary(all),
+    el("div", { class: "filters", role: "group", "aria-label": "Show" }, ...chips),
+    mail.length ? el("div", { class: "panes" }, reviewList(mail), reviewDetail(mail[at]))
+      : el("p", { class: "empty" }, all.length ? "Nothing here. Choose All to see the rest." : "New mail shows up here after the next check."),
+  ];
+}
+
+function scamView() {
+  const { read_suspicious: suspicious } = report;
+  return [
+    el("h2", {}, suspicious.length ? plural(suspicious.length, "possible scam") : "No possible scams found"),
+    el("p", { class: "lede" }, suspicious.length
+      ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."
+      : "That doesn't prove every message is safe. If one asks for money, a password or a quick decision, check with the company or person first."),
+    ...suspicious.map((i) => readItem(i, "scam")),
     ...markedSenders("Senders you marked as known", "Their mail is listed with people you know, and is never suggested for deletion.", report.marked_known, "known"),
-    ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"));
-  return out;
+    ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"),
+  ];
 }
 
 /* One mark per email that arrived since habits_since, scaled past 150. */
@@ -422,7 +575,8 @@ function accountRules(account, rules) {
 
 function showCounts() {
   const count = (list) => (hasResults() ? list().length : "");
-  $("n-read").textContent = count(() => [...report.read_known, ...report.spam_rescues, ...report.read_check]);
+  $("n-read").textContent = count(toReview);
+  $("n-scams").textContent = count(() => report.read_suspicious);
   $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam]);
   $("n-rules").textContent = count(() => report.accounts.flatMap(wantedRules));
 }
@@ -466,9 +620,23 @@ function renderFrame() {
   $("notices").replaceChildren(...(hasResults() ? notices() : []));
   showProgress();
 }
+/* Drawing the page again replaces what was scrolled or focused, so both are found by name. */
+const named = (attribute, name) => [...$("view").querySelectorAll(`[${attribute}]`)].find((node) => node.getAttribute(attribute) === name);
+function focusOn(name) {
+  (named("data-focus", name) || $("main")).focus();
+}
+function drawView(nodes) {
+  const scrolled = [...$("view").querySelectorAll("[data-scroll]")].map((node) => [node.dataset.scroll, node.scrollTop]);
+  const focused = $("view").contains(document.activeElement) && document.activeElement.dataset.focus;
+  $("view").replaceChildren(...nodes.filter(Boolean));
+  for (const [name, top] of scrolled) { const node = named("data-scroll", name); if (node) node.scrollTop = top; }
+  if (focused) named("data-focus", focused)?.focus({ preventScroll: true });
+}
 function render() {
   renderFrame();
-  if (hasResults()) $("view").replaceChildren(...{ read: readView, go: goView, rules: rulesView }[view]().filter(Boolean));
+  // The dashboard's lists scroll by themselves, so the page doesn't.
+  $("main").classList.toggle("fit", view === "read" && hasResults());
+  if (hasResults()) drawView({ read: readView, scams: scamView, go: goView, rules: rulesView }[view]());
   else if (!checking && (failure || report)) $("view").replaceChildren(...failureView());
   if ($("settings-dialog").open) showSettings();
 }
@@ -504,9 +672,10 @@ async function refresh() {
   const hadFocus = $("view").contains(document.activeElement);
   try { [report, failure] = [await invoke("overview") || await invoke("practice"), ""]; }
   catch (e) { [report, failure] = [null, String(e)]; }
+  if (report) unsaved.forEach(({ choice }, key) => applyChoice(key, choice));
   render();
   $("main").scrollTop = top;
-  if (hadFocus) $("main").focus({ preventScroll: true });
+  if (hadFocus && !$("view").contains(document.activeElement)) $("main").focus({ preventScroll: true });
 }
 
 /* Checks these accounts one after another. One failing doesn't stop the rest. */
@@ -748,6 +917,10 @@ $("add-account").addEventListener("click", () => { $("settings-dialog").close();
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
 $("settings-dialog").addEventListener("close", () => { $("new-key").value = ""; });
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
+/* Mail put off until today comes back when the person does. */
+window.addEventListener("focus", () => {
+  if (isConnected() && report[ASIDE].some(({ set_aside: { until } }) => until && new Date(until) <= new Date())) refresh();
+});
 
 (async () => {
   if (!tauri) { report = window.SAMPLE_REPORT; return render(); }

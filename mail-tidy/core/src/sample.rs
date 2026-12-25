@@ -127,8 +127,7 @@ mod tests {
             "a friend's stolen account, a forged bank, a borrowed name and a false agency");
         assert_eq!(from(&r.likely_spam), ["news"]);
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
-        assert_eq!(r.read_check.len(), 3);
-        assert_eq!(r.read_check.iter().map(|i| i.more.len()).sum::<usize>(), 1, "the second dental message");
+        assert_eq!(r.read_check.len(), 4);
         let basis = |e: &str| r.delete_groups.iter().find(|g| g.from_email.starts_with(e)).map(|g| g.basis);
         assert_eq!(basis("deals@"), Some(Basis::Usually));
         assert_eq!(basis("offers@"), Some(Basis::Sometimes));

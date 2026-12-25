@@ -88,6 +88,8 @@ Current version: **0.3.0**.
 | FR-9 | [List mail that looks like spam](#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Not started; needs a decision on each source |
 | FR-11 | [Say that a message isn't a scam or spam](#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Built; waits for a check with a real account |
+| FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Not started; needs a decision to let the app change mail |
+| FR-13 | [One screen for all real mail](#fr-13-one-screen-for-all-real-mail) | 2026-12-24 | Built; waits for a check with real accounts |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -128,6 +130,11 @@ If the app ever changes mail, let it hold two Fastmail tokens: a read-only one f
 - **It could be optional.** Without it, the app stays read-only.
 - **Gmail** grants mail and contacts permissions separately, so one sign-in may be enough.
 - **Masked addresses** aren't read today. That is new work on its own.
+
+**Done should clear mail on the server too**, once the app may change mail. The owner decided this on 2026-12-24 with [FR-13](#fr-13-one-screen-for-all-real-mail), where Done only clears the app's own list. Two questions are left for then:
+
+- Does Done archive the message, or mark it as read?
+- Does it cover messages already marked Done? They were cleared on the promise that nothing changes in the mail service.
 
 ## FR-2: Find real mail in Spam
 
@@ -290,3 +297,67 @@ Give the person buttons to correct the app: "Not a scam" under "Possible scams" 
 - **The sender is covered only if confirmed.** Otherwise one press on a forged message would clear the address it poses as.
 - **Marks aren't sent anywhere.** The app is read-only, so Fastmail and Gmail don't learn from them.
 - **Marks take effect at once**, "Mark as known" included, because the lists are drawn again from the saved results.
+
+## FR-12: File a message into a chosen folder
+
+Let the person file a message from the app's lists with one button or a couple of clicks, into folders they set up beforehand.
+
+It must suit nested folders such as Topic > Year > Month without a trip to Settings each month (owner, 2026-12-24).
+
+**To decide first (owner):** whether the app may change mail at all. This would be the first feature that does, and it ends the read-only promise made in the [README](../mail-tidy/README.md), the connect screen and [SECURITY.md](SECURITY.md#what-is-protected). If yes, [FR-1](#fr-1-separate-keys-for-reading-and-changing-mail) decides how that access is kept separate.
+
+**Suggested shape,** not yet agreed:
+
+- In Settings, the person picks their topics once, for each account, since folders belong to one account. For each topic they say whether mail goes straight in or into Year > Month under it.
+- On a message, File opens the list of topics, and picking one files it. The app works out the year and month, so that is two clicks every month. The last topic used for that sender could be offered as a single button.
+- The list shows the full destination, such as Bills > 2026 > 12, before the click.
+- "Another folder" opens the whole folder tree, for anything that doesn't fit.
+- Filing is off until the person turns it on and grants the extra access. Without it, the app stays read-only.
+- Undo puts the message back where it was. The app says a message was filed only after the mail service confirms it.
+
+**Also to decide:**
+
+| Question | Suggestion |
+| --- | --- |
+| Which date picks the year and month | The day the message arrived, not today, so filing late still puts it in the right month |
+| What happens when this month's folder doesn't exist yet | Ask once, then create it. Otherwise filing fails at the start of every month |
+| How months are named (12, December, 2026-12) | Copy the pattern of the folders already under that topic, and ask if there is none or it is unclear |
+
+**What each service needs:**
+
+| Service | Moving a message | Access |
+| --- | --- | --- |
+| Fastmail | `Email/set`, changing only `mailboxIds` | A token that can change mail |
+| Gmail | [`messages.modify`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify): add the label, remove `INBOX`. Gmail has labels, not folders | `gmail.modify`, which [also allows writing and sending mail](https://developers.google.com/workspace/gmail/api/auth/scopes) but not skipping Trash to delete for good. Everyone connected must sign in again |
+
+Creating a missing folder is a second kind of change. Fastmail uses `Mailbox/set` with a `parentId`. Gmail uses [`labels.create`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels/create), which `gmail.modify` covers, and nests labels by name, as in `Bills/2026/12`.
+
+**Traps:**
+
+- **Allowing `Email/set` by name isn't enough.** The same method also creates and permanently deletes mail, so the guard must check the whole request: one known message, `mailboxIds` only, and an allowed folder. Gmail needs the same kind of check on its label ids. `Mailbox/set` can also delete folders and the mail in them, so allow only creating a year or month under a chosen topic.
+- **The window must not name the folder or message freely.** As with the marks, accept only a message from the last lists, and a saved topic or a folder from the last folder list. The app's core works out the year and month, not the window.
+- **Folder names are untrusted text** when shown, and folders can be renamed or deleted, so save ids and handle one that is gone.
+- **Filing changes the app's own evidence.** Mail in a folder counts as filed (`Message::filed`), which affects suggestions and history with a sender. Check that filing a message doesn't make a sender look trusted.
+- **Keep it off "Possible scams"**, or decide what filing one means.
+
+**Not part of this:** deleting mail, filing many messages at once, rules that file by themselves, and moving mail out of Spam. Each would be its own request.
+
+## FR-13: One screen for all real mail
+
+Show all the real mail on one screen, with a summary, and let the person act on messages so that the next ones come up.
+
+**Built** as "Read these". What it does is in the [README](../mail-tidy/README.md#review-your-mail), the guards in [SECURITY.md](SECURITY.md). **Left to do:** clear a real list with it.
+
+The owner decided on 2026-12-24:
+
+- **Done and Later clear only the app's list for now.** What Done should do once the app may change mail is in [FR-1](#fr-1-separate-keys-for-reading-and-changing-mail).
+- **"Not sure" mail is included**, after mail that looks real, because bills and appointments from unknown senders land there. Possible scams and likely spam are not.
+- **A list with the chosen message beside it**, and a summary of everything to review.
+
+Why it works as it does:
+
+- **The summary is counts, not a digest.** No AI model may read mail, so it uses the same phrases that protect bills and appointments, and only in subjects for list mail.
+- **Every message has its own line.** Folding a sender's messages together would let Done clear mail the person hadn't seen.
+- **Cleared mail is taken out before the list is cut to length**, or it would keep using up places.
+- **After Done, the keyboard is on the next message, not its Done button**, so pressing Enter twice doesn't clear one unseen.
+- **Possible scams have their own page**, so that nothing doubtful sits among real mail.

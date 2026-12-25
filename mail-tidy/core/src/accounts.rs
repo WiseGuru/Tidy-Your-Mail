@@ -7,6 +7,7 @@
 
 use crate::phishing::FINDINGS_VERSION;
 use crate::marks::Mark;
+use crate::review;
 use crate::{write_private, Mailbox, People, Provider};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -96,12 +97,13 @@ impl Store {
         delete(&self.mailbox_file(account))?;
         delete(&self.gmail_cache(account))?;
         if left.is_empty() {
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());
         }
         self.forget_cleared_messages(account)?;
+        self.forget_set_aside(account)?;
         self.save_list(&left)
     }
 
@@ -164,7 +166,7 @@ impl Store {
     }
 }
 
-fn delete(file: &Path) -> Result<(), String> {
+pub(crate) fn delete(file: &Path) -> Result<(), String> {
     match fs::remove_file(file) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("Couldn't delete the saved mail details: {e}")),
         _ => Ok(()),
@@ -289,11 +291,13 @@ pub(crate) mod tests {
         store.mark_sender(Mark::Known, "marked@x.example").unwrap();
         store.mark_not_scam(&gmail.id(), "k1", Some("shop@x.example")).unwrap();
         store.mark_sender(Mark::NotSpam, "news@x.example").unwrap();
+        store.set_aside(&gmail.id(), "k1", Some(review::SetAside::Done)).unwrap();
         store.remove(&gmail).unwrap();
         let id = fastmail.id();
         assert_eq!(store.files(), ["accounts.json", "known-senders.json", &format!("mailbox-{id}.json"),
-            "not-scam-messages.json", "not-scam-senders.json", "not-spam-senders.json"]);
+            "not-scam-messages.json", "not-scam-senders.json", "not-spam-senders.json", "reviewed-messages.json"]);
         assert!(store.marks(Mark::MessageNotScam).unwrap().is_empty());
+        assert!(store.messages_set_aside(&gmail, Utc::now()).unwrap().is_empty());
         let left = overview(&store, Utc::now()).unwrap().unwrap();
         assert_eq!(left.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [id]);
         assert!(!left.read_suspicious.is_empty());

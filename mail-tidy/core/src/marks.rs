@@ -5,7 +5,7 @@
 
 use crate::accounts::{Account, Store};
 use crate::write_private;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 
@@ -43,21 +43,14 @@ impl Mark {
     }
 }
 
-/// Names a message in the list of marks. Two accounts can use the same message id.
-fn message_key(account: &str, message: &str) -> String {
+/// Names a message among those the person said something about. Two accounts can use the same message id.
+pub(crate) fn message_key(account: &str, message: &str) -> String {
     format!("{account} {message}")
 }
 
 impl Store {
     pub fn marks(&self, mark: Mark) -> Result<BTreeSet<String>, String> {
-        let bytes = match std::fs::read(self.file(mark.file())) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
-            Err(e) => return Err(format!("Couldn't read the {}: {e}", mark.what())),
-        };
-        serde_json::from_slice(&bytes).map_err(|_| {
-            format!("The saved list of {} is damaged. To start a new one, disconnect every account, then connect again.", mark.what())
-        })
+        self.saved(mark.file(), mark.what())
     }
 
     pub fn mark_sender(&self, mark: Mark, email: &str) -> Result<(), String> {
@@ -93,14 +86,33 @@ impl Store {
     }
 
     fn change(&self, mark: Mark, change: impl FnOnce(&mut BTreeSet<String>)) -> Result<(), String> {
-        let before = self.marks(mark)?;
+        self.change_saved(mark.file(), mark.what(), change)
+    }
+
+    /// Something the person told the app, or nothing if there is no file yet.
+    /// `what` names it in a message to them.
+    pub(crate) fn saved<T: DeserializeOwned + Default>(&self, file: &str, what: &str) -> Result<T, String> {
+        let bytes = match std::fs::read(self.file(file)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+            Err(e) => return Err(format!("Couldn't read the {what}: {e}")),
+        };
+        serde_json::from_slice(&bytes)
+            .map_err(|_| format!("The saved list of {what} is damaged. To start a new one, disconnect every account, then connect again."))
+    }
+
+    pub(crate) fn change_saved<T>(&self, file: &str, what: &str, change: impl FnOnce(&mut T)) -> Result<(), String>
+    where
+        T: Clone + Default + PartialEq + Serialize + DeserializeOwned,
+    {
+        let before: T = self.saved(file, what)?;
         let mut all = before.clone();
         change(&mut all);
         if all == before {
             return Ok(());
         }
         let bytes = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
-        write_private(&self.file(mark.file()), &bytes).map_err(|e| format!("Couldn't save the {}: {e}", mark.what()))
+        write_private(&self.file(file), &bytes).map_err(|e| format!("Couldn't save the {what}: {e}"))
     }
 }
 

@@ -9,7 +9,7 @@ use crate::{sample, DeleteGroup, People, Provider, ReadItem, Report, RuleIdea};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Overview {
@@ -21,6 +21,7 @@ pub struct Overview {
     pub read_check: Vec<ReadItem>,
     pub read_suspicious: Vec<ReadItem>,
     pub spam_rescues: Vec<ReadItem>,
+    pub set_aside: Vec<ReadItem>,
     pub likely_spam: Vec<ReadItem>,
     /// Addresses she marked as known, so the window can offer to remove one.
     pub marked_known: BTreeSet<String>,
@@ -50,6 +51,7 @@ impl Overview {
             (&mut self.read_check, report.read_check),
             (&mut self.read_suspicious, report.read_suspicious),
             (&mut self.spam_rescues, report.spam_rescues),
+            (&mut self.set_aside, report.set_aside),
             (&mut self.likely_spam, report.likely_spam),
         ] {
             all.extend(list.into_iter().map(|item| ReadItem { account: account.id.clone(), ..item }));
@@ -88,6 +90,7 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
     if let Err(why) = store.marks(Mark::MessageNotScam) {
         all.notices.push(why);
     }
+    let mut set_aside_problem = None;
     let saved: Vec<_> = accounts.iter().map(|a| (a, store.saved_mailbox(a))).collect();
     let mut everyone = People {
         marked: all.marked_known.clone(),
@@ -105,12 +108,21 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
                 saved.mailbox.people = everyone.clone();
                 // Reported above if it can't be read.
                 let cleared = store.cleared_messages(account).unwrap_or_default();
-                saved.mailbox.messages.iter_mut().for_each(|m| m.cleared = cleared.contains(&m.id));
+                let set_aside = store.messages_set_aside(account, now).unwrap_or_else(|why| {
+                    set_aside_problem = Some(why);
+                    HashMap::new()
+                });
+                for m in &mut saved.mailbox.messages {
+                    m.cleared = cleared.contains(&m.id);
+                    m.set_aside = set_aside.get(&m.id).copied();
+                }
                 all.add(heading, saved.checked_at, analyze(&saved.mailbox, now, false));
             }
             None => all.accounts.push(heading),
         }
     }
+    // The same file for every account, so one notice is enough.
+    all.notices.extend(set_aside_problem);
     Ok(Some(all))
 }
 
@@ -132,6 +144,7 @@ mod tests {
     use super::*;
     use crate::accounts::tests::TempStore;
     use crate::phishing::{Auth, Body};
+    use crate::review::Choice;
     use crate::{Mailbox, Message};
     use chrono::Duration;
 
@@ -260,6 +273,27 @@ mod tests {
 
         store.unmark_not_scam(&account.id(), "1", SHOP).unwrap();
         assert_eq!(combined(&store).read_suspicious.len(), 4);
+    }
+
+    #[test]
+    fn a_message_set_aside_leaves_one_list_and_later_comes_back() {
+        let store = TempStore::new("set-aside");
+        let a = connect(&store, "a@one.example", &[FRIEND], vec![message("M1", FRIEND, 3), message("M2", FRIEND, 2)]);
+        let b = connect(&store, "b@two.example", &[], vec![message("M1", FRIEND, 1)]);
+        store.set_aside(&a.id(), "M1", Choice::Done.at(now())).unwrap();
+        store.set_aside(&a.id(), "M2", Choice::Later.at(now())).unwrap();
+        let all = combined(&store);
+        assert_eq!(all.read_known.iter().map(|i| i.account.as_str()).collect::<Vec<_>>(), [b.id()], "same id, other account");
+        assert_eq!(all.set_aside.iter().map(|i| i.id.as_deref().unwrap()).collect::<Vec<_>>(), ["M2", "M1"]);
+
+        let tomorrow = overview(&store, now() + Duration::days(1)).unwrap().unwrap();
+        assert_eq!((tomorrow.read_known.len(), tomorrow.set_aside.len()), (2, 1));
+        store.set_aside(&a.id(), "M1", Choice::PutBack.at(now())).unwrap();
+        assert_eq!(combined(&store).read_known.len(), 2);
+
+        std::fs::write(store.file(crate::review::FILE), "{").unwrap();
+        let damaged = combined(&store);
+        assert_eq!((damaged.read_known.len(), damaged.notices.len()), (3, 1));
     }
 
     #[test]

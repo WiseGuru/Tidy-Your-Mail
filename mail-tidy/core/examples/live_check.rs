@@ -122,7 +122,7 @@ fn print_counts(mailbox: &Mailbox) {
     let address = [&report.read_known, &report.read_check, &report.spam_rescues].into_iter().flatten().find_map(|i| i.web_address.as_deref());
     println!("Web address shape:    {}", address.map_or("nothing listed to open".into(), without_ids));
     println!("Could go, rules:      {}, {}", report.delete_groups.len(), report.rules.len());
-    print_reasons("Look at these carefully", &report.read_check);
+    print_reasons("Not sure", &report.read_check);
     print_reasons("Possible scams", &report.read_suspicious);
     print_reasons("Looks like spam", &report.likely_spam);
     for notice in &report.notices {

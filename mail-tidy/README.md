@@ -113,17 +113,30 @@ If a suspicious message links to a site the app can't vouch for, you can ask [UR
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`), makes suggestions for each account (`analyze.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), and asks URLScan (`urlscan.rs`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), and asks URLScan (`urlscan.rs`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, and the sign-ins and URLScan key in the Keychain or desktop keyring. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 
+## Review your mail
+
+"Read these" opens first. It lists recent unread mail that may be real, one line for each message, with the chosen one beside the list. The Up and Down keys move through it.
+
+- **At the top** is how many messages wait, how old the oldest is and what they may be about. The app works this out with fixed rules. Press a button there to see only one group, or one account.
+- **People you know** comes first, then **Found in Spam**, then **Not sure**. [How it decides](#how-it-decides) says what goes where.
+- **Done** takes a message off the list. **Later** hides it until tomorrow. The next message takes its place, and Undo brings the last one back.
+- **Done and Later** lists what you cleared, with a button to put each one back.
+
+Done and Later are saved on this computer and change only this app's list. The message stays where it is in Fastmail or Gmail, and stays unread there until you open it. If the app later finds signs of a scam in a message you cleared, it still shows it under "Possible scams".
+
+Each account shows up to 200 messages in each group. When there are more, the app says so, and clearing some brings up the rest.
+
 ## Colors, Trash and Keep
 
-| Color | Under "Read these" | Under "Could go" |
+| Color | On mail to read | Under "Could go" |
 | --- | --- | --- |
 | Green | Looks real: from someone you know, or real mail found in Spam | You marked it Keep |
 | Yellow | Not sure: look at it carefully | Not sure: you delete it sometimes, or there's just a lot of it. Also mail that looks like spam |
-| Red | Possible scam | Likely trash: you usually delete it, or you marked it Trash |
+| Red | Possible scam, on a page of its own | Likely trash: you usually delete it, or you marked it Trash |
 
 Under "Could go", mark each sender Trash or Keep. To mark several at once, tick their boxes, or Select all, and use the buttons in the bar at the top. Click a sender's marked button again to clear it. These marks are saved on this computer and decide which rules are suggested. They don't delete or move any mail.
 
@@ -147,15 +160,15 @@ The thresholds are at the top of `core/src/analyze.rs`.
 
 Mail from personal providers such as gmail.com never counts unless it is marked. Neither does an unmarked message from an address that usually marks its mail, because that is more likely a receipt or an answer.
 
-**Look at these carefully.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. Each sender appears once, with their other messages under it. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
+**Not sure.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
 
-**Marking a sender as known.** Under "Look at these carefully" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed with people you know, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Look at these carefully" with a warning that someone could be using their address. Remove a mark at the bottom of "Read these".
+**Marking a sender as known.** Under "Not sure" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed with people you know, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Not sure" with a warning that someone could be using their address. Remove a mark at the bottom of "Possible scams".
 
-**Not a scam.** If you're sure a message under "Possible scams" is real, press Not a scam. It moves to "Look at these carefully", or to people you know, with a button to undo it. If the mail service confirmed the address, later mail from it isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If the address wasn't confirmed, only that one message is cleared, because someone could be using the address.
+**Not a scam.** If you're sure a message under "Possible scams" is real, press Not a scam. It moves to "Not sure", or to people you know, with a button to undo it. If the mail service confirmed the address, later mail from it isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If the address wasn't confirmed, only that one message is cleared, because someone could be using the address.
 
 **Not spam.** Press Not spam under "Looks like spam", and that address is never listed there again. Its mail is still checked for scams.
 
-These marks count in every account and take effect right away. They change only this app's lists: nothing moves in Fastmail or Gmail, and nobody is told. Remove one at the bottom of the page it is listed on.
+These marks count in every account and take effect right away. They change only this app's lists: nothing moves in Fastmail or Gmail, and nobody is told. Remove one at the bottom of "Possible scams" or "Could go".
 
 **Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason. One strong sign or two weaker ones list the message under "Possible scams". A single weaker sign is added to the reasons of a message that was already listed.
 
@@ -205,7 +218,7 @@ Mail from government addresses, mail that mentions something like a bill or an a
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
-It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. It also saves what you mark as known, not a scam or not spam. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks and the URLScan key. Nothing goes anywhere except between this computer and the mail service, with two exceptions:
+It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. It also saves what you mark as known, not a scam or not spam, and which messages you marked Done or Later. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks and the URLScan key. Nothing goes anywhere except between this computer and the mail service, with two exceptions:
 
 - **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments but never downloads them.
 - **A site's address goes to URLScan** when you agree to check it.

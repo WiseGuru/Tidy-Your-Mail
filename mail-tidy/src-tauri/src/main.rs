@@ -3,10 +3,10 @@
 mod accounts;
 
 use accounts::SignIn;
-use chrono::Utc;
+use chrono::{Local, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::overview::{self, Overview};
-use mail_tidy_core::{gmail, google, jmap, marks::Mark, urlscan, Provider};
+use mail_tidy_core::{gmail, google, jmap, marks::Mark, review::Choice, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,7 @@ struct ListedMessage {
     clears_sender: bool,
     cleared: bool,
     can_say_not_spam: bool,
+    can_set_aside: bool,
     /// Each site that may be checked, with the person's own scan of it, if any.
     sites: HashMap<String, Option<String>>,
 }
@@ -68,7 +69,7 @@ impl Listed {
     }
 
     fn replace(&self, all: Option<&Overview>) {
-        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.likely_spam]).flatten();
+        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam]).flatten();
         let mut listed = self.lock();
         let before = std::mem::take(&mut *listed);
         *listed = items
@@ -85,6 +86,7 @@ impl Listed {
                     clears_sender: item.clears_sender,
                     cleared: item.cleared,
                     can_say_not_spam: item.can_say_not_spam,
+                    can_set_aside: item.can_set_aside,
                     sites,
                 };
                 Some((key, message))
@@ -262,6 +264,17 @@ async fn unmark_not_scam(app: AppHandle, account: String, id: String) -> Result<
     .await
 }
 
+/// Says she is done with a listed message, wants it tomorrow, or wants it back.
+/// This changes only what the app lists, never the mail.
+#[tauri::command]
+async fn set_aside(app: AppHandle, account: String, id: String, choice: Choice) -> Result<(), String> {
+    background(move || {
+        app.state::<Listed>().sender_if(&account, &id, |m| m.can_set_aside)?;
+        store(&app)?.set_aside(&account, &id, choice.at(Local::now()))
+    })
+    .await
+}
+
 /// Takes an address from the window, since it can only remove a mark.
 #[tauri::command]
 async fn unmark_sender(app: AppHandle, mark: Mark, email: String) -> Result<(), String> {
@@ -395,6 +408,7 @@ fn main() {
             mark_not_scam,
             unmark_not_scam,
             unmark_sender,
+            set_aside,
             has_urlscan_key,
             save_urlscan_key,
             remove_urlscan_key,

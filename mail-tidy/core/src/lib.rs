@@ -11,12 +11,14 @@ pub mod jmap;
 pub mod marks;
 pub mod overview;
 pub mod phishing;
+pub mod review;
 pub mod sample;
 pub mod urlscan;
 mod web;
 
 use chrono::{DateTime, Utc};
 use phishing::{Auth, Body};
+use review::SetAside;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -60,6 +62,9 @@ pub struct Message {
     /// She said this message isn't a scam. Filled in from her marks.
     #[serde(skip)]
     pub cleared: bool,
+    /// She is done with it, or wants it later. Filled in from her choices.
+    #[serde(skip)]
+    pub set_aside: Option<SetAside>,
 }
 
 /// People whose mail must never be suggested for deletion. Lowercased.
@@ -138,6 +143,8 @@ pub struct Report {
     pub read_suspicious: Vec<ReadItem>,
     /// Mail in Spam that looks genuine.
     pub spam_rescues: Vec<ReadItem>,
+    /// Mail from the lists above that she set aside. Never a possible scam.
+    pub set_aside: Vec<ReadItem>,
     pub delete_groups: Vec<DeleteGroup>,
     /// Unwanted bulk mail that isn't a likely scam.
     pub likely_spam: Vec<ReadItem>,
@@ -172,6 +179,12 @@ pub struct ReadItem {
     pub cleared: bool,
     /// Listed as spam, which the person may say it isn't.
     pub can_say_not_spam: bool,
+    pub set_aside: Option<SetAside>,
+    /// The person may set it aside or put it back.
+    #[serde(skip)]
+    pub can_set_aside: bool,
+    /// What it may be about, in the app's own words.
+    pub topic: Option<&'static str>,
     /// May be from a person, so it goes above automated mail.
     #[serde(skip)]
     pub personal: bool,
