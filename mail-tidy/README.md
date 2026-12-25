@@ -233,7 +233,7 @@ The thresholds are at the top of `core/src/analyze.rs`.
 
 Mail from personal providers such as gmail.com never counts unless it is marked. Neither does an unmarked message from an address that usually marks its mail, because that is more likely a receipt or an answer.
 
-**Not sure.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
+**Not sure.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, a card payment, an order or an account. If the sender didn't mark it as list mail and the mail service confirmed the address, the first lines count too, but not for orders and deliveries, because most of those updates need nothing from you. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
 
 **Marking a sender as known.** Under "Not sure" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed with people you know, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Not sure" with a warning that someone could be using their address. Remove a mark at the bottom of "Possible scams".
 

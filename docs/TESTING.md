@@ -121,7 +121,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Sign-in carried over from a version with one account | Not run | Not run |
 | Two accounts together | Not run | Not run |
 | Open a message | Not run | Passed for "Read these"; Spam not tried |
-| "Not sure" has no automated mail without an important subject | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
+| Automated mail under "Not sure" is about something important, not advertising | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Not run | Not run |
 | Done, Later, Undo and Put back | Not run | Not run |
 | File, Mark as read | Not run | Not run |

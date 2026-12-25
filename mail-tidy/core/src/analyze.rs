@@ -32,6 +32,8 @@ const TOO_GOOD: &[&str] = &[
     "melt fat", "burn fat", "work from home and earn", "make money fast", "guaranteed income", "risk free offer",
 ];
 
+const DELIVERIES: &str = "an order, booking or delivery";
+
 /// Phrases, not single words, where the single word is common in marketing
 /// ("order now", "statement necklace"). A miss here is possible, which is why
 /// deletion must stay behind a person's approval.
@@ -41,6 +43,9 @@ const SENSITIVE: &[(&str, &[&str])] = &[
         "your payment", "autopay", "past due", "your statement", "e statement", "estatement",
         "statement is ready", "statement is available", "refund", "bank account", "credit card statement",
         "direct deposit", "wire transfer", "mortgage", "loan", "escrow", "pension", "social security",
+        "did you make", "did you authorize", "this purchase", "this transaction", "this charge", "recent transaction",
+        "transaction alert", "purchase alert", "unrecognized", "card was used", "card ending", "was declined", "card declined",
+        "payment declined", "payment failed", "fraud alert", "suspected fraud", "low balance", "withdrawal",
     ]),
     ("taxes, insurance or legal matters", &[
         "tax return", "tax document", "tax form", "w 2", "1099", "irs", "insurance", "policy renewal",
@@ -50,7 +55,7 @@ const SENSITIVE: &[(&str, &[&str])] = &[
         "appointment", "prescription", "pharmacy", "medicare", "medicaid", "test results", "lab results",
         "doctor", "dr", "dental", "dentist", "clinic", "hospital", "patient", "explanation of benefits",
     ]),
-    ("an order, booking or delivery", &[
+    (DELIVERIES, &[
         "your order", "order confirmation", "order number", "has shipped", "your package", "out for delivery",
         "tracking number", "itinerary", "boarding pass", "reservation", "booking", "your trip", "your tickets",
         "warranty", "recall",
@@ -58,6 +63,7 @@ const SENSITIVE: &[(&str, &[&str])] = &[
     ("an account or password", &[
         "password", "verification code", "security alert", "security code", "sign in attempt", "new sign in",
         "account locked", "suspended", "expires soon", "will be closed", "unusual activity",
+        "suspicious activity", "suspicious sign in", "new device", "action required", "action needed",
     ]),
 ];
 
@@ -79,12 +85,16 @@ pub(crate) fn normalized(text: &str) -> String {
 }
 
 /// Whole-word match, so "irs" does not match "first" or "deed" "indeed".
-fn topic_in(text: &str) -> Option<&'static str> {
+fn topics_in(text: &str) -> impl Iterator<Item = &'static str> {
     let text = normalized(text);
     SENSITIVE
         .iter()
-        .find(|(_, phrases)| phrases.iter().any(|p| text.contains(&format!(" {p} "))))
+        .filter(move |(_, phrases)| phrases.iter().any(|p| text.contains(&format!(" {p} "))))
         .map(|(topic, _)| *topic)
+}
+
+fn topic_in(text: &str) -> Option<&'static str> {
+    topics_in(text).next()
 }
 
 fn sensitive_topic(m: &Message) -> Option<&'static str> {
@@ -358,9 +368,13 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
             // Always listed, so she can take it back.
             personal.push(item(None));
         } else if senders.automated(m) {
-            // Advertising mentions loans and insurance in passing, so only the subject counts.
-            if let Some(topic) = topic_in(&m.subject) {
-                automated.push(item(Some(format!("May be about {topic}"))));
+            // Advertising mentions loans and insurance in passing, so only its subject counts.
+            // A bank's alert may say what happened only in its first lines. So do delivery
+            // updates, but there are many of those and few need her.
+            let may_be_a_notice = !m.bulk && m.auth == Auth::Pass;
+            let in_first_lines = || topics_in(&m.preview).find(|topic| may_be_a_notice && *topic != DELIVERIES);
+            if let Some(topic) = topic_in(&m.subject).or_else(in_first_lines) {
+                automated.push(ReadItem { topic: Some(topic), ..item(Some(format!("May be about {topic}"))) });
             }
         } else if let Some(topic) = sensitive_topic(m) {
             personal.push(ReadItem { topic: Some(topic), ..item(Some(format!("May be about {topic}"))) });
@@ -734,6 +748,54 @@ mod tests {
         };
         assert_eq!(with(|m| m.preview = "Save on insurance".into()), (0, true));
         assert_eq!(with(|m| m.subject = "Your insurance".into()), (1, true));
+    }
+
+    /// Unread mail from a bank's alert address, after 60 earlier messages she opened.
+    fn bank_alert(changes: &[fn(&mut Message)]) -> Report {
+        const BANK: &str = "alerts@bank.example";
+        let earlier = (0..60).map(|i| Message { bulk: false, auth: Auth::Pass, subject: "Hello".into(), ..promo(BANK, 40 + i) });
+        let mut alert = Message { auth: Auth::Pass, subject: "Did you make this purchase?".into(), preview: "Tell us in our app.".into(), ..unmarked(promo(BANK, 1)) };
+        changes.iter().for_each(|change| change(&mut alert));
+        analyze(&mailbox(earlier.chain([alert]).collect()), now(), false)
+    }
+
+    #[test]
+    fn a_card_alert_from_an_automated_address_is_listed() {
+        let r = bank_alert(&[]);
+        assert_eq!(listed(&r), ["alerts@bank.example"]);
+        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
+        assert_eq!(listed(&bank_alert(&[|m| m.subject = "Hello".into()])).len(), 0, "nothing says it matters");
+    }
+
+    #[test]
+    fn a_delivery_update_that_also_needs_her_is_listed() {
+        let r = bank_alert(&[|m| (m.subject, m.preview) = ("Hello".into(), "The payment for your order was declined.".into())]);
+        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
+        let r = bank_alert(&[|m| (m.subject, m.preview) = ("Hello".into(), "Action needed: your package is held.".into())]);
+        assert_eq!(r.read_check[0].topic, Some("an account or password"));
+    }
+
+    #[test]
+    fn the_first_lines_count_only_in_confirmed_mail_that_is_not_marked_as_a_list() {
+        fn vague(m: &mut Message) {
+            m.subject = "A message about your card".into();
+            m.preview = "A payment was declined.".into();
+        }
+        let r = bank_alert(&[vague]);
+        assert_eq!(listed(&r), ["alerts@bank.example"]);
+        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
+        let others: [fn(&mut Message); 6] = [
+            |m| m.preview = "Your package is on its way.".into(),
+            |m| m.bulk = true,
+            |m| m.auth = Auth::Missing,
+            |m| m.auth = Auth::Untrusted,
+            |m| m.auth = Auth::Unclear,
+            |m| m.auth = Auth::Fail,
+        ];
+        for (i, change) in others.iter().enumerate() {
+            let r = bank_alert(&[vague, *change]);
+            assert!(listed(&r).is_empty(), "case {i}");
+        }
     }
 
     #[test]
