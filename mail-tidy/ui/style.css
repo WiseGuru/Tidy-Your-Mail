@@ -236,6 +236,19 @@ dialog .agree input { width: 1.2rem; height: 1.2rem; flex: none; margin: 3px 0 0
 #waiting p { margin: 0 0 8px; }
 dialog input:not([type="radio"], [type="checkbox"], [type="range"]), dialog select { width: 100%; padding: 10px 12px; border: 1px solid var(--input-line); border-radius: 6px; background: var(--sheet); }
 dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); }
+/* The AI models to choose from. */
+.offers { max-height: 17rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.offers label { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; cursor: pointer; }
+.offers label[hidden] { display: none; }
+.offers label + label { border-top: 1px solid var(--line); }
+.offers label:hover { background: var(--post-tint); }
+.offers input { width: 1rem; height: 1rem; flex: none; margin: 5px 0 0; accent-color: var(--post); }
+.offers label > span { min-width: 0; overflow-wrap: anywhere; }
+.offers small { display: block; color: var(--soft); }
+.offers .good { margin-left: 8px; color: var(--keep-ink); font-size: .85rem; font-weight: 600; }
+.usage { width: 100%; margin-top: 18px; border-collapse: collapse; }
+.usage th, .usage td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.usage th { font-weight: 600; white-space: nowrap; }
 /* Buttons under each other, for choices with long names. */
 .stack { display: grid; gap: 8px; }
 .stack button { text-align: left; background: var(--sheet); color: var(--post); overflow-wrap: anywhere; }

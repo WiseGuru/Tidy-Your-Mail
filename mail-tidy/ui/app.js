@@ -889,6 +889,7 @@ async function readWithAi() {
     try { await invoke("read_with_ai"); } catch (e) { aiProblem = String(e); }
     aiReading = null;
     await refresh();
+    showAiUsage();
   } while (aiAgain);
 }
 function stopAi() {
@@ -1239,7 +1240,36 @@ const AI_SERVICES = {
 const sendsMailTo = (service) => `Send the full text and headers of the mail under Read these to ${service}. It may keep them for as long as its own rules allow.`;
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
 
+const dollars = (amount) => (amount < .01 ? "less than $0.01" : `about $${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const sentence = (text) => text[0].toUpperCase() + text.slice(1);
+/* What some use of the AI cost. A price the app doesn't know is never shown as nothing. */
+function costOf(total) {
+  if (!total.requests) return "Nothing";
+  if (total.dollars === null) return total.unpriced ? "Price not known" : "No price";
+  return sentence(dollars(total.dollars)) + (total.unpriced ? ", and more at a price the app doesn't know" : "");
+}
+/* How much the AI was used, once it was. */
+async function showAiUsage() {
+  let usage;
+  try { usage = await invoke("ai_usage"); } catch (e) { return $("ai-usage").replaceChildren(el("p", {}, String(e))); }
+  if (!usage) return $("ai-usage").replaceChildren();
+  const { last_run: last, today, month, models, names } = usage;
+  const row = (label, total) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, total.messages.toLocaleString()), el("td", {}, costOf(total)));
+  const isPaid = [last?.total, today, month].some((t) => t && (t.dollars !== null || t.unpriced));
+  const wasOpen = $("ai-usage").querySelector("details")?.open;
+  const details = models.length ? el("details", {}, el("summary", {}, "Details for this month"), el("ul", {}, ...models.map(({ total }, i) =>
+    el("li", {}, el("b", {}, names[i]), `: ${plural(total.messages, "message")}, ${plural(total.input, "token")} in and ${total.output.toLocaleString()} out. ${costOf(total)}.`)))) : null;
+  if (details && wasOpen) details.open = true;
+  $("ai-usage").replaceChildren(
+    el("table", { class: "usage" },
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "AI use"), el("th", { scope: "col" }, "Messages"), el("th", { scope: "col" }, "Cost"))),
+      el("tbody", {}, ...(last ? [row("Last run", last.total)] : []), row("Today", today), row("This month", month))),
+    ...(isPaid ? [el("p", {}, "The cost is an estimate from public prices. The bill from the service is what counts.")] : []),
+    ...(details ? [details] : []));
+}
+
 async function showAiState() {
+  showAiUsage();
   try { ai = await invoke("ai_state"); } catch (e) { ai = null; $("ai-now").textContent = String(e); return; }
   const { choice, file, place } = ai;
   $("ai-now").textContent = { off: "Off", file: `${file}, on this computer`, server: `${choice.model}, on ${place}`, remote: `${choice.model}, from ${placeName(place)}` }[choice.kind];
@@ -1299,7 +1329,7 @@ $("open-ai").addEventListener("click", async () => {
   $("ai-service").value = choice.service || "fireworks";
   $("ai-address").value = choice.address || "";
   $("ai-model").value = choice.model || "";
-  $("ai-models").replaceChildren();
+  $("ai-offers-box").hidden = true;
   $("ai-key").value = "";
   $("ai-agree").checked = agreed.includes(place);
   $("ai-error").textContent = $("ai-status").textContent = "";
@@ -1309,7 +1339,7 @@ $("open-ai").addEventListener("click", async () => {
 /* A model and an agreement belong to one service, so another starts without them. */
 function changeAiPlace() {
   $("ai-model").value = aiKind() === "remote" ? AI_SERVICES[$("ai-service").value]?.model || "" : "";
-  $("ai-models").replaceChildren();
+  $("ai-offers-box").hidden = true;
   $("ai-agree").checked = false;
   $("ai-key").value = "";
   $("ai-error").textContent = $("ai-status").textContent = "";
@@ -1322,11 +1352,39 @@ $("ai-pick").addEventListener("click", () => aiWork("", async () => {
   const name = await invoke("choose_ai_file");
   if (name) $("ai-file-name").textContent = name;
 }));
-$("ai-find").addEventListener("click", () => aiWork("Asking for its models…", async () => {
-  const models = await invoke("ai_models", { draft: aiDraft() });
-  $("ai-models").replaceChildren(...models.map((m) => el("option", { value: m })));
-  if (models.length === 1) $("ai-model").value = models[0];
-  return models.length ? `Found ${plural(models.length, "model")}. Click the Model box to see them.` : "It didn't list any models. Type the name yourself.";
+/* The models to choose from. The Model box decides: a choice in the list only fills it in. */
+const OFFER_MARKS = { recommended: "Recommended", "did-well": "Did well in our tests" };
+function showOffers({ models, prices_from: from, price_problem: problem }) {
+  const hasPrices = aiKind() === "remote";
+  $("ai-prices-from").textContent = [problem && `Couldn't update the prices. ${problem}`, from && `Prices are from models.dev, ${day(from)}. What you pay depends on how long your messages are.`].filter(Boolean).join(" ");
+  $("ai-offers").replaceChildren(...models.map(({ id, name, mark, dollars: cost }) => {
+    const pick = el("input", { type: "radio", name: "ai-offer", value: id, onchange: () => { $("ai-model").value = id; } });
+    const price = cost === null ? "Price not known" : `${sentence(dollars(cost))} for 1,000 messages`;
+    const offer = el("label", {}, pick, el("span", {}, el("b", {}, name), mark && el("span", { class: "good" }, OFFER_MARKS[mark]), hasPrices ? el("small", {}, price) : null));
+    offer.dataset.words = `${name} ${id}`.toLowerCase();
+    return offer;
+  }));
+  $("ai-offers-box").hidden = !models.length;
+  filterOffers();
+  $("ai-offers").querySelector("input:checked")?.scrollIntoView({ block: "nearest" });
+}
+/* Shows what matches the Model box, or everything while it holds a model from the list. */
+function filterOffers() {
+  const typed = $("ai-model").value.trim();
+  const words = typed.toLowerCase().split(/\s+/);
+  const picks = [...$("ai-offers").querySelectorAll("input")];
+  picks.forEach((pick) => { pick.checked = pick.value === typed; });
+  const isListed = picks.some((pick) => pick.checked);
+  const offers = [...$("ai-offers").children];
+  offers.forEach((offer) => { offer.hidden = !isListed && !words.every((w) => offer.dataset.words.includes(w)); });
+  $("ai-no-offers").textContent = offers.every((offer) => offer.hidden) ? "No model in the list has that name. You can still try it." : "";
+}
+$("ai-model").addEventListener("input", filterOffers);
+$("ai-find").addEventListener("click", () => aiWork("Asking for its models and prices…", async () => {
+  const found = await invoke("ai_models", { draft: aiDraft() });
+  if (found.models.length === 1) $("ai-model").value = found.models[0].id;
+  showOffers(found);
+  return found.models.length ? `Found ${plural(found.models.length, "model")}.` : "It didn't list any models. Type the name yourself.";
 }));
 $("ai-form").addEventListener("submit", (event) => {
   event.preventDefault();

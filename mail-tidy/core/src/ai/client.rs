@@ -6,6 +6,7 @@ use reqwest::blocking::{Client as Http, RequestBuilder, Response};
 use reqwest::{redirect, Url};
 use serde_json::{json, Value};
 use std::net::IpAddr;
+use std::ops::AddAssign;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -47,6 +48,22 @@ pub struct Usage {
     /// The part of `input` the service had kept from before, at a lower price.
     pub cached: u64,
     pub output: u64,
+}
+
+impl AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+    }
+}
+
+/// A model that a service offers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    pub id: String,
+    /// Only some services give one.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -186,12 +203,14 @@ impl Client {
         self.base.join(path).map_err(|e| Problem::Service(e.to_string()))
     }
 
-    /// The names of the models it has.
-    pub fn models(&self) -> Result<Vec<String>, String> {
+    /// The models it has that can answer a question, as far as it says.
+    pub fn models(&self) -> Result<Vec<Found>, String> {
         let url = self.at("models").map_err(Problem::text)?;
         let answer = self.send(|| self.http.get(url.clone())).map_err(Problem::text)?;
-        let names = answer["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
-        Ok(names.take(MAX_MODELS).map(|n| crate::clean_text(n, crate::MAX_NAME)).filter(|n| !n.is_empty()).collect())
+        let text = |m: &Value, field: &str| m[field].as_str().map(|n| crate::clean_text(n, crate::MAX_NAME)).filter(|n| !n.is_empty());
+        let can_answer = |m: &&Value| m["supports_chat"] != false && m["kind"] != "EMBEDDING_MODEL";
+        let models = answer["data"].as_array().into_iter().flatten().filter(can_answer);
+        Ok(models.take(MAX_MODELS).filter_map(|m| Some(Found { id: text(m, "id")?, name: text(m, "display_name") })).collect())
     }
 
     /// `schema` describes the JSON that the answer should be. Servers may ignore it.
@@ -421,8 +440,12 @@ pub(crate) mod tests {
 
     #[test]
     fn models_are_listed_and_bad_keys_never_sent() {
-        let (base, _) = service(vec![(200, json!({ "data": [{ "id": "a/b" }, { "id": "c\u{202e}" }, {}] }))]);
-        assert_eq!(Client::chat(base.clone(), None, "").unwrap().models().unwrap(), ["a/b", "c"]);
+        let (base, _) = service(vec![(200, json!({ "data": [
+            { "id": "a/b", "supports_chat": true, "kind": "HF_BASE_MODEL" }, { "id": "c\u{202e}", "display_name": "C\n3" }, {},
+            { "id": "draws", "supports_chat": false }, { "id": "compares", "supports_chat": true, "kind": "EMBEDDING_MODEL" },
+        ] }))]);
+        let found = |id: &str, name: Option<&str>| Found { id: id.into(), name: name.map(str::to_string) };
+        assert_eq!(Client::chat(base.clone(), None, "").unwrap().models().unwrap(), [found("a/b", None), found("c", Some("C 3"))]);
         for bad in ["", "a b", "a\r\nb"] {
             assert!(Client::chat(base.clone(), Some(bad), "m").is_err());
         }

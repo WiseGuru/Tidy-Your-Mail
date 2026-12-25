@@ -62,3 +62,4 @@ what it still waits on.
 | 20 | [FR-15](ROADMAP.md#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-25 | The AI reading checks in [TESTING.md](TESTING.md#by-hand) pass with a model file, an own server and a remote service |
 | 21 | [FR-10](ROADMAP.md#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-25 | In the live check, neither list nor the QR code sign flags real mail, and Alerts counts pictures as read on both services |
 | 22 | [FR-17](ROADMAP.md#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | A real setup opens on a second computer, once with sign-ins and once without |
+| 23 | [FR-18](ROADMAP.md#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | The cost of a day in Settings is close to what Fireworks' own page says |

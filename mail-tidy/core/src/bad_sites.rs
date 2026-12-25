@@ -8,11 +8,8 @@ use crate::accounts::Store;
 use crate::companies::{is_short_link, is_theirs};
 use crate::phishing::{is_link_checker, is_public_name, registered, ListedSite, PAGE_HOSTS, PERSONAL_PROVIDERS, SHORTENERS};
 use crate::{write_private, Body, Mailbox, Message};
-use reqwest::blocking::Client as Http;
-use reqwest::redirect;
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -22,7 +19,6 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WAIT: Duration = Duration::from_secs(12 * 60 * 60);
 /// By then new scam sites are missing, and the person should know.
 const OLD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const MAX_BYTES: u64 = 40 * 1024 * 1024;
 /// Both lists have over 100,000. Far fewer means an error page or half a file.
 const FEWEST: usize = 10_000;
 
@@ -124,17 +120,7 @@ fn comparable(host: &str) -> Vec<String> {
 }
 
 fn download(address: &str) -> Result<String, String> {
-    let couldnt = |_| "The list couldn't be downloaded.".to_string();
-    let http = Http::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).redirect(redirect::Policy::none()).build().map_err(couldnt)?;
-    let answer = http.get(address).send().map_err(couldnt)?;
-    if !answer.status().is_success() {
-        return Err(format!("The list couldn't be downloaded (error {}).", answer.status().as_u16()));
-    }
-    let mut bytes = Vec::new();
-    answer.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|_| "The download of the list was cut off.".to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("The list is larger than expected.".into());
-    }
+    let bytes = crate::download::download(address)?;
     let sites = only_sites(&String::from_utf8_lossy(&bytes));
     if sites.lines().count() < FEWEST {
         return Err("The list isn't complete.".into());

@@ -5,7 +5,7 @@
 //! A damaged list of accounts is reported, and set aside rather than overwritten.
 //! A damaged mailbox only means that the account has to be checked again.
 
-use crate::ai::settings;
+use crate::ai::{prices, settings, usage};
 use crate::bad_sites;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
@@ -105,7 +105,7 @@ impl Store {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, settings::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());

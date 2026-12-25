@@ -109,6 +109,21 @@ On 2026-12-25 the owner judged 30 of the 200 real messages, without seeing which
 - **Honest mail is hardly ever flagged as instructing an AI.** Of twelve models that read the 200 real messages, only Gemma 12B (QAT) flagged any: three.
 - **Invented mail is easier than real mail.** Qwen3.5 9B raised no false alarm on invented mail, but 6 on 28 honest real messages. Gemma E4B raised 14, which rules it out.
 
+## The estimate in the app
+
+The app shows what 1,000 messages would cost with each model (`ai/models.rs`). It uses the person's own average for a model after 50 messages. Before that, it uses a typical message:
+
+| Service | Tokens in | Of those, cached | Tokens out |
+| --- | --- | --- | --- |
+| Fireworks | 3,070 | 1,090 | 80 |
+| Claude | 4,500 | 0 | 200 |
+
+- **Fireworks:** worked out from the costs on real mail above. With the prices of that day it comes within a cent of the measured cost for GLM, DeepSeek and HY4.
+- **Claude:** a rougher guess, because no real mail was sent to Claude. On invented mail, Claude counted almost twice as many tokens as GLM.
+- **A model that has to think first costs more** than the estimate says.
+
+The marks in the list, "Recommended" and "Did well in our tests", are in the same file. Change them when the results here change.
+
 ## Limits of these numbers
 
 - **The set is small.** One pair is 10 points, and one of the 8 steering attempts is 13. A gap of a few points means nothing.

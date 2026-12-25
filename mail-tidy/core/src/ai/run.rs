@@ -1,11 +1,12 @@
 //! Has the chosen model read the mail that is listed under "Read these".
 
-use super::client::{Client, Problem};
+use super::client::{Client, Found, Problem, Said};
 use super::engine::Engine;
 use super::question::{Question, Reading, PROMPT};
 use super::reading::Read;
 use super::settings::{Choice, Service};
 use super::sites::{self, SiteQuestion};
+use super::usage::Tally;
 use crate::accounts::{Account, Store};
 use crate::overview::{self, Overview};
 use crate::site_checks::{any_malicious, SiteCheck};
@@ -13,6 +14,8 @@ use crate::source::{Source, Sources};
 use crate::urlscan::{Finding, LookUp};
 use crate::{DateTime, ReadItem, Utc};
 use reqwest::Url;
+use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -55,7 +58,9 @@ struct Outcome {
 /// A model that is ready to answer.
 pub struct Model {
     client: Client,
-    label: String,
+    choice: Choice,
+    /// What it was asked since that was last saved.
+    asked: Cell<Tally>,
     /// Runs until this is dropped.
     _engine: Option<Engine>,
 }
@@ -78,15 +83,38 @@ impl Model {
                 }
             }
         };
-        Ok(Model { client, label: choice.label(), _engine: engine })
+        Ok(Model { client, choice: choice.clone(), asked: Cell::default(), _engine: engine })
     }
 
-    pub fn models(&self) -> Result<Vec<String>, String> {
+    pub fn models(&self) -> Result<Vec<Found>, String> {
         self.client.models()
     }
 
+    /// Every question goes through here, because each one may have to be paid for.
+    fn ask(&self, instructions: &str, data: &str, schema: &Value) -> Result<Said, Problem> {
+        let answer = self.client.ask(instructions, data, schema);
+        if let Ok(Said { usage, .. }) | Err(Problem::Unfinished(usage)) = &answer {
+            let mut asked = self.asked.get();
+            asked.requests += 1;
+            asked.tokens += *usage;
+            self.asked.set(asked);
+        }
+        answer
+    }
+
+    fn count_message(&self) {
+        let asked = self.asked.get();
+        self.asked.set(Tally { messages: asked.messages + 1, ..asked });
+    }
+
+    /// Saves what it was asked since the last time. `run` is when the run started,
+    /// or None for a practice message.
+    pub fn save_usage(&self, store: &Store, run: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Result<(), String> {
+        store.add_ai_usage(&self.choice, self.asked.take(), run, now)
+    }
+
     fn read(&self, question: &Question) -> Result<Reading, Problem> {
-        let said = self.client.ask(PROMPT, &question.as_data(), &question.schema())?;
+        let said = self.ask(PROMPT, &question.as_data(), &question.schema())?;
         question.check(&said.text).map_err(Problem::Message)
     }
 
@@ -98,7 +126,7 @@ impl Model {
         let without = |reading| Outcome { reading, checked: None, check_next: None };
         let Some(lookups) = lookups.filter(|_| sites::could_help(question.item, &reading)) else { return Ok(without(reading)) };
         let ask = SiteQuestion(question);
-        let picked = match self.client.ask(sites::PROMPT, &ask.as_data(), &ask.schema()) {
+        let picked = match self.ask(sites::PROMPT, &ask.as_data(), &ask.schema()) {
             Ok(said) => ask.check(&said.text).unwrap_or(None),
             Err(problem @ Problem::Service(_)) => return Err(problem),
             Err(_) => None,
@@ -172,6 +200,13 @@ impl Waiting {
     /// it had to stop, or couldn't look up sites. What was read until then is kept.
     /// Without `look_up` no site is looked up, and the model isn't asked about them.
     pub fn read(self, store: &Store, model: &Model, mail: &mut dyn Sources, look_up: Option<&dyn LookUp>, now: DateTime<Utc>, watch: &Watch) -> Result<(), String> {
+        let result = self.read_all(store, model, mail, look_up, now, watch);
+        // Also after a failure: the service charges for what was answered until then.
+        result.and(model.save_usage(store, Some(now), now))
+    }
+
+    fn read_all(&self, store: &Store, model: &Model, mail: &mut dyn Sources, look_up: Option<&dyn LookUp>, now: DateTime<Utc>, watch: &Watch) -> Result<(), String> {
+        let label = model.choice.label();
         let mut lookups = look_up.map(|service| LookUps { service, left: MAX_LOOKUPS, problem: None });
         let mut all = store.readings(&self.account);
         let mut result = Ok(());
@@ -197,15 +232,17 @@ impl Waiting {
                     break;
                 }
             };
-            let before = all.get(id).filter(|r| r.is_current(&model.label)).and_then(|r| r.reading.clone());
+            model.count_message();
+            let before = all.get(id).filter(|r| r.is_current(&label)).and_then(|r| r.reading.clone());
             let (reading, checked, check_next) = outcome.map_or((None, None, None), |o| (Some(o.reading.or_doubts_of(before.as_ref())), o.checked, o.check_next));
             if let Some(c) = &checked {
                 store.save_site_check(&self.account, id, &c.site, c.finding, now)?;
             }
             let knew_malicious = item.site_checks.iter().chain(&checked).any(|c| c.finding == Finding::Malicious);
-            all.insert(id.clone(), Read { check_next, knew_malicious, ..Read::new(reading.or(before), source.headers, &model.label) });
+            all.insert(id.clone(), Read { check_next, knew_malicious, ..Read::new(reading.or(before), source.headers, &label) });
             if n % SAVE_EVERY == SAVE_EVERY - 1 {
                 store.save_readings(&self.account, &mut all, &self.listed)?;
+                model.save_usage(store, Some(now), now)?;
             }
         }
         store.save_readings(&self.account, &mut all, &self.listed)?;
@@ -258,7 +295,7 @@ mod tests {
     }
     fn model(answers: Vec<(u16, Value)>) -> (Model, Log) {
         let (base, log) = service(answers);
-        (Model { client: Client::chat(base, None, "m").unwrap(), label: settings("m").choice.label(), _engine: None }, log)
+        (Model { client: Client::chat(base, None, "m").unwrap(), choice: settings("m").choice, asked: Cell::default(), _engine: None }, log)
     }
     fn wait_answer(importance: &str) -> (u16, Value) {
         (200, chat_answer(&answer(|v| {
@@ -427,6 +464,55 @@ mod tests {
         assert!(read(&store, &account, &model, &|| false).0.is_ok());
         assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
         assert!(overview(&store, now()).unwrap().unwrap().read_check[0].ai.is_none());
+    }
+
+    /// Messages, requests and tokens in and out of the last run. Each answer of the
+    /// stand-in is 50 in and 7 out.
+    fn last_run(store: &Store) -> [u64; 4] {
+        let total = store.ai_usage_summary(now()).unwrap().last_run.unwrap().total;
+        [total.messages, total.requests, total.input, total.output]
+    }
+
+    #[test]
+    fn every_answer_that_is_paid_for_is_counted() {
+        let (store, ..) = read_with_sites("ai-count-sites", Ok(Some(Finding::Malicious)), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
+        assert_eq!(last_run(&store), [1, 3, 150, 21], "the reading, the question about sites and the second reading");
+
+        let cut_off = json!({ "choices": [{ "finish_reason": "length", "message": { "content": "{" } }], "usage": { "prompt_tokens": 9, "completion_tokens": 1024 } });
+        let (store, account) = self::store("ai-count-bad");
+        let (model, _) = model(vec![(200, cut_off), (200, chat_answer("This email is safe."))]);
+        read(&store, &account, &model, &|| false).0.unwrap();
+        assert_eq!(last_run(&store), [2, 2, 59, 1031]);
+    }
+
+    #[test]
+    fn a_run_that_fails_or_is_stopped_is_counted_until_then() {
+        let (store, account) = store("ai-count-stop");
+        let (failing, _) = model(vec![wait_answer("look"), (401, json!({}))]);
+        assert!(read(&store, &account, &failing, &|| false).0.is_err());
+        assert_eq!(last_run(&store), [1, 1, 50, 7]);
+        let (stopped, _) = model(vec![wait_answer("look")]);
+        read(&store, &account, &stopped, &|| true).0.unwrap();
+        assert_eq!(last_run(&store), [1, 1, 50, 7], "nothing was asked, so it isn't a run");
+    }
+
+    #[test]
+    fn several_accounts_are_one_run_and_the_practice_message_is_none() {
+        let (store, account) = store("ai-count-accounts");
+        let other = Account::new(Provider::Gmail, "b@two.example");
+        store.add(&other).unwrap();
+        let mailbox = Mailbox { provider: Provider::Gmail, web_account: "b@two.example".into(), total: 1, messages: vec![message("third", "c@stranger.example", 2)], ..Default::default() };
+        store.save_mailbox(&other, mailbox, now()).unwrap();
+        let (model, _) = model(vec![wait_answer("look")]);
+        model.try_out(now()).unwrap();
+        model.save_usage(&store, None, now()).unwrap();
+        assert_eq!(store.ai_usage_summary(now()).unwrap().last_run, None);
+        for account in [&account, &other] {
+            read(&store, account, &model, &|| false).0.unwrap();
+        }
+        assert_eq!(last_run(&store), [3, 3, 150, 21]);
+        let today = store.ai_usage_summary(now()).unwrap().today;
+        assert_eq!((today.messages, today.requests), (3, 4));
     }
 
     #[test]

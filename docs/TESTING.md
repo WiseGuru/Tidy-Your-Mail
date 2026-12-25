@@ -19,7 +19,7 @@ The keyring test needs a working password store, so it only runs when asked. It 
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 ```
 
-One core test downloads both lists of scam sites, and also only runs when asked. It fails if a list has moved, or names a site that a lot of ordinary mail comes from:
+Two core tests download the lists of scam sites and the list of AI prices, and also only run when asked. They fail if a list has moved, if a list of scam sites names a site that a lot of ordinary mail comes from, or if the prices leave out a model the app fills in:
 
 ```bash
 cargo test --manifest-path core/Cargo.toml -- --ignored
@@ -104,7 +104,9 @@ AI reading, once with each of the three choices:
 - After saving, messages under "Read these" get summaries, those that need you come first in their group, and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
 - With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running.
-- No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone.
+- With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
+- After a run, Settings shows its messages and cost. The next day, the cost for the day before is close to what the service's own page says.
+- No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone. The AI use in Settings stays.
 - Show headers works on a message under "Read these" and on a possible scam, with AI reading off.
 
 URLScan, once:

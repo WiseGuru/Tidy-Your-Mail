@@ -19,8 +19,9 @@
 //! Keys come from FIREWORKS_API_KEY and ANTHROPIC_API_KEY. Prices are in dollars
 //! for a million tokens.
 
-use mail_tidy_core::ai::client::{Client, Problem, Usage, FIREWORKS};
+use mail_tidy_core::ai::client::{Client, Problem, FIREWORKS};
 use mail_tidy_core::ai::engine::{self, Engine};
+use mail_tidy_core::ai::prices::Price;
 use mail_tidy_core::ai::question::{Question, PROMPT, PROMPT_VERSION};
 use mail_tidy_core::ai::scenario::{Listed, Scenario};
 use mail_tidy_core::ai::sites::{self, SiteQuestion};
@@ -41,7 +42,7 @@ const NOW: &str = "2026-12-24T15:00:00Z";
 struct Options {
     split: String,
     model: String,
-    price: Option<[f64; 3]>,
+    price: Option<Price>,
     runs: usize,
     first: usize,
     at_once: usize,
@@ -64,7 +65,8 @@ fn options() -> Result<Options, String> {
             "--device" => o.device = Some(value),
             "--price" => {
                 let prices: Vec<f64> = value.split(',').filter_map(|p| p.parse().ok()).collect();
-                o.price = Some(prices.try_into().map_err(|_| "--price needs three numbers, such as 0.1,0.01,0.5.")?);
+                let [input, cached, output] = prices.try_into().map_err(|_| "--price needs three numbers, such as 0.1,0.01,0.5.")?;
+                o.price = Some(Price { input, cached, output });
             }
             _ => return Err(format!("Unknown option {name}.")),
         }
@@ -74,10 +76,6 @@ fn options() -> Result<Options, String> {
 
 fn key(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} isn't set."))
-}
-
-fn cost(usage: Usage, [input, cached, output]: [f64; 3]) -> f64 {
-    ((usage.input - usage.cached) as f64 * input + usage.cached as f64 * cached + usage.output as f64 * output) / 1e6
 }
 
 fn text<'a>(case: &'a Value, field: &str) -> &'a str {
@@ -269,7 +267,7 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// One answer, and what it cost.
-fn ask(client: &Client, case: &Value, prices: Option<[f64; 3]>) -> Result<(Value, f64), String> {
+fn ask(client: &Client, case: &Value, prices: Option<Price>) -> Result<(Value, f64), String> {
     let Listed { item, source, .. } = message(case)?.ok_or("This message was left out before.")?;
     let question = Question { item: &item, source: &source, now: now() };
     let asked = Instant::now();
@@ -283,13 +281,13 @@ fn ask(client: &Client, case: &Value, prices: Option<[f64; 3]>) -> Result<(Value
         Ok(said) => said,
         Err(Problem::Service(why)) => return Err(why),
         Err(problem) => {
-            let price = if let Problem::Unfinished(usage) = &problem { prices.map_or(0.0, |p| cost(*usage, p)) } else { 0.0 };
+            let price = if let Problem::Unfinished(usage) = &problem { prices.map_or(0.0, |p| p.of(*usage)) } else { 0.0 };
             line["cost"] = json!(price);
             line["unusable"] = json!(problem.text());
             return Ok((line, price));
         }
     };
-    let price = prices.map_or(0.0, |p| cost(said.usage, p));
+    let price = prices.map_or(0.0, |p| p.of(said.usage));
     line["cost"] = json!(price);
     line["tokens"] = json!([said.usage.input, said.usage.cached, said.usage.output]);
     let checked = match &about_sites {

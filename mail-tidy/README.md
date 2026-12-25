@@ -150,6 +150,12 @@ The app tries the model on a practice message, and saves your choice only if tha
 - **On this computer: Gemma 4 12B**, a 6.7 GB file ([`gemma-4-12B-it-qat-UD-Q4_K_XL.gguf`](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF)). Smaller models raise many more false alarms or miss messages that need you. It suits a computer with a graphics card: without one, a short message can take half a minute.
 - **As a remote service: GLM 5.3 Flash** at Fireworks, which the app fills in for you. It cost about $0.37 for 1,000 messages.
 
+**To choose another model,** press Find models. The app gets the service's list and current prices, and shows about what 1,000 messages cost with each model. The recommended model and those that did well in the comparison come first, then the cheapest. Type part of a name to shorten the list, or a whole name to use a model that isn't in it. Prices are known for most models at Fireworks and Claude. For other services and your own server, the list has names only.
+
+**What it costs.** Settings shows how many messages the AI read in the last run, today and this month, and about what that cost. The cost is an estimate from public prices, and the bill from the service is what counts. It includes the practice message and answers that couldn't be used, because services charge for those too.
+
+What to know about AI reading:
+
 - **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed and whether you know them. The app doesn't save the text.
 - **It reads each message once**, after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
 - **It only suggests.** The app's own rules still decide what is a possible scam and what may be deleted. The AI can add a caution to a message, but never take a warning away.
@@ -158,7 +164,7 @@ The app tries the model on a practice message, and saves your choice only if tha
 - **It can ask URLScan about a site** if you added a [URLScan key](#check-a-link-with-urlscan). For a doubtful message, the model may pick one of the sites it links to, and the app looks for a scan from the last 30 days. That never opens the site, but URLScan learns its name. If there is no scan, the message says that a check would help, and you decide.
 - **It can be wrong, and a sender can try to fool it.** Open a message before you act on its summary.
 
-Choosing No AI deletes everything it wrote. Remove key in Settings also makes the app ask again before it sends mail to that service.
+Choosing No AI deletes everything it wrote. The totals of what you used stay until you disconnect your last account. Remove key in Settings also makes the app ask again before it sends mail to that service.
 
 **Show headers**, on every message, lists all of its headers. This works without an AI model.
 
@@ -318,6 +324,7 @@ It reads sender, subject, date, a short preview, the mail service's sender check
 
 - **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
 - **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.
+- **A list of AI prices is downloaded** from `models.dev` when you press Find models, and when you use Fireworks or Claude and the saved prices are over a week old. The site learns that someone downloaded the list, and not which model you use.
 - **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).
 - **A site's address goes to URLScan** when you agree to check it, or when an AI model picks it from a doubtful message and you added a URLScan key.
 - **Messages under "Read these" go to an AI model** if you [turn that on](#let-an-ai-model-help).

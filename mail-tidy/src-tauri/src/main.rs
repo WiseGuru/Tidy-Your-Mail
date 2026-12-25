@@ -609,6 +609,7 @@ fn main() {
             ai::ai_state,
             ai::choose_ai_file,
             ai::ai_models,
+            ai::ai_usage,
             ai::save_ai,
             ai::turn_off_ai,
             ai::remove_ai_key,

@@ -4,9 +4,12 @@
 
 pub mod client;
 pub mod engine;
+pub mod models;
+pub mod prices;
 pub mod question;
 pub mod reading;
 pub mod run;
 pub mod scenario;
 pub mod settings;
 pub mod sites;
+pub mod usage;

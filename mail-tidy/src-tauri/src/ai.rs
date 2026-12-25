@@ -4,12 +4,15 @@
 
 use crate::accounts::{self, SignIn};
 use crate::{background, store, Listed, NOT_LISTED};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::client::{is_nearby, server_address};
 use mail_tidy_core::ai::engine;
+use mail_tidy_core::ai::models::{offers, readable_name, Offer};
+use mail_tidy_core::ai::prices::Prices;
 use mail_tidy_core::ai::run::{Model, Waiting, Watch};
 use mail_tidy_core::ai::settings::{is_gguf, Choice, Service, Settings};
+use mail_tidy_core::ai::usage::Summary;
 use mail_tidy_core::setup::RemoteAi;
 use mail_tidy_core::source::{Header, Sources};
 use mail_tidy_core::urlscan::{self, LookUp};
@@ -165,16 +168,50 @@ pub async fn choose_ai_file(app: AppHandle) -> Result<Option<String>, String> {
     .await
 }
 
-/// The models that a server or service offers.
+#[derive(Serialize)]
+pub struct Models {
+    models: Vec<Offer>,
+    /// When the prices were downloaded. None if there are none for this service.
+    prices_from: Option<DateTime<Utc>>,
+    /// Why there are no newer prices.
+    price_problem: Option<String>,
+}
+
+/// The models that a server or service offers, with what they cost now if that is known.
 #[tauri::command]
-pub async fn ai_models(app: AppHandle, draft: Draft) -> Result<Vec<String>, String> {
+pub async fn ai_models(app: AppHandle, draft: Draft) -> Result<Models, String> {
     background(move || {
         let reader = app.state::<Reader>();
-        let wanted = draft.check(&reader, &store(&app)?.ai_settings().unwrap_or_default())?;
+        let store = store(&app)?;
+        let wanted = draft.check(&reader, &store.ai_settings().unwrap_or_default())?;
         if matches!(wanted.choice, Choice::File { .. }) {
             return Err("A model file has no list of models.".into());
         }
-        Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| false)?.models()
+        let found = Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| false)?.models()?;
+        let (prices, price_problem) = if Prices::cover(&wanted.choice) { store.fetch_prices(Utc::now()) } else { Default::default() };
+        Ok(Models { models: offers(found, &wanted.choice, &prices, &store.ai_usage()), prices_from: prices.fetched_at, price_problem })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct AiUsage {
+    #[serde(flatten)]
+    summary: Summary,
+    /// Names of `summary.models`, in the same order.
+    names: Vec<String>,
+}
+
+/// How much AI reading was used, or None if it never was.
+#[tauri::command]
+pub async fn ai_usage(app: AppHandle) -> Result<Option<AiUsage>, String> {
+    background(move || {
+        let store = store(&app)?;
+        let prices = store.prices();
+        Ok(store.ai_usage_summary(Utc::now()).map(|summary| {
+            let names = summary.models.iter().map(|m| readable_name(&prices, m.place.as_deref(), &m.model)).collect();
+            AiUsage { summary, names }
+        }))
     })
     .await
 }
@@ -202,7 +239,12 @@ pub async fn save_ai(app: AppHandle, draft: Draft) -> Result<Tried, String> {
             return Err("Tick the box first, so that it's clear where your mail goes.".into());
         }
         let model = Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| reader.stopped())?;
-        let (reading, took) = model.try_out(Utc::now()).map_err(|why| format!("The model couldn't read a practice message. {why}"))?;
+        let now = Utc::now();
+        store.refresh_prices(&wanted.choice, now);
+        let tried = model.try_out(now);
+        // An answer that couldn't be used is charged for too.
+        model.save_usage(&store, None, now)?;
+        let (reading, took) = tried.map_err(|why| format!("The model couldn't read a practice message. {why}"))?;
         if let Some(place) = wanted.choice.place().map(str::to_string) {
             if let Some(key) = &wanted.new_key {
                 accounts::save_ai_key(&place, key)?;
@@ -321,6 +363,7 @@ pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("ai-progress", Progress { done, of });
         };
         progress(0, 0);
+        store.refresh_prices(&settings.choice, now);
         let key = settings.choice.place().map(accounts::ai_key).transpose()?.flatten();
         let stopped = || reader.stopped();
         let model = match Model::open(&settings.choice, key.as_deref(), &program(&app)?, &stopped) {

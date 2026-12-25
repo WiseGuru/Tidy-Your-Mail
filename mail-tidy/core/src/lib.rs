@@ -9,6 +9,7 @@ pub mod analyze;
 mod automated;
 pub mod bad_sites;
 mod companies;
+mod download;
 pub mod filing;
 pub mod gmail;
 pub mod google;

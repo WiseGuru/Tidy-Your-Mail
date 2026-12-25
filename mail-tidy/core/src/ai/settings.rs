@@ -10,6 +10,8 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 pub(crate) const FILE: &str = "ai.json";
+pub const FIREWORKS_PLACE: &str = "api.fireworks.ai";
+pub const CLAUDE_PLACE: &str = "api.anthropic.com";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -44,9 +46,17 @@ impl Choice {
     pub fn place(&self) -> Option<&str> {
         match self {
             Choice::Off | Choice::File { .. } => None,
-            Choice::Remote { service: Service::Fireworks, .. } => Some("api.fireworks.ai"),
-            Choice::Remote { service: Service::Claude, .. } => Some("api.anthropic.com"),
+            Choice::Remote { service: Service::Fireworks, .. } => Some(FIREWORKS_PLACE),
+            Choice::Remote { service: Service::Claude, .. } => Some(CLAUDE_PLACE),
             Choice::Server { address, .. } | Choice::Remote { address, .. } => Some(address),
+        }
+    }
+
+    /// The model's own name, without where it runs.
+    pub fn model(&self) -> String {
+        match self {
+            Choice::Server { model, .. } | Choice::Remote { model, .. } => model.clone(),
+            Choice::Off | Choice::File { .. } => self.label(),
         }
     }
 

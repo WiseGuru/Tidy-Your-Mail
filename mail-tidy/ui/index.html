@@ -191,6 +191,7 @@
     <h3>AI reading</h3>
     <p>An AI model can sum up the mail under Read these, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
     <div class="choose"><button type="button" id="open-ai">Set up AI reading</button></div>
+    <div id="ai-usage"></div>
     <div id="ai-keys"></div>
   </section>
   <section>
@@ -256,9 +257,14 @@
     </div>
     <div id="ai-model-box">
       <label class="field" for="ai-model">Model</label>
-      <input id="ai-model" list="ai-models" autocomplete="off" spellcheck="false">
-      <datalist id="ai-models"></datalist>
+      <input id="ai-model" autocomplete="off" spellcheck="false" aria-describedby="ai-model-hint">
+      <p id="ai-model-hint">Press Find models to choose from a list. Type part of a name to shorten it.</p>
       <div class="choose"><button type="button" id="ai-find">Find models</button></div>
+      <div id="ai-offers-box" hidden>
+        <p id="ai-prices-from"></p>
+        <div id="ai-offers" class="offers" role="radiogroup" aria-label="Models"></div>
+        <p id="ai-no-offers" role="status"></p>
+      </div>
     </div>
     <label id="ai-agree-box" class="agree"><input id="ai-agree" type="checkbox"> <span id="ai-agree-text"></span></label>
 

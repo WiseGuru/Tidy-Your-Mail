@@ -94,6 +94,7 @@ Current version: **0.3.0**.
 | FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | Built; waits for a check in the app |
 | FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
 | FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Built; waits for a check on a second computer |
+| FR-18 | [Choose AI models by price and see what they cost](#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | Built; waits for a check against a real bill |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -428,3 +429,25 @@ Why it works as it does:
 - **Marks and cleared messages fit on any computer**, because accounts and messages are named by ids that come from the mail service.
 - **A model file and the person's own AI server are left out.** Another computer may not have or reach them.
 - **The password's cost is a constant in `setup.rs`.** The library's own suggested values may change with an update, and older files would no longer open.
+
+## FR-18: Choose AI models by price and see what they cost
+
+Make the list of AI models easier to choose from, show what each one costs, and keep track of what AI reading has used. The owner asked for this on 2026-12-25, with the list updating itself whenever the app fetches models.
+
+**Built.** What it does is in the [README](../mail-tidy/README.md#let-an-ai-model-help), the estimate in [AI_BENCHMARK.md](AI_BENCHMARK.md#the-estimate-in-the-app), and the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** compare a day of real use with the bill from Fireworks.
+
+The owner decided on 2026-12-25:
+
+- **No monthly limit for now.** One could stop AI reading once the saved totals reach it, but not for a model without a known price.
+- **Usage stays when AI reading is turned off**, so that the month's total stays right. It goes with the last account, and a setup file leaves it out.
+
+Why it works as it does:
+
+- **Prices come from [models.dev](https://models.dev)**, a public list under the MIT license that needs no key. Neither Fireworks nor Claude gives prices in its own list of models. On 2026-12-25 its prices for GLM 5.3 Flash and DeepSeek V4.1 Flash matched [Fireworks' price page](https://docs.fireworks.ai/serverless/pricing), and its ids matched almost every model of both services.
+- **The app ships with no price list**, because it would go out of date. Prices are fetched with the models, and before AI reading if they are over a week old. Otherwise someone who keeps the model the app fills in would never get any.
+- **Dollars are worked out when the mail is read**, so that a later price change doesn't rewrite the past.
+- **Every answer is counted, not every message** (`Model::ask` in `ai/run.rs`). A message can take three, and one that is cut off or unusable is charged for too.
+- **A price that isn't known is never shown as $0.**
+- **A model that did badly in the benchmark has no mark**, so it can be high in the list because it is cheap.
+
+**Declined: asking the services what was spent.** Claude's [usage and cost API](https://platform.claude.com/docs/en/build-with-claude/usage-cost-api) needs an Admin key, which an individual account can't create without setting up an organization. Such a key also allows far more than reading mail needs.
