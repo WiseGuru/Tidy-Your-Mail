@@ -1,9 +1,13 @@
 //! Reads mail from Fastmail over JMAP (RFC 8620, 8621, 9610).
 //!
-//! Nothing here can change mail: `call` refuses any method outside
-//! `READ_METHODS`, whatever the token allows.
+//! `Client` can't change mail: `call` refuses any method outside `READ_METHODS`,
+//! whatever the token allows. `Changer` uses a token of its own, and can ask only
+//! for what `Change` can describe.
 
+use crate::filing::{Folder, Folders, Role, Service};
 use crate::phishing;
+use crate::source::{Source, Sources};
+use crate::web::plain;
 use crate::*;
 use reqwest::blocking::{Client as Http, Response};
 use reqwest::{redirect, StatusCode, Url};
@@ -110,6 +114,12 @@ impl Client {
                 return Err(format!("Blocked: {name} is not a read-only request."));
             }
         }
+        self.send(calls)
+    }
+
+    /// Only for `call` and `Changer::change`, which decide what may be sent.
+    fn send(&self, calls: Value) -> Result<Vec<Value>, String> {
+        let calls_list = calls.as_array().ok_or("Internal error: bad request")?;
         let expected: Vec<String> = calls_list.iter().map(|c| c[0].as_str().unwrap_or("").to_string()).collect();
         // Only claim the contacts capability when needed: a token without it
         // would have the whole request rejected.
@@ -329,16 +339,7 @@ impl Client {
             }, "b"]]));
             let Ok(results) = answer else { break };
             for m in results[0]["list"].as_array().into_iter().flatten() {
-                // Fastmail lists plain text here too when a message has no HTML.
-                let (mut html, mut plain) = (String::new(), String::new());
-                for part in m["htmlBody"].as_array().into_iter().flatten() {
-                    let text = part["partId"].as_str().and_then(|id| m["bodyValues"][id]["value"].as_str()).unwrap_or("");
-                    match part["type"].as_str() {
-                        Some("text/html") => html.push_str(text),
-                        Some("text/plain") => plain.push_str(text),
-                        _ => {}
-                    }
-                }
+                let (html, plain) = texts(m);
                 let attachments = m["attachments"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str());
                 if let Some(id) = m["id"].as_str() {
                     found.insert(id.to_string(), phishing::read_body(&html, &plain, attachments));
@@ -346,6 +347,165 @@ impl Client {
             }
         }
         phishing::Bodies { downloaded: found.len(), found }
+    }
+}
+
+/// The HTML and plain text of a message.
+fn texts(m: &Value) -> (String, String) {
+    // Fastmail lists plain text here too when a message has no HTML.
+    let (mut html, mut plain) = (String::new(), String::new());
+    for part in m["htmlBody"].as_array().into_iter().flatten() {
+        let text = part["partId"].as_str().and_then(|id| m["bodyValues"][id]["value"].as_str()).unwrap_or("");
+        match part["type"].as_str() {
+            Some("text/html") => html.push_str(text),
+            Some("text/plain") => plain.push_str(text),
+            _ => {}
+        }
+    }
+    (html, plain)
+}
+
+impl Sources for Client {
+    fn source(&mut self, id: &str) -> Result<Option<Source>, String> {
+        let id = plain(id).ok_or("That message can't be read.")?;
+        let results = self.call(json!([["Email/get", {
+            "accountId": self.mail_account, "ids": [id],
+            "properties": ["id", "headers", "htmlBody", "bodyValues", "attachments"], "bodyProperties": ["partId", "type", "name"],
+            "fetchHTMLBodyValues": true, "maxBodyValueBytes": phishing::MAX_BODY_BYTES,
+        }, "s"]]))?;
+        let m = &results[0]["list"][0];
+        if m.is_null() {
+            return Ok(None);
+        }
+        let (html, plain) = texts(m);
+        let headers = m["headers"].as_array().into_iter().flatten();
+        Ok(Some(Source::new(headers.filter_map(|h| Some((h["name"].as_str()?, h["value"].as_str()?))), &html, &plain)
+            .with_attachments(m["attachments"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()))))
+    }
+}
+
+/// The only changes this app can ask Fastmail for. `Email/set` and `Mailbox/set`
+/// can also delete, so what is sent is built here and never passed in.
+enum Change<'a> {
+    Relocate { message: &'a str, add: &'a [String], remove: &'a [String] },
+    SetRead { message: &'a str, read: bool },
+    MakeFolder { parent: &'a str, name: &'a str },
+}
+
+/// What a new folder is called within one request.
+const NEW_FOLDER: &str = "new";
+
+impl Change<'_> {
+    /// The method and its arguments. An unusual id is refused, because ids become
+    /// part of the names of what gets changed.
+    fn request(&self, account: &str) -> Result<(&'static str, Value), String> {
+        let checked = |id: &str| plain(id).map(str::to_string).ok_or("Fastmail sent an unexpected id, so nothing was changed.");
+        let update = |message: &str, patch: serde_json::Map<String, Value>| -> Result<_, String> {
+            Ok(("Email/set", json!({ "accountId": account, "update": { checked(message)?: patch } })))
+        };
+        match self {
+            Change::Relocate { message, add, remove } => {
+                let mut patch = serde_json::Map::new();
+                for (ids, value) in [(add, json!(true)), (remove, Value::Null)] {
+                    for id in *ids {
+                        patch.insert(format!("mailboxIds/{}", checked(id)?), value.clone());
+                    }
+                }
+                update(message, patch)
+            }
+            Change::SetRead { message, read } => {
+                let value = if *read { json!(true) } else { Value::Null };
+                update(message, [("keywords/$seen".to_string(), value)].into_iter().collect())
+            }
+            Change::MakeFolder { parent, name } => {
+                Ok(("Mailbox/set", json!({ "accountId": account, "create": { NEW_FOLDER: { "name": name, "parentId": checked(parent)?, "isSubscribed": true } } })))
+            }
+        }
+    }
+
+    /// The answer has to name what was changed. Anything else counts as not done.
+    fn confirm(&self, answer: &Value) -> Result<(), String> {
+        let (done, refused) = match self {
+            Change::Relocate { message, .. } | Change::SetRead { message, .. } => {
+                // Fastmail answers null for a message it changed exactly as asked.
+                (answer["updated"].as_object().is_some_and(|all| all.contains_key(*message)), &answer["notUpdated"][message])
+            }
+            Change::MakeFolder { .. } => (answer["created"][NEW_FOLDER]["id"].is_string(), &answer["notCreated"][NEW_FOLDER]),
+        };
+        if done {
+            return Ok(());
+        }
+        Err(match refused["type"].as_str() {
+            Some("notFound") => "That message or folder isn't in Fastmail any more. Check mail again.".into(),
+            Some("forbidden") => "Fastmail doesn't allow that change. The folder may be shared with you by someone else.".into(),
+            Some(kind) if kind.chars().all(|c| c.is_ascii_alphanumeric()) => format!("Fastmail didn't make the change ({kind})."),
+            _ => "Fastmail didn't confirm the change. Look for the message in Fastmail before trying again.".into(),
+        })
+    }
+}
+
+/// Makes the changes in `filing`, with a token that can change mail.
+pub struct Changer(Client);
+
+impl Changer {
+    /// `address` is the account the token has to be for.
+    pub fn connect(token: &str, address: &str) -> Result<Self, String> {
+        Self::check(Client::connect(token)?, address)
+    }
+
+    fn check(client: Client, address: &str) -> Result<Self, String> {
+        if client.username.to_lowercase() != address {
+            return Err("That token is for a different Fastmail account.".into());
+        }
+        if client.read_only == Some(true) {
+            return Err("That token can only read mail. Create one that isn't read-only.".into());
+        }
+        Ok(Changer(client))
+    }
+
+    fn change(&self, change: Change) -> Result<Value, String> {
+        let (method, arguments) = change.request(&self.0.mail_account)?;
+        let answer = self.0.send(json!([[method, arguments, "c"]]))?.swap_remove(0);
+        change.confirm(&answer)?;
+        Ok(answer)
+    }
+}
+
+impl Service for Changer {
+    fn folders(&mut self) -> Result<Folders, String> {
+        let boxes = self.0.call(json!([["Mailbox/get", {
+            "accountId": self.0.mail_account, "ids": null, "properties": ["id", "name", "parentId", "role"]
+        }, "m"]]))?;
+        let folder = |b: &Value| {
+            let role = match b["role"].as_str() {
+                None => Role::Folder,
+                Some("inbox") => Role::Inbox,
+                Some("archive") => Role::Archive,
+                Some("trash" | "junk") => Role::Discarded,
+                Some(_) => Role::Other,
+            };
+            Some(Folder { id: b["id"].as_str()?.into(), parent: b["parentId"].as_str().map(str::to_string), name: b["name"].as_str()?.into(), role })
+        };
+        Ok(Folders(boxes[0]["list"].as_array().into_iter().flatten().filter_map(folder).collect()))
+    }
+
+    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String> {
+        let found = self.0.call(json!([["Email/get", { "accountId": self.0.mail_account, "ids": [message], "properties": ["mailboxIds"] }, "e"]]))?;
+        let folders = found[0]["list"][0]["mailboxIds"].as_object().ok_or("That message isn't in Fastmail any more. Check mail again.")?;
+        Ok(folders.keys().cloned().collect())
+    }
+
+    fn make_folder(&mut self, _: &Folders, parent: &str, name: &str) -> Result<String, String> {
+        let answer = self.change(Change::MakeFolder { parent, name })?;
+        Ok(answer["created"][NEW_FOLDER]["id"].as_str().unwrap_or_default().to_string())
+    }
+
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<(), String> {
+        self.change(Change::Relocate { message, add, remove }).map(drop)
+    }
+
+    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
+        self.change(Change::SetRead { message, read }).map(drop)
     }
 }
 
@@ -390,6 +550,10 @@ pub(crate) mod tests {
 
     /// A small stand-in for Fastmail: 450 promos, one contact, one sent message.
     fn fake_fastmail(contacts: bool, status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
+        fake_fastmail_with(contacts, status, json!(true))
+    }
+
+    fn fake_fastmail_with(contacts: bool, status: u16, read_only: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -422,7 +586,7 @@ pub(crate) mod tests {
                     }
                     json!({
                         "username": "Pat@fastmail.example", "apiUrl": format!("{url}/api"),
-                        "primaryAccounts": primary, "accounts": { "acc": { "isReadOnly": true } },
+                        "primaryAccounts": primary, "accounts": { "acc": { "isReadOnly": read_only } },
                         "capabilities": { CORE: { "maxObjectsInGet": 500 } }
                     })
                 } else {
@@ -442,12 +606,36 @@ pub(crate) mod tests {
         let name = calls[0][0].as_str().unwrap();
         if name == "Mailbox/get" {
             return json!({ "methodResponses": [["Mailbox/get", { "list": [
-                { "id": "in", "role": "inbox" }, { "id": "se", "role": "sent" }, { "id": "tr", "role": "trash" },
-                { "id": "sp", "role": "junk" },
-                { "id": "cu", "role": null }
+                { "id": "in", "role": "inbox", "name": "Inbox" }, { "id": "se", "role": "sent", "name": "Sent" }, { "id": "tr", "role": "trash", "name": "Trash" },
+                { "id": "sp", "role": "junk", "name": "Spam" },
+                { "id": "cu", "role": null, "name": "Bills" }, { "id": "cu26", "role": null, "name": "2026", "parentId": "cu" }
             ]}, "m"]] });
         }
         let args = &calls[0][1];
+        if name == "Mailbox/set" {
+            let made = if args["create"]["new"]["name"] == "refused" { json!({ "notCreated": { "new": { "type": "forbidden" } } }) } else { json!({ "created": { "new": { "id": "made" } } }) };
+            return json!({ "methodResponses": [[name, made, "c"]] });
+        }
+        if name == "Email/set" {
+            let id = args["update"].as_object().unwrap().keys().next().unwrap();
+            let answer = match id.as_str() {
+                "gone" => json!({ "notUpdated": { id: { "type": "notFound" } } }),
+                "silent" => json!({ "updated": {} }),
+                _ => json!({ "updated": { id: null } }),
+            };
+            return json!({ "methodResponses": [[name, answer, "c"]] });
+        }
+        if name == "Email/get" && args["properties"] == json!(["mailboxIds"]) {
+            let list = if args["ids"][0] == "gone" { json!([]) } else { json!([{ "id": args["ids"][0], "mailboxIds": { "in": true } }]) };
+            return json!({ "methodResponses": [[name, { "list": list }, "e"]] });
+        }
+        if name == "Email/get" && args["properties"][1] == "headers" {
+            let list = if args["ids"][0] == "gone" { json!([]) } else { json!([{
+                "id": args["ids"][0], "headers": [{ "name": "Received", "value": " from a.example" }, { "name": "Subject", "value": " Hello" }],
+                "attachments": [{ "name": "Bill.pdf" }], "htmlBody": [{ "partId": "1", "type": "text/html" }], "bodyValues": { "1": { "value": "<p>Seen</p><p hidden>Unseen</p>" } }
+            }]) };
+            return json!({ "methodResponses": [[name, { "list": list }, "s"]] });
+        }
         if name == "Email/get" {
             // Only recent unread mail may have its text read, which is m2, and mail
             // in Spam from someone known, which j1 is once its sender is marked.
@@ -574,6 +762,64 @@ pub(crate) mod tests {
         assert!(log.lock().unwrap().is_empty());
     }
 
+    const PAT: &str = "pat@fastmail.example";
+
+    fn changer() -> (Changer, Arc<Mutex<Vec<Value>>>) {
+        let (url, log) = fake_fastmail_with(false, 200, json!(false));
+        (Changer::check(Client::connect_to(&url, "fmu1-test").unwrap(), PAT).unwrap(), log)
+    }
+
+    #[test]
+    fn a_change_is_sent_in_full_and_nothing_more() {
+        let (mut c, log) = changer();
+        let folders = c.folders().unwrap();
+        assert_eq!(folders.names("cu26"), ["Bills", "2026"]);
+        assert_eq!(c.folders_of("M1").unwrap(), ["in"]);
+        log.lock().unwrap().clear();
+
+        c.relocate("M1", &["cu26".into()], &["in".into()]).unwrap();
+        c.set_read("M1", true).unwrap();
+        c.set_read("M1", false).unwrap();
+        assert_eq!(c.make_folder(&folders, "cu26", "12").unwrap(), "made");
+        let sent: Vec<Value> = log.lock().unwrap().iter().map(|r| r["methodCalls"].clone()).collect();
+        assert_eq!(sent, [
+            json!([["Email/set", { "accountId": "acc", "update": { "M1": { "mailboxIds/cu26": true, "mailboxIds/in": null } } }, "c"]]),
+            json!([["Email/set", { "accountId": "acc", "update": { "M1": { "keywords/$seen": true } } }, "c"]]),
+            json!([["Email/set", { "accountId": "acc", "update": { "M1": { "keywords/$seen": null } } }, "c"]]),
+            json!([["Mailbox/set", { "accountId": "acc", "create": { "new": { "name": "12", "parentId": "cu26", "isSubscribed": true } } }, "c"]]),
+        ]);
+    }
+
+    #[test]
+    fn a_change_that_isnt_confirmed_is_an_error() {
+        let (mut c, _) = changer();
+        let folders = c.folders().unwrap();
+        assert!(c.set_read("gone", true).unwrap_err().contains("isn't in Fastmail any more"));
+        assert!(c.folders_of("gone").unwrap_err().contains("isn't in Fastmail any more"));
+        assert!(c.set_read("silent", true).unwrap_err().contains("didn't confirm"));
+        assert!(c.make_folder(&folders, "cu", "refused").unwrap_err().contains("doesn't allow"));
+    }
+
+    #[test]
+    fn an_unusual_id_is_never_sent() {
+        let (mut c, log) = changer();
+        let folders = c.folders().unwrap();
+        log.lock().unwrap().clear();
+        for bad in ["", "a/b", "in\"", "a~1b"] {
+            assert!(c.set_read(bad, true).is_err() && c.relocate("M1", &[bad.into()], &[]).is_err());
+            assert!(c.relocate("M1", &[], &[bad.into()]).is_err() && c.make_folder(&folders, bad, "12").is_err());
+        }
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_token_for_changes_must_be_the_same_accounts_and_able_to() {
+        let connect = |read_only: Value, address| Changer::check(Client::connect_to(&fake_fastmail_with(false, 200, read_only).0, "fmu1-test").unwrap(), address);
+        assert!(connect(json!(false), "someone@fastmail.example").err().unwrap().contains("different Fastmail account"));
+        assert!(connect(json!(true), PAT).err().unwrap().contains("only read"));
+        assert!(connect(Value::Null, PAT).is_ok());
+    }
+
     #[test]
     fn bad_tokens_and_untrusted_hosts_are_refused() {
         let (url, _) = fake_fastmail(true, 401);
@@ -583,5 +829,16 @@ pub(crate) mod tests {
             assert!(!trusted(&Url::parse(bad).unwrap()), "{bad}");
         }
         assert!(trusted(&Url::parse("https://api.fastmail.com/jmap/api/").unwrap()));
+    }
+
+    #[test]
+    fn one_message_is_read_with_its_headers() {
+        let (url, _) = fake_fastmail(true, 200);
+        let mut c = Client::connect_to(&url, "fmu1-test").unwrap();
+        let source = c.source("m1").unwrap().unwrap();
+        assert_eq!((source.text.as_str(), source.headers.len(), source.headers[1].value.as_str()), ("Seen", 2, "Hello"));
+        assert_eq!(source.attachments, ["Bill.pdf"]);
+        assert!(c.source("gone").unwrap().is_none());
+        assert!(c.source("m1/../x").is_err());
     }
 }

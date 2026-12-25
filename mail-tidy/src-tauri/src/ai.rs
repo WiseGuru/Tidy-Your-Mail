@@ -1,0 +1,351 @@
+//! The window's side of AI reading: choosing a model, trying it out, and having it
+//! read the listed mail. The window never gives a path, and it learns only
+//! whether there is a key.
+
+use crate::accounts::{self, SignIn};
+use crate::{background, store, Listed, NOT_LISTED};
+use chrono::Utc;
+use mail_tidy_core::accounts::{Account, Store};
+use mail_tidy_core::ai::client::{is_nearby, server_address};
+use mail_tidy_core::ai::engine;
+use mail_tidy_core::ai::run::{Model, Waiting, Watch};
+use mail_tidy_core::ai::settings::{is_gguf, Choice, Service, Settings};
+use mail_tidy_core::source::{Header, Sources};
+use mail_tidy_core::urlscan::{self, LookUp};
+use mail_tidy_core::{gmail, jmap};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+/// Only one model is used at a time, because one can fill the computer's memory.
+#[derive(Default)]
+pub struct Reader {
+    busy: Mutex<()>,
+    stop: AtomicBool,
+    /// The file the person picked, until they save it.
+    picked: Mutex<Option<PathBuf>>,
+}
+
+impl Reader {
+    fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
+        let guard = match self.busy.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err("The AI is already reading.".into()),
+        };
+        self.stop.store(false, Ordering::SeqCst);
+        Ok(guard)
+    }
+
+    /// Ends what the AI is doing, and keeps it from starting again until the guard is dropped.
+    pub fn interrupt(&self) -> MutexGuard<'_, ()> {
+        self.stop.store(true, Ordering::SeqCst);
+        let guard = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop.store(false, Ordering::SeqCst);
+        guard
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn picked(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.picked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the person filled in. A file is only ever the one they picked.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum Draft {
+    File,
+    Server { address: String, model: String, key: String, agreed: bool },
+    Remote { service: Service, address: String, model: String, key: String, agreed: bool },
+}
+
+struct Wanted {
+    choice: Choice,
+    /// One typed now, in place of any saved one.
+    new_key: Option<String>,
+    agreed: bool,
+}
+
+impl Draft {
+    fn check(self, reader: &Reader, saved: &Settings) -> Result<Wanted, String> {
+        let typed = |key: String| Some(key.trim().to_string()).filter(|k| !k.is_empty());
+        Ok(match self {
+            Draft::File => {
+                let current = match &saved.choice {
+                    Choice::File { path } => Some(path.clone()),
+                    _ => None,
+                };
+                let path = reader.picked().clone().or(current).ok_or("Choose a model file first.")?;
+                if !is_gguf(&path) {
+                    return Err("That isn't a GGUF model file, or it isn't there any more.".into());
+                }
+                Wanted { choice: Choice::File { path }, new_key: None, agreed: true }
+            }
+            Draft::Server { address, model, key, agreed } => {
+                Wanted { choice: Choice::Server { address: server_address(&address)?.into(), model: model.trim().into() }, new_key: typed(key), agreed }
+            }
+            Draft::Remote { service, address, model, key, agreed } => {
+                let address = if service == Service::Other { server_address(&address)?.into() } else { String::new() };
+                Wanted { choice: Choice::Remote { service, address, model: model.trim().into() }, new_key: typed(key), agreed }
+            }
+        })
+    }
+}
+
+impl Wanted {
+    fn key(&self) -> Result<Option<String>, String> {
+        match (&self.new_key, self.choice.place()) {
+            (Some(key), _) => Ok(Some(key.clone())),
+            (None, Some(place)) => accounts::ai_key(place),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Mail stays on the person's own network, so there is nothing to agree to.
+    fn stays_home(&self) -> bool {
+        match &self.choice {
+            Choice::Remote { .. } => false,
+            Choice::Server { address, .. } => address.parse().is_ok_and(|url| is_nearby(&url)),
+            Choice::Off | Choice::File { .. } => true,
+        }
+    }
+}
+
+fn program(app: &AppHandle) -> Result<PathBuf, String> {
+    let resources = app.path().resource_dir().map_err(|e| format!("Couldn't find the app's own files: {e}"))?;
+    Ok(resources.join("engine").join(engine::PROGRAM))
+}
+
+#[derive(Serialize)]
+pub struct AiState {
+    choice: Choice,
+    /// The chosen file's name. Its place on this computer is nobody's business.
+    file: String,
+    agreed: Vec<String>,
+    keys: Vec<String>,
+    /// The place of the choice, as in `agreed` and `keys`.
+    place: Option<String>,
+    can_run_files: bool,
+}
+
+#[tauri::command]
+pub async fn ai_state(app: AppHandle) -> Result<AiState, String> {
+    background(move || {
+        app.state::<Reader>().picked().take();
+        let settings = store(&app)?.ai_settings()?;
+        let file = if matches!(settings.choice, Choice::File { .. }) { settings.choice.label() } else { String::new() };
+        let place = settings.choice.place().map(str::to_string);
+        let choice = if file.is_empty() { settings.choice } else { Choice::File { path: PathBuf::new() } };
+        Ok(AiState { choice, file, agreed: settings.agreed.into_iter().collect(), keys: settings.keys.into_iter().collect(), place, can_run_files: program(&app)?.is_file() })
+    })
+    .await
+}
+
+/// Lets the person pick a model file. Returns its name, or None if they didn't.
+#[tauri::command]
+pub async fn choose_ai_file(app: AppHandle) -> Result<Option<String>, String> {
+    background(move || {
+        let Some(file) = app.dialog().file().set_title("Choose a model file").add_filter("GGUF model", &["gguf"]).blocking_pick_file() else { return Ok(None) };
+        let path = file.into_path().map_err(|e| format!("Couldn't use that file: {e}"))?;
+        if !is_gguf(&path) {
+            return Err("That isn't a GGUF model file.".into());
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        *app.state::<Reader>().picked() = Some(path);
+        Ok(Some(name))
+    })
+    .await
+}
+
+/// The models that a server or service offers.
+#[tauri::command]
+pub async fn ai_models(app: AppHandle, draft: Draft) -> Result<Vec<String>, String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let wanted = draft.check(&reader, &store(&app)?.ai_settings().unwrap_or_default())?;
+        if matches!(wanted.choice, Choice::File { .. }) {
+            return Err("A model file has no list of models.".into());
+        }
+        Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| false)?.models()
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Tried {
+    summary: Option<String>,
+    seconds: f64,
+}
+
+/// Has the model read one invented message, and saves the choice only if it could.
+#[tauri::command]
+pub async fn save_ai(app: AppHandle, draft: Draft) -> Result<Tried, String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.interrupt();
+        let store = store(&app)?;
+        // Damaged settings are replaced by the new ones.
+        let mut settings = store.ai_settings().unwrap_or_default();
+        let wanted = draft.check(&reader, &settings)?;
+        if matches!(&wanted.choice, Choice::Server { model, .. } | Choice::Remote { model, .. } if model.is_empty()) {
+            return Err("Choose a model first.".into());
+        }
+        if !wanted.agreed && !wanted.stays_home() {
+            return Err("Tick the box first, so that it's clear where your mail goes.".into());
+        }
+        let model = Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| reader.stopped())?;
+        let (reading, took) = model.try_out(Utc::now()).map_err(|why| format!("The model couldn't read a practice message. {why}"))?;
+        if let Some(place) = wanted.choice.place().map(str::to_string) {
+            if let Some(key) = &wanted.new_key {
+                accounts::save_ai_key(&place, key)?;
+                settings.keys.insert(place.clone());
+            }
+            if !wanted.stays_home() {
+                settings.agreed.insert(place);
+            }
+        }
+        settings.choice = wanted.choice;
+        store.save_ai_settings(&settings)?;
+        Ok(Tried { summary: reading.summary, seconds: took.as_secs_f64() })
+    })
+    .await
+}
+
+/// Also deletes what the model wrote.
+#[tauri::command]
+pub async fn turn_off_ai(app: AppHandle) -> Result<(), String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.interrupt();
+        let store = store(&app)?;
+        let settings = store.ai_settings().unwrap_or_default();
+        store.save_ai_settings(&Settings { choice: Choice::Off, ..settings })
+    })
+    .await
+}
+
+/// Forgets the key for a place, and that the person agreed to send mail there. If
+/// that place is in use, AI reading is turned off.
+#[tauri::command]
+pub async fn remove_ai_key(app: AppHandle, place: String) -> Result<(), String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.interrupt();
+        let store = store(&app)?;
+        let mut settings = store.ai_settings()?;
+        if !settings.keys.contains(&place) {
+            return Err("There is no key for that.".into());
+        }
+        accounts::remove_ai_key(&place)?;
+        settings.keys.remove(&place);
+        settings.agreed.remove(&place);
+        if settings.choice.place() == Some(&place) {
+            settings.choice = Choice::Off;
+        }
+        store.save_ai_settings(&settings)
+    })
+    .await
+}
+
+/// For when the last account is disconnected, which deletes the settings too.
+pub fn remove_every_key(store: &Store) -> Result<(), String> {
+    // Damaged settings can't say where there are keys, and mustn't keep an account connected.
+    let places = store.ai_settings().unwrap_or_default().keys;
+    places.iter().try_for_each(|place| accounts::remove_ai_key(place))
+}
+
+fn mail(store: &Store, account: &Account) -> Result<Box<dyn Sources>, String> {
+    Ok(match accounts::load(account)? {
+        SignIn::Fastmail(token) => Box::new(jmap::Client::connect(&token)?),
+        SignIn::Google(c) => Box::new(gmail::Client::connect(c, |_| store.gmail_cache(account))?),
+    })
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    done: usize,
+    of: usize,
+}
+
+/// Has the chosen model read the listed messages it hasn't read yet, in every
+/// account. Does nothing if AI reading is off or nothing is new.
+#[tauri::command]
+pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.start()?;
+        let store = store(&app)?;
+        let settings = store.ai_settings()?;
+        if settings.choice == Choice::Off {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let mut waiting = Vec::new();
+        for account in store.list()? {
+            let new = Waiting::find(&store, &account, &settings.choice, now)?;
+            if !new.is_empty() {
+                waiting.push((account, new));
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let progress = |done, of| {
+            let _ = app.emit("ai-progress", Progress { done, of });
+        };
+        progress(0, 0);
+        let key = settings.choice.place().map(accounts::ai_key).transpose()?.flatten();
+        let stopped = || reader.stopped();
+        let model = match Model::open(&settings.choice, key.as_deref(), &program(&app)?, &stopped) {
+            Err(_) if reader.stopped() => return Ok(()),
+            model => model?,
+        };
+        // Only earlier scans are looked up. A new one needs the person's yes, in `check_site`.
+        let scans = accounts::urlscan_key()?.map(|key| urlscan::Client::new(&key)).transpose()?;
+        let look_up = scans.as_ref().map(|s| s as &dyn LookUp);
+        let watch = Watch { progress: &progress, cancelled: &stopped };
+        // One account's sign-in failing doesn't stop the others.
+        let mut problems: Vec<String> = Vec::new();
+        for (account, new) in waiting {
+            let result = mail(&store, &account).and_then(|mut mail| new.read(&store, &model, mail.as_mut(), look_up, now, &watch));
+            if let Err(why) = result {
+                if !problems.contains(&why) {
+                    problems.push(why);
+                }
+            }
+        }
+        if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn stop_ai(reader: State<Reader>) {
+    reader.stop.store(true, Ordering::SeqCst);
+}
+
+/// Every header of a listed message: saved ones if a model read it, otherwise
+/// fetched now.
+#[tauri::command]
+pub async fn message_headers(app: AppHandle, account: String, id: String) -> Result<Vec<Header>, String> {
+    background(move || {
+        if !app.state::<Listed>().lock().contains_key(&(account.clone(), id.clone())) {
+            return Err(NOT_LISTED.into());
+        }
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        if let Some(read) = store.readings(&account).remove(&id) {
+            return Ok(read.headers);
+        }
+        let source = mail(&store, &account)?.source(&id)?;
+        Ok(source.ok_or("That message isn't in your mail any more.")?.headers)
+    })
+    .await
+}

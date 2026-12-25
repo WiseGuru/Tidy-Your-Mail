@@ -167,6 +167,16 @@ pub(crate) fn is_imitation(host: &str) -> bool {
     is_imitated_by("", host)
 }
 
+/// Who has this host, if it is a listed company or a government. That says who
+/// could have sent the mail, and is no reason to trust it.
+pub(crate) fn owner(host: &str) -> Option<&'static str> {
+    if is_government(host) {
+        return Some("a government office");
+    }
+    let company = COMPANIES.iter().find(|c| registered(host).is_some_and(|d| c.owns(d)))?;
+    company.names.iter().chain(company.common_names).next().copied()
+}
+
 /// Whether an address belongs to a listed company or to a government.
 pub(crate) fn is_theirs(host: &str) -> bool {
     let amazon_belgium = host == AMAZON_BELGIUM || host.strip_suffix(AMAZON_BELGIUM).is_some_and(|rest| rest.ends_with('.'));

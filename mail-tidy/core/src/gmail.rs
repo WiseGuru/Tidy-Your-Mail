@@ -1,7 +1,9 @@
 //! Reads mail from Gmail.
 //!
-//! Nothing here can change mail: `get` is the only way to reach Gmail, it only
-//! sends GET requests, and the sign-in only asks for read-only permissions.
+//! `Client` can't change mail: it reaches Gmail only through `Session::get`, which
+//! only sends GET requests, and its sign-in only has read-only permissions.
+//! `Changer` has a sign-in of its own, and can ask only for what `Change` can
+//! describe.
 //!
 //! Gmail limits how fast one person's mail can be read, and reading a message's
 //! headers costs far more than listing ids. So headers, which never change, are
@@ -9,15 +11,18 @@
 //! labels, Trash) comes from id lists on every scan. Who she has written to is
 //! cached too, and checked against new mail in Sent.
 
+use crate::filing::{Folder, Folders, Role, Service};
 use crate::google::{self, Access, Credentials};
 use crate::phishing::{self, Auth, Body, FINDINGS_VERSION};
+use crate::source::{Source, Sources};
+use crate::web::plain;
 use crate::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Duration as Days;
 use reqwest::blocking::Client as Http;
 use reqwest::Url;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +35,7 @@ const LIST: f64 = 5.0;
 const GET: f64 = 20.0;
 /// Reading a message with its text.
 const GET_FULL: f64 = 60.0;
+const CHANGE: f64 = 5.0;
 const PAGE: usize = 500;
 const MAX_TRASH: usize = 2_000;
 /// Gmail empties Spam after 30 days, and each message costs time to read.
@@ -45,12 +51,28 @@ struct Endpoints {
     people: String,
 }
 
-pub struct Client {
+impl Endpoints {
+    fn google() -> Self {
+        Endpoints {
+            token: google::TOKEN_URL.into(),
+            gmail: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
+            people: "https://people.googleapis.com/v1/people/me".into(),
+        }
+    }
+}
+
+/// One sign-in, kept fresh and within Google's limits.
+struct Session {
     http: Http,
     endpoints: Endpoints,
     credentials: Credentials,
     access: Access,
     pace: Pace,
+    address: String,
+}
+
+pub struct Client {
+    session: Session,
     cache: Cache,
     pub address: String,
 }
@@ -151,35 +173,23 @@ impl Cache {
     }
 }
 
-impl Client {
-    /// `cache_at` is given the account's address and says where its cache is kept.
-    pub fn connect(credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
-        let endpoints = Endpoints {
-            token: google::TOKEN_URL.into(),
-            gmail: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
-            people: "https://people.googleapis.com/v1/people/me".into(),
-        };
-        Self::connect_to(endpoints, UNITS_PER_MINUTE, credentials, cache_at)
-    }
-
-    fn connect_to(endpoints: Endpoints, per_minute: f64, credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
+impl Session {
+    fn connect(endpoints: Endpoints, per_minute: f64, credentials: Credentials) -> Result<Self, String> {
         let access = google::refresh(&endpoints.token, &credentials)?;
-        let mut client = Client {
+        let mut session = Session {
             http: google::http()?,
             endpoints,
             credentials,
             access,
             pace: Pace { per_minute, available: per_minute / 10.0, last: Instant::now() },
-            cache: Cache { path: PathBuf::new(), file: CacheFile::default() },
             address: String::new(),
         };
-        let profile = client.gmail("/profile", &[], LIST)?.ok_or("Gmail didn't say whose account this is.")?;
-        client.address = profile["emailAddress"].as_str().unwrap_or("").to_lowercase();
-        if client.address.is_empty() {
+        let profile = session.gmail("/profile", &[], LIST)?.ok_or("Gmail didn't say whose account this is.")?;
+        session.address = profile["emailAddress"].as_str().unwrap_or("").to_lowercase();
+        if session.address.is_empty() {
             return Err("Gmail didn't say whose account this is.".into());
         }
-        client.cache = Cache::open(&cache_at(&client.address), &client.address);
-        Ok(client)
+        Ok(session)
     }
 
     fn gmail(&mut self, path: &str, query: &[(&str, &str)], cost: f64) -> Result<Option<Value>, String> {
@@ -190,16 +200,28 @@ impl Client {
     /// Ok(None) means the thing asked for no longer exists.
     fn get(&mut self, url: &str, query: &[(&str, &str)]) -> Result<Option<Value>, String> {
         let url = Url::parse_with_params(url, query).map_err(|e| e.to_string())?;
+        self.send(url, None)
+    }
+
+    /// Only for `get` and `Changer::change`, which decide what may be sent. With a
+    /// `change` it is a POST. Repeating one is safe, since it says how things should be.
+    fn send(&mut self, url: Url, change: Option<&Value>) -> Result<Option<Value>, String> {
         let mut renewed = false;
         let mut wait = if cfg!(test) { 0 } else { 4 };
         let mut tries = 0;
+        // Someone is waiting for a change, but not for each step of a scan.
+        let (most_tries, resumes) = if change.is_some() { (2, "") } else { (6, " It will pick up where it stopped.") };
         loop {
             if Instant::now() >= self.access.expires {
                 self.access = google::refresh(&self.endpoints.token, &self.credentials)?;
             }
             tries += 1;
-            let last_try = tries >= 6;
-            let problem = match self.http.get(url.clone()).bearer_auth(&self.access.token).send() {
+            let last_try = tries >= most_tries;
+            let request = match change {
+                Some(body) => self.http.post(url.clone()).json(body),
+                None => self.http.get(url.clone()),
+            };
+            let problem = match request.bearer_auth(&self.access.token).send() {
                 Err(_) => "Couldn't reach Google. Check the internet connection, then try again.".to_string(),
                 Ok(r) => {
                     let status = r.status().as_u16();
@@ -214,8 +236,8 @@ impl Client {
                         }
                         401 => return Err("Google has ended this sign-in. In Settings, choose Sign in again.".into()),
                         403 if !too_fast(&body) => return Err(refusal(&body)),
-                        403 | 429 => "Google asked this app to slow down. Try again in a few minutes. It will pick up where it stopped.".into(),
-                        500..=599 => format!("Google returned an error ({status}). Try again later. It will pick up where it stopped."),
+                        403 | 429 => format!("Google asked this app to slow down. Try again in a few minutes.{resumes}"),
+                        500..=599 => format!("Google returned an error ({status}). Try again later.{resumes}"),
                         _ => return Err(format!("Google returned an error ({status}).")),
                     }
                 }
@@ -226,6 +248,19 @@ impl Client {
             std::thread::sleep(Duration::from_secs(wait));
             wait *= 2;
         }
+    }
+}
+
+impl Client {
+    /// `cache_at` is given the account's address and says where its cache is kept.
+    pub fn connect(credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
+        Self::connect_to(Endpoints::google(), UNITS_PER_MINUTE, credentials, cache_at)
+    }
+
+    fn connect_to(endpoints: Endpoints, per_minute: f64, credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
+        let session = Session::connect(endpoints, per_minute, credentials)?;
+        let address = session.address.clone();
+        Ok(Client { cache: Cache::open(&cache_at(&address), &address), session, address })
     }
 
     /// Ids matching a search or label, newest first.
@@ -238,7 +273,7 @@ impl Client {
             if !page.is_empty() {
                 q.push(("pageToken", &page));
             }
-            let answer = self.gmail("/messages", &q, LIST)?.unwrap_or(Value::Null);
+            let answer = self.session.gmail("/messages", &q, LIST)?.unwrap_or(Value::Null);
             ids.extend(answer["messages"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)));
             page = answer["nextPageToken"].as_str().unwrap_or("").to_string();
             if page.is_empty() || ids.len() >= limit {
@@ -249,14 +284,14 @@ impl Client {
     }
 
     fn contacts(&mut self) -> Result<HashSet<String>, String> {
-        let url = format!("{}/connections", self.endpoints.people);
+        let url = format!("{}/connections", self.session.endpoints.people);
         let (mut found, mut page) = (HashSet::new(), String::new());
         for _ in 0..MAX_CONTACT_PAGES {
             let mut q = vec![("personFields", "emailAddresses"), ("pageSize", "1000")];
             if !page.is_empty() {
                 q.push(("pageToken", &page));
             }
-            let answer = self.get(&url, &q)?.unwrap_or(Value::Null);
+            let answer = self.session.get(&url, &q)?.unwrap_or(Value::Null);
             for person in answer["connections"].as_array().into_iter().flatten() {
                 for e in person["emailAddresses"].as_array().into_iter().flatten() {
                     found.extend(e["value"].as_str().map(|v| v.trim().to_lowercase()));
@@ -363,7 +398,7 @@ impl Client {
         let mut downloaded = 0;
         for (i, id) in missing.iter().enumerate() {
             progress("Checking for scams", i, missing.len());
-            let answer = self.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET_FULL);
+            let answer = self.session.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET_FULL);
             let Ok(answer) = answer else { break };
             if let Some(v) = answer {
                 let mut parts = Parts::default();
@@ -400,14 +435,14 @@ impl Client {
         ];
         for (i, id) in missing.iter().enumerate() {
             if i % 10 == 0 {
-                let minutes = ((missing.len() - i) as f64 * GET / self.pace.per_minute).ceil() as usize;
+                let minutes = ((missing.len() - i) as f64 * GET / self.session.pace.per_minute).ceil() as usize;
                 let label = match minutes {
                     0 | 1 => "Reading your mail, about a minute left".to_string(),
                     m => format!("Reading your mail, about {m} minutes left"),
                 };
                 progress(&label, i, missing.len());
             }
-            match self.gmail(&format!("/messages/{id}"), &query, GET) {
+            match self.session.gmail(&format!("/messages/{id}"), &query, GET) {
                 Ok(Some(v)) => {
                     if let Some(h) = headers(&v) {
                         self.cache.file.messages.insert(id.to_string(), h);
@@ -489,7 +524,7 @@ impl Client {
                 ("fields", "payload/headers"),
             ];
             for id in new {
-                let Some(v) = self.gmail(&format!("/messages/{id}"), &query, GET)? else { continue };
+                let Some(v) = self.session.gmail(&format!("/messages/{id}"), &query, GET)? else { continue };
                 let recipients = recipients(&v);
                 // Matching the whole domain errs towards asking again, and covers other spellings of an address.
                 self.cache.file.written_to.retain(|email, yes| *yes || !email.rfind('@').is_some_and(|at| recipients.contains(&email[at..])));
@@ -498,6 +533,111 @@ impl Client {
         // Only now: after a failure above, the same mail has to count as new again.
         self.cache.file.sent = sent;
         Ok(())
+    }
+}
+
+/// The only changes this app can ask Gmail for.
+enum Change<'a> {
+    /// Moving and marking as read are both changes of labels.
+    Label { message: &'a str, add: &'a [String], remove: &'a [String] },
+    /// `name` includes the labels it is inside, as in "Bills/2026".
+    MakeLabel { name: &'a str },
+}
+
+/// Gmail's own label for mail that hasn't been read.
+const UNREAD: &str = "UNREAD";
+
+/// Makes the changes in `filing`, with a sign-in that can change mail.
+pub struct Changer(Session);
+
+impl Changer {
+    /// `address` is the account the sign-in has to be for.
+    pub fn connect(credentials: Credentials, address: &str) -> Result<Self, String> {
+        Self::check(Session::connect(Endpoints::google(), UNITS_PER_MINUTE, credentials)?, address)
+    }
+
+    fn check(session: Session, address: &str) -> Result<Self, String> {
+        if session.address != address {
+            return Err(format!("That sign-in was for a different Google account. Try again and choose {address}."));
+        }
+        Ok(Changer(session))
+    }
+
+    fn change(&mut self, change: &Change) -> Result<Value, String> {
+        const GONE: &str = "That message isn't in Gmail any more. Check mail again.";
+        let checked = |id: &str| plain(id).map(str::to_string).ok_or("Gmail sent an unexpected id, so nothing was changed.");
+        let all = |ids: &[String]| ids.iter().map(|id| checked(id)).collect::<Result<Vec<_>, _>>();
+        let (path, body) = match change {
+            Change::Label { message, add, remove } => {
+                (format!("/messages/{}/modify", checked(message)?), json!({ "addLabelIds": all(add)?, "removeLabelIds": all(remove)? }))
+            }
+            Change::MakeLabel { name } => {
+                ("/labels".to_string(), json!({ "name": name, "labelListVisibility": "labelShow", "messageListVisibility": "show" }))
+            }
+        };
+        let url = Url::parse(&format!("{}{path}", self.0.endpoints.gmail)).map_err(|e| e.to_string())?;
+        self.0.pace.spend(CHANGE);
+        let answer = self.0.send(url, Some(&body))?.ok_or(GONE)?;
+        // The answer has to show the change. Anything else counts as not done.
+        let done = match change {
+            Change::Label { add, remove, .. } => {
+                let has = |id: &String| answer["labelIds"].as_array().is_some_and(|all| all.iter().any(|l| l == id));
+                answer["id"].is_string() && add.iter().all(has) && !remove.iter().any(has)
+            }
+            Change::MakeLabel { .. } => answer["id"].is_string(),
+        };
+        if !done {
+            return Err("Gmail didn't confirm the change. Look for the message in Gmail before trying again.".into());
+        }
+        Ok(answer)
+    }
+}
+
+impl Service for Changer {
+    fn folders(&mut self) -> Result<Folders, String> {
+        let answer = self.0.gmail("/labels", &[], LIST)?.unwrap_or(Value::Null);
+        let labels: Vec<(&str, &str, Role)> = answer["labels"].as_array().into_iter().flatten().filter_map(|l| {
+            let role = match (l["type"].as_str(), l["id"].as_str()?) {
+                (Some("user"), _) => Role::Folder,
+                (_, "INBOX") => Role::Inbox,
+                (_, "TRASH" | "SPAM") => Role::Discarded,
+                // Such as "unread" and "important", which say nothing about where a message is.
+                _ => return None,
+            };
+            Some((l["id"].as_str()?, l["name"].as_str()?, role))
+        }).collect();
+        // A label is inside another when its name starts with the other's and a slash.
+        let parent = |name: &str| {
+            name.rmatch_indices('/').find_map(|(at, _)| labels.iter().find(|(_, n, role)| *role == Role::Folder && *n == &name[..at]))
+        };
+        Ok(Folders(labels.iter().map(|(id, name, role)| {
+            let parent = parent(name).filter(|_| *role == Role::Folder);
+            let own = parent.map_or(*name, |(_, p, _)| &name[p.len() + 1..]);
+            Folder { id: id.to_string(), parent: parent.map(|(id, ..)| id.to_string()), name: own.to_string(), role: *role }
+        }).collect()))
+    }
+
+    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String> {
+        let id = plain(message).ok_or("Gmail sent an unexpected id, so nothing was changed.")?;
+        let found = self.0.gmail(&format!("/messages/{id}"), &[("format", "minimal"), ("fields", "labelIds")], GET)?;
+        let found = found.ok_or("That message isn't in Gmail any more. Check mail again.")?;
+        Ok(found["labelIds"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())
+    }
+
+    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, String> {
+        let name = folders.names(parent).into_iter().chain([name]).collect::<Vec<_>>().join("/");
+        let answer = self.change(&Change::MakeLabel { name: &name })?;
+        Ok(answer["id"].as_str().unwrap_or_default().to_string())
+    }
+
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<(), String> {
+        self.change(&Change::Label { message, add, remove }).map(drop)
+    }
+
+    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
+        let unread = [UNREAD.to_string()];
+        let (add, remove): (&[String], &[String]) = if read { (&[], &unread) } else { (&unread, &[]) };
+        self.change(&Change::Label { message, add, remove }).map(drop)
     }
 }
 
@@ -542,6 +682,19 @@ struct Parts {
     html: String,
     plain: String,
     attachments: Vec<String>,
+}
+
+impl Sources for Client {
+    fn source(&mut self, id: &str) -> Result<Option<Source>, String> {
+        let id = plain(id).ok_or("That message can't be read.")?;
+        let answer = self.session.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET_FULL)?;
+        Ok(answer.map(|v| {
+            let mut parts = Parts::default();
+            parts.read(&v["payload"]);
+            let headers = v["payload"]["headers"].as_array().into_iter().flatten();
+            Source::new(headers.filter_map(|h| Some((h["name"].as_str()?, h["value"].as_str()?))), &parts.html, &parts.plain).with_attachments(parts.attachments.iter().map(String::as_str))
+        }))
+    }
 }
 
 impl Parts {
@@ -637,13 +790,17 @@ pub(crate) mod tests {
                         break;
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
+                let mut sent = vec![0; length];
+                reader.read_exact(&mut sent).unwrap();
                 let mut parts = first.split(' ');
                 let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
                 let url = Url::parse(&format!("http://x{path}")).unwrap();
                 let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
                 seen.lock().unwrap().push(format!("{method} {} {}", url.path(), q("q")));
                 // The third header read is told to slow down once.
+                if method == "POST" && url.path() != "/token" {
+                    seen.lock().unwrap().push(String::from_utf8_lossy(&sent).into());
+                }
                 let (mut status, mut answer) = respond(url.path(), &q, contacts, &sent_to);
                 if url.path() == "/g/messages/k2" && stumbles == 0 {
                     stumbles += 1;
@@ -671,6 +828,12 @@ pub(crate) mod tests {
         let search = q("q");
         match path {
             "/token" => (200, json!({ "access_token": "a", "expires_in": 3600 })),
+            "/g/labels" if q("fields").is_empty() => (200, json!({ "id": "Label_9", "labels": [
+                { "id": "INBOX", "name": "INBOX", "type": "system" }, { "id": "TRASH", "name": "TRASH", "type": "system" }, { "id": "UNREAD", "name": "UNREAD", "type": "system" },
+                { "id": "Label_1", "name": "Bills", "type": "user" }, { "id": "Label_2", "name": "Bills/2026", "type": "user" }, { "id": "Label_3", "name": "Home/Garden", "type": "user" }
+            ] })),
+            "/g/messages/filed/modify" => (200, json!({ "id": "filed", "labelIds": ["Label_2", "UNREAD"] })),
+            "/g/messages/gone/modify" => (404, json!({})),
             "/g/profile" => (200, json!({ "emailAddress": "Me@Gmail.example" })),
             "/p/connections" if contacts => (200, json!({ "connections": [{ "emailAddresses": [{ "value": "Nora@Family.example" }] }] })),
             "/p/connections" => (403, json!({ "error": { "message": "people.googleapis.com", "details": [{ "reason": "SERVICE_DISABLED" }] } })),
@@ -697,7 +860,7 @@ pub(crate) mod tests {
                     // Unread mail, and mail in Spam from senders she kept mail from or knows.
                     assert!(READ_IN_FULL.contains(&id), "{id}");
                     let part = |kind: &str, text: &str| json!({ "mimeType": kind, "body": { "data": base64::engine::general_purpose::URL_SAFE.encode(text) } });
-                    return (200, json!({ "payload": { "mimeType": "multipart/mixed", "parts": [
+                    return (200, json!({ "payload": { "mimeType": "multipart/mixed", "headers": [{ "name": "Received", "value": "from a.example" }], "parts": [
                         { "mimeType": "multipart/alternative", "parts": [
                             part("text/plain", "Private words"), part("text/html", "Private words <a href='https://evil.example/token'>https://bank.example</a>")
                         ] }, { "mimeType": "application/pdf", "filename": "Private name.pdf.exe", "body": { "attachmentId": "a1" } }
@@ -772,6 +935,39 @@ pub(crate) mod tests {
         assert_eq!((again.messages.len(), again.messages.iter().filter(|m| m.body.is_some()).count()), (662, 5));
         assert!(again.notices.is_empty(), "no text was read this time: {:?}", again.notices);
         assert_eq!(log.lock().unwrap().iter().filter(|l| l.starts_with("GET /g/messages/")).count(), 1); // k9
+    }
+
+    fn changer(address: &str) -> (Result<Changer, String>, Log) {
+        let (e, log) = fake_google(false, &[]);
+        (Changer::check(Session::connect(e, 1e9, google::test_credentials()).unwrap(), address), log)
+    }
+
+    #[test]
+    fn a_change_is_sent_in_full_and_has_to_be_confirmed() {
+        let (c, log) = changer("me@gmail.example");
+        let mut c = c.unwrap();
+        let folders = c.folders().unwrap();
+        assert_eq!((folders.names("Label_2"), folders.names("Label_3")), (vec!["Bills", "2026"], vec!["Home/Garden"]));
+        log.lock().unwrap().clear();
+        c.relocate("filed", &["Label_2".into()], &["INBOX".into()]).unwrap();
+        c.set_read("filed", false).unwrap();
+        assert_eq!(c.make_folder(&folders, "Label_2", "12").unwrap(), "Label_9");
+        assert_eq!(*log.lock().unwrap(), [
+            "POST /g/messages/filed/modify ", r#"{"addLabelIds":["Label_2"],"removeLabelIds":["INBOX"]}"#,
+            "POST /g/messages/filed/modify ", r#"{"addLabelIds":["UNREAD"],"removeLabelIds":[]}"#,
+            "POST /g/labels ", r#"{"name":"Bills/2026/12","labelListVisibility":"labelShow","messageListVisibility":"show"}"#,
+        ]);
+
+        // The answer still says unread, and still lacks the other label.
+        assert!(c.set_read("filed", true).unwrap_err().contains("didn't confirm"));
+        assert!(c.relocate("filed", &["Label_1".into()], &[]).unwrap_err().contains("didn't confirm"));
+        assert!(c.set_read("gone", true).unwrap_err().contains("isn't in Gmail any more"));
+        log.lock().unwrap().clear();
+        for bad in ["", "a/b", "../labels", "a?b"] {
+            assert!(c.set_read(bad, true).is_err() && c.folders_of(bad).is_err() && c.relocate("filed", &[bad.into()], &[]).is_err());
+        }
+        assert!(log.lock().unwrap().is_empty());
+        assert!(changer("other@gmail.example").0.err().unwrap().contains("different Google account"));
     }
 
     #[test]
@@ -889,5 +1085,16 @@ pub(crate) mod tests {
         let start = Instant::now();
         (0..20).for_each(|_| p.spend(20.0));
         assert!(start.elapsed() >= Duration::from_millis(390));
+    }
+
+    #[test]
+    fn one_message_is_read_with_its_headers() {
+        let (endpoints, _) = fake_google(true, &[]);
+        let mut c = connect(endpoints, Path::new("/dev/null/none"));
+        let source = c.source("k0").unwrap().unwrap();
+        assert_eq!(source.text, "Private words [link to evil.example] https://bank.example");
+        assert_eq!((source.headers[0].name.as_str(), &source.attachments[0]), ("Received", &"Private name.pdf.exe".to_string()));
+        assert!(c.source("k9").unwrap().is_none());
+        assert!(c.source("k0?x").is_err());
     }
 }

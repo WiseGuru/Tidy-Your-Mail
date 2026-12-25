@@ -3,11 +3,15 @@
   "productName": "Mail Tidy",
   "version": "0.3.0",
   "identifier": "app.mailtidy.desktop",
-  "build": { "frontendDist": "../ui" },
+  "build": {
+    "frontendDist": "../ui",
+    "beforeBuildCommand": "node scripts/get-engine.mjs",
+    "beforeDevCommand": { "script": "node scripts/get-engine.mjs", "wait": true }
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "label": "main", "title": "Mail Tidy", "width": 1120, "height": 800, "minWidth": 640, "minHeight": 560, "visible": false }
+      { "label": "main", "title": "Mail Tidy", "width": 1120, "height": 800, "minWidth": 480, "minHeight": 420, "visible": false }
     ],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost"
@@ -18,6 +22,7 @@
     "targets": ["app", "dmg", "deb", "rpm", "appimage", "nsis"],
     "shortDescription": "Suggests what to read, delete and file in your mailbox",
     "category": "Productivity",
+    "resources": { "engine/": "engine/" },
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "signingIdentity": "-", "minimumSystemVersion": "12.0" }
   }

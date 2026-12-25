@@ -1,4 +1,5 @@
-//! Asks URLScan.io about one site, after the person agrees to that exact site.
+//! Asks URLScan.io about one site. A new scan, which opens the site, needs the
+//! person to agree to that exact site. Earlier scans may be looked up without.
 //!
 //! Only `https://site/` is ever sent, never the rest of a link, which could name
 //! the person or do something when opened. Scans must be private. Nothing
@@ -9,7 +10,7 @@ use crate::phishing::is_public_name;
 use crate::{google, DateTime, Utc};
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use reqwest::Url;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -33,11 +34,26 @@ pub struct Client {
 }
 
 /// There is no "safe": scam pages can hide from scanners.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Finding {
     Malicious,
     Nothing,
+}
+
+/// Finds earlier scans, which never opens the site.
+pub trait LookUp {
+    /// None if there is no recent scan.
+    fn look_up(&self, site: &str) -> Result<Option<Finding>, String>;
+}
+
+impl LookUp for Client {
+    fn look_up(&self, site: &str) -> Result<Option<Finding>, String> {
+        if !is_public_name(site) {
+            return Err("That site can't be checked.".into());
+        }
+        self.earlier(site)?.map(|checked| checked.finding).transpose()
+    }
 }
 
 pub struct Checked {
@@ -298,6 +314,18 @@ mod tests {
         assert_eq!((log.len(), log[1].as_str()), (2, "GET /result/recent/"));
         let (c, _) = urlscan(Fake { earlier: vec![("evil.example", 1, "mine", "private")], ..NONE_YET });
         assert_eq!(c.check("evil.example").own_scan.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn looking_up_never_starts_a_scan() {
+        let (c, log) = urlscan(Fake { left: json!(5), ..NONE_YET });
+        assert_eq!(c.look_up("evil.example"), Ok(None));
+        assert!(c.look_up("evil.example/x").is_err());
+        let earlier = vec![("evil.example", 2, "recent", "public")];
+        let (found, _) = urlscan(Fake { earlier, malicious: json!(true), ..NONE_YET });
+        assert_eq!(found.look_up("evil.example"), Ok(Some(Finding::Malicious)));
+        let log = log.lock().unwrap();
+        assert!(log.len() == 1 && log[0].starts_with("GET /search/?") || log[0].starts_with("GET /search?"), "{log:?}");
     }
 
     #[test]

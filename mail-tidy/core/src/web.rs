@@ -4,9 +4,9 @@
 use crate::{Mailbox, Message, Provider};
 use reqwest::Url;
 
-/// Ids come from the mail service and go into an address that gets opened, so
-/// anything but a plain id means there is no address.
-fn plain(id: &str) -> Option<&str> {
+/// Ids come from the mail service and go into addresses and requests. Anything but
+/// a plain one is never used.
+pub(crate) fn plain(id: &str) -> Option<&str> {
     let ok = !id.is_empty() && id.len() <= 255 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
     ok.then_some(id)
 }

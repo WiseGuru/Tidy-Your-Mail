@@ -1,10 +1,14 @@
-//! Mail logic with no UI and no way to change mail. `jmap` reads Fastmail and
-//! `gmail` reads Gmail; both produce a `Mailbox`, and everything after is shared.
+//! Mail logic with no UI. `jmap` reads Fastmail and `gmail` reads Gmail; both
+//! produce a `Mailbox`, and everything after is shared. The only changes to mail
+//! are those in `filing`, made with a separate sign-in. `ai` is off unless the
+//! person turned it on.
 
 pub mod accounts;
+pub mod ai;
 pub mod analyze;
 mod automated;
 mod companies;
+pub mod filing;
 pub mod gmail;
 pub mod google;
 pub mod jmap;
@@ -13,12 +17,17 @@ pub mod overview;
 pub mod phishing;
 pub mod review;
 pub mod sample;
+pub mod site_checks;
+pub mod source;
 pub mod urlscan;
 mod web;
 
-use chrono::{DateTime, Utc};
+use ai::reading::Note;
+pub use chrono::{DateTime, Utc};
+use filing::Destination;
 use phishing::{Auth, Body};
 use review::SetAside;
+use site_checks::SiteCheck;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -65,6 +74,14 @@ pub struct Message {
     /// She is done with it, or wants it later. Filled in from her choices.
     #[serde(skip)]
     pub set_aside: Option<SetAside>,
+}
+
+impl Message {
+    /// She read it, as opposed to clearing it in the app. Clearing includes marking
+    /// it as read, and says nothing about whether its sender can be trusted.
+    pub(crate) fn opened(&self) -> bool {
+        !self.unread && self.set_aside.is_none()
+    }
 }
 
 /// People whose mail must never be suggested for deletion. Lowercased.
@@ -151,7 +168,7 @@ pub struct Report {
     pub rules: Vec<RuleIdea>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ReadItem {
     /// The account it is in. Empty until `overview` combines the accounts.
     pub account: String,
@@ -183,6 +200,12 @@ pub struct ReadItem {
     /// The person may set it aside or put it back.
     #[serde(skip)]
     pub can_set_aside: bool,
+    /// The person may file it, if she allowed that for the account.
+    pub can_file: bool,
+    /// Where each of her topics would put it.
+    pub destinations: Vec<Destination>,
+    /// The topic this sender's mail last went to.
+    pub last_topic: Option<String>,
     /// What it may be about, in the app's own words.
     pub topic: Option<&'static str>,
     /// May be from a person, so it goes above automated mail.
@@ -190,8 +213,42 @@ pub struct ReadItem {
     pub personal: bool,
     /// Other messages from this sender that this entry stands for.
     pub more: Vec<Sample>,
-    /// Sites it links to that nothing here could vouch for. Offered to URLScan.
+    /// Sites the person may have URLScan check.
     pub sites: Vec<String>,
+    /// Sites it links to that nothing here vouches for, doubtful message or not.
+    #[serde(skip)]
+    pub linked: Vec<String>,
+    /// The one of `sites` that the AI thinks is worth a scan.
+    pub check_next: Option<String>,
+    /// What URLScan said about its sites.
+    pub site_checks: Vec<SiteCheck>,
+    /// What the app can tell about who sent it.
+    #[serde(skip)]
+    pub sender: Evidence,
+    /// Has hidden characters or instructions for AI assistants, so no model reads it.
+    #[serde(skip)]
+    pub aimed_at_ai: bool,
+    /// What an AI model wrote about it, if the person turned that on.
+    pub ai: Option<Note>,
+}
+
+/// What the app can tell about who sent a message, for a person or an AI model to
+/// weigh. None of it proves that the message is honest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// The mail service's own DMARC check of the address.
+    pub check: Auth,
+    /// Why the person knows the sender, if they do.
+    pub known: Option<String>,
+    /// The well-known company or agency that has the sender's domain.
+    pub company: Option<String>,
+    /// Earlier mail from this address that the person opened and kept, and the oldest of it.
+    pub earlier: usize,
+    pub since: Option<DateTime<Utc>>,
+    /// Where answers go, if that is another domain.
+    pub answers_go_to: Option<String>,
+    /// Signs the scam rules found that weren't enough to list it as a possible scam.
+    pub noticed: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

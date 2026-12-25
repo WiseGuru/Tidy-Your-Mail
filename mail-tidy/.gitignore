@@ -2,3 +2,6 @@ node_modules/
 target/
 src-tauri/gen/
 .DS_Store
+src-tauri/engine/*
+!src-tauri/engine/ABOUT.txt
+bench/results/

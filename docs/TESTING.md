@@ -6,8 +6,10 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, saving and combining accounts, sign-in and URLScan, against fake servers | No |
-| Keyring test | Sign-ins and the URLScan key can be saved, replaced and removed | No |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, sign-in and URLScan, against fake servers | No |
+| Keyring test | Both sign-ins of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
+| Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
+| [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window | Yes, prints counts only |
 | By hand, below | The app works as a person would use it | Yes |
 
@@ -19,7 +21,7 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 
 ### The app without a real account
 
-To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox. Done and Later work there, but only until it closes.
+To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
 
 ## By hand
 
@@ -35,10 +37,23 @@ For each service:
 - "Possible scams" and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
 - Under "Read these", press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
-- With many messages, the list and the chosen message scroll, and Done stays in view.
+- Where changes aren't allowed, the button says Done, and there is no File button.
+- With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
 - Mark a sender as known under "Not sure": they move up to people you know at once. Remove the mark, and they move back.
 - Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
+
+Filing and marking, for each service. Use messages that don't matter:
+
+- Under File and mark mail in Settings, a read-only token and a sign-in for another account are refused. The right one is accepted, and your folders are listed with the right layout suggested.
+- File a message into a folder by year and month: it leaves the inbox, is in the right folder and is still unread. A missing month folder is made once, inside the right year.
+- Undo puts it back in the inbox. Do the same from the archive.
+- Another folder works, and so does the one-click button on the sender's next message.
+- Mark as read, then Undo: the mail service shows it as read, then as unread.
+- Move a message yourself, then file it in the app before checking mail again: the app refuses and says where it is.
+- Press Mark as read on several messages quickly. All of them end up read.
+- Turn off the network and file a message: it comes back with the reason.
+- After Stop changes, Done is back and File is gone. Disconnect removes the second sign-in too.
 
 With both services connected:
 
@@ -51,6 +66,13 @@ In Settings, once:
 
 - Dark, Light and Match the computer each apply at once and are kept after reopening, with no white flash before a dark window.
 - The URLScan key can be added, replaced and removed.
+- The text size slider applies while it is dragged and works with the arrow keys, and the size is kept after reopening.
+
+The layout, once:
+
+- Drag the window from large to its smallest and back, at 70%, 100% and 140% text. Nothing is cut off or scrolls sideways, and Settings stays in view. Text shrinks only once the window is small, and grows back.
+- During a check, its progress is at the bottom left, and the lists don't move.
+- With the network off, Check mail again turns the number beside Alerts red, and the page gives the reason.
 
 After updating from a version that could only connect one account, once:
 
@@ -62,8 +84,18 @@ In the live check's output:
 - "Reasons in" shows how often each reason was given in each list. If one reason accounts for real mail in "Possible scams", lower its weight in `phishing.rs`. The counts are safe to share.
 - "Web address shape" matches the address bar when a message is open in the browser. Compare the lengths. Gmail's own page shows a longer id, so for Gmail only the Open test counts.
 
+AI reading, once with each of the three choices:
+
+- "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
+- After saving, messages under "Read these" get summaries, those that need you come first in their group, and Stop reading works.
+- Possible scams and "Looks like spam" have no AI summary.
+- With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running.
+- No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone.
+- Show headers works on a message under "Read these" and on a possible scam, with AI reading off.
+
 URLScan, once:
 
+- With AI reading on, a doubtful message with links gets a result or "The AI thinks a check of this site would help", and the URLScan account shows no new scan.
 - A wrong key is refused. With a real one, a check finishes and appears in the URLScan account as private.
 - "Not phishing, remove scan" opens that scan's page, and the page has a Report button.
 
@@ -92,11 +124,14 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | "Not sure" has no automated mail without an important subject | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Not run | Not run |
 | Done, Later, Undo and Put back | Not run | Not run |
+| File, Mark as read | Not run | Not run |
 | Mark a sender as known, Not a scam, Not spam | Not run | Not run |
 | Sender checks, Found in Spam | Not run | Not run |
 | By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
 
 URLScan has not been tried with a real key.
+
+The built-in engine has only run on Linux. The builds for macOS and Windows are downloaded and checked by the same script, but nobody has started the app with them, or signed and installed a package that holds one.
 
 The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly, opened dark without a white flash, and kept Done and Later after reopening. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
 

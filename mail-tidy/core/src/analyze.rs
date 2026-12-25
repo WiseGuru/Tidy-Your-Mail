@@ -262,7 +262,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         (&mut lists.check, MAX_REVIEW_ITEMS, "messages the app isn't sure about"),
         (&mut lists.suspicious, MAX_READ_ITEMS, "possible scams"),
         (&mut lists.rescues, MAX_REVIEW_ITEMS, "messages in Spam that look genuine"),
-        (&mut lists.set_aside, MAX_REVIEW_ITEMS, "messages marked Done or Later"),
+        (&mut lists.set_aside, MAX_REVIEW_ITEMS, "messages you cleared"),
         (&mut likely_spam, MAX_READ_ITEMS, "senders that look like spam"),
     ] {
         if list.len() > limit {
@@ -327,8 +327,9 @@ pub(crate) fn could_be_listed(m: &Message, people: &People, now: DateTime<Utc>) 
 
 /// Unread mail worth her time. Strangers go in a separate list: scam mail is
 /// written to look urgent, so "important" from an unknown address must never be
-/// presented as trusted. Neither must a known address that failed its check, nor
-/// one known only by her mark that the mail service didn't confirm.
+/// presented as trusted. Neither must a known address that failed its check, one
+/// known only by her mark that the mail service didn't confirm, nor anyone who
+/// tries to instruct an AI assistant.
 fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], known: &Known, senders: &Senders, now: DateTime<Utc>) -> Lists {
     let people = &mailbox.people;
     let mut unread: Vec<&Message> = messages.iter().copied().filter(|m| could_be_listed(m, people, now)).collect();
@@ -339,7 +340,7 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
     let (mut personal, mut automated) = (Vec::new(), Vec::new());
     for m in unread {
         let signs = if m.cleared { Vec::new() } else { known.signs(m) };
-        let item = |reason: Option<String>| ReadItem { sites: known.sites_to_check(m, &signs), ..read_item(mailbox, m, reason, &signs) };
+        let item = |reason: Option<String>| ReadItem { sites: known.sites_to_check(m, &signs), linked: known.unvouched_sites(m), ..read_item(mailbox, m, reason, &signs) };
         if phishing::score(&signs) >= phishing::LIST_AS_SCAM {
             lists.suspicious.push(ReadItem { can_clear: true, clears_sender: m.auth == Auth::Pass && !people.know(&m.from_email), ..item(None) });
         } else if people.know(&m.from_email) {
@@ -348,6 +349,8 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
                 personal.push(item(Some("Says it's from someone you know, but that couldn't be confirmed. Mailing lists can cause this".into())));
             } else if people.only_marked(&m.from_email) && m.auth != Auth::Pass {
                 personal.push(item(Some("You marked this sender as known, but nothing confirms this message is from them. Someone could be using their address".into())));
+            } else if signs.contains(&Sign::AimedAtAi) {
+                personal.push(item(Some(how_known(people, &m.from_email).into())));
             } else {
                 lists.known.push(item(Some(how_known(people, &m.from_email).into())));
             }
@@ -371,6 +374,8 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
     for item in &mut lists.check {
         item.can_mark = !people.know(&item.from_email);
     }
+    // Mail in Spam has to be rescued in the mail service, and a possible scam isn't worth keeping.
+    lists.known.iter_mut().chain(&mut lists.check).for_each(|item| item.can_file = true);
     lists.take_set_aside();
     lists
 }
@@ -397,7 +402,7 @@ fn spam_rescues(mailbox: &Mailbox, spam: &[&Message], known: &Known) -> Vec<Read
     let wanted = Wanted::new(&mailbox.messages, &mailbox.people);
     let mut genuine: Vec<&Message> = spam.iter().copied().filter(|m| wanted.could_be_rescued(m) && m.body.is_some() && known.signs(m).is_empty()).collect();
     genuine.sort_by_key(|m| std::cmp::Reverse(m.received_at));
-    genuine.into_iter().filter_map(|m| Some(read_item(mailbox, m, Some(wanted.reason(m)?.into()), &[]))).collect()
+    genuine.into_iter().filter_map(|m| Some(ReadItem { linked: known.unvouched_sites(m), ..read_item(mailbox, m, Some(wanted.reason(m)?.into()), &[]) })).collect()
 }
 
 /// Which senders' mail she would miss if it landed in Spam.
@@ -411,7 +416,7 @@ impl<'a> Wanted<'a> {
     pub(crate) fn new(messages: &'a [Message], people: &'a People) -> Self {
         let mut kept: HashMap<&str, isize> = HashMap::new();
         // Mail she never opened doesn't show that she wanted it.
-        for m in messages.iter().filter(|m| !m.spam && (m.trashed || !m.unread)) {
+        for m in messages.iter().filter(|m| !m.spam && (m.trashed || m.opened())) {
             *kept.entry(&m.from_email).or_default() += if m.trashed { -1 } else { 1 };
         }
         Wanted { people, kept }
@@ -438,7 +443,7 @@ fn likely_spam(mailbox: &Mailbox, messages: &[&Message], known: &Known, senders:
     let recently = |m: &Message| now - m.received_at < Duration::days(NEW_SENDER_DAYS);
     let wanted: HashSet<&str> = messages
         .iter()
-        .filter(|m| !m.trashed && (!m.unread || m.pinned || m.answered || m.filed))
+        .filter(|m| !m.trashed && (m.opened() || m.pinned || m.answered || m.filed))
         .map(|m| organization(&m.from_email))
         .collect();
     let not_new: HashSet<&str> = messages.iter().filter(|m| !recently(m)).map(|m| organization(&m.from_email)).collect();
@@ -452,6 +457,7 @@ fn likely_spam(mailbox: &Mailbox, messages: &[&Message], known: &Known, senders:
             (m.bulk && !m.can_unsubscribe, "It's a mailing list with no standard way to unsubscribe"),
             (can_tell_new && !not_new.contains(organization(&m.from_email)), "The first mail from this sender came in the last month"),
             (!m.reply_to.is_empty() && domain_of(&m.reply_to) != domain_of(&m.from_email), "Answers would go to a different address"),
+            (known.signs(m).contains(&Sign::AimedAtAi), Sign::AimedAtAi.reason()),
             (TOO_GOOD.iter().any(|p| text.contains(&format!(" {p} "))), "Offers a prize or something too good to be true"),
         ]
         .into_iter()
@@ -490,6 +496,21 @@ fn how_known(people: &People, email: &str) -> &'static str {
     }
 }
 
+fn evidence(mailbox: &Mailbox, m: &Message, signs: &[Sign]) -> Evidence {
+    let host = m.from_email.rsplit('@').next().unwrap_or("");
+    let earlier = mailbox.messages.iter().filter(|e| e.from_email == m.from_email && e.received_at < m.received_at && e.opened() && !e.trashed && !e.spam && e.auth == Auth::Pass);
+    let (count, since) = earlier.fold((0, None), |(n, oldest), e| (n + 1, Some(oldest.map_or(e.received_at, |o: DateTime<Utc>| o.min(e.received_at)))));
+    Evidence {
+        check: m.auth,
+        known: mailbox.people.know(&m.from_email).then(|| how_known(&mailbox.people, &m.from_email).to_string()),
+        company: companies::owner(host).filter(|_| m.auth == Auth::Pass).map(str::to_string),
+        earlier: count,
+        since,
+        answers_go_to: (!m.reply_to.is_empty() && domain_of(&m.reply_to) != domain_of(&m.from_email)).then(|| m.reply_to.clone()),
+        noticed: signs.iter().map(|s| s.reason().to_string()).collect(),
+    }
+}
+
 fn read_item(mailbox: &Mailbox, m: &Message, reason: Option<String>, signs: &[Sign]) -> ReadItem {
     let web_address = web::address(mailbox, m);
     let cleared = m.cleared.then(|| "You said this isn't a scam".to_string());
@@ -509,13 +530,23 @@ fn read_item(mailbox: &Mailbox, m: &Message, reason: Option<String>, signs: &[Si
         clears_sender: false,
         cleared: m.cleared,
         can_say_not_spam: false,
-        set_aside: m.set_aside,
+        set_aside: m.set_aside.clone(),
         can_set_aside: false,
+        can_file: false,
+        destinations: Vec::new(),
+        last_topic: None,
         // Text in passing says little, so only the subject counts.
         topic: topic_in(&m.subject),
         personal: false,
         more: Vec::new(),
         sites: Vec::new(),
+        linked: Vec::new(),
+        check_next: None,
+        site_checks: Vec::new(),
+        sender: evidence(mailbox, m, signs),
+        // Whatever she said about the message, it may still try to instruct a model.
+        aimed_at_ai: m.hidden_text || m.body.as_ref().is_some_and(|b| b.aimed_at_ai),
+        ai: None,
     }
 }
 
@@ -864,6 +895,16 @@ mod tests {
         assert_eq!(after.spam_rescues.len(), 5);
         after.spam_rescues.clear();
         assert_eq!(format!("{after:?}"), format!("{before:?}"));
+    }
+
+    #[test]
+    fn a_known_sender_who_instructs_an_ai_is_not_shown_as_trusted() {
+        let friend = Message { unread: true, trashed: false, auth: Auth::Pass, ..from_friend() };
+        let listed = |m: Message| analyze(&knowing_friend(vec![m]), now(), false);
+        assert_eq!(listed(friend.clone()).read_known.len(), 1);
+        let r = listed(Message { body: Some(Body { aimed_at_ai: true, ..Default::default() }), ..friend });
+        assert_eq!((r.read_known.len(), r.read_check.len()), (0, 1));
+        assert!(r.read_check[0].reasons.concat().contains("instructions for AI assistants"));
     }
 
     #[test]

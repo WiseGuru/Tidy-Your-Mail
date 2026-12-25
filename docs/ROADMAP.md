@@ -77,7 +77,7 @@ Current version: **0.3.0**.
 
 | # | Request | Requested | State |
 |---|---------|-----------|-------|
-| FR-1 | [Separate keys for reading and changing mail](#fr-1-separate-keys-for-reading-and-changing-mail) | 2026-12-24 | Not started; waits for a decision to let the app change mail |
+| FR-1 | [Separate keys for reading and changing mail](#fr-1-separate-keys-for-reading-and-changing-mail) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-2 | [Find real mail in Spam](#fr-2-find-real-mail-in-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-3 | [Flag possible phishing](#fr-3-flag-possible-phishing) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-4 | [Open a message from the reading list](#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Built; waits for a check that the addresses open the right message |
@@ -88,8 +88,12 @@ Current version: **0.3.0**.
 | FR-9 | [List mail that looks like spam](#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Not started; needs a decision on each source |
 | FR-11 | [Say that a message isn't a scam or spam](#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Built; waits for a check with a real account |
-| FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Not started; needs a decision to let the app change mail |
+| FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-13 | [One screen for all real mail](#fr-13-one-screen-for-all-real-mail) | 2026-12-24 | Built; waits for a check with real accounts |
+| FR-14 | [Make more room for mail](#fr-14-make-more-room-for-mail) | 2026-12-24 | Built; waits for a check with real accounts |
+| FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | In progress |
+| FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
+| FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Not started; the setup file is ready to build, sync needs a decision |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -102,6 +106,7 @@ Every Request link points into [closed/](closed/), where the section lives now.
 
 | # | Report | Reported | State |
 |---|--------|----------|-------|
+| TR-2 | [A real bank alert isn't listed](#tr-2-a-real-bank-alert-isnt-listed) | 2026-12-24 | Reproduced with invented mail; how much real mail it hides is unknown |
 
 ## Triage requests, closed: diagnosed
 
@@ -120,21 +125,17 @@ Every Request link points into [closed/](closed/), where the section lives now.
 |---|---------|----------|-------|---------|--------|---------|
 | S-1 | [A sender could widen a suggested rule](closed/s-1.md) | Medium | 2026-12-24 | Fixed | 2026-12-24 | 0.3.0 |
 | S-2 | [Gmail details are saved unencrypted](closed/s-2.md) | Low | 2026-12-24 | Accepted | 2026-12-24 | n/a |
+| S-3 | [The sign-in for changes allows more than the app does](closed/s-3.md) | Medium | 2026-12-24 | Accepted | 2026-12-24 | 0.3.0 |
 
 ## FR-1: Separate keys for reading and changing mail
 
-If the app ever changes mail, let it hold two Fastmail tokens: a read-only one for mail, contacts and masked addresses, and a second that can only edit mail. It could then see contacts and masked addresses without being able to change them.
+Hold two sign-ins for an account: a read-only one for mail and contacts, and a second that is used only to change mail.
 
-- **Fastmail:** its [help page](https://www.fastmail.com/help/articles/5254602856719) lists read-only access as an option for a JMAP token, apparently covering the whole token. That would make two tokens necessary; confirm it on the token page.
-- **The second token would still be powerful.** Fastmail's Email permission includes deleting mail for good, so the app needs its own short list of allowed changes, as `READ_METHODS` does for reading.
-- **It could be optional.** Without it, the app stays read-only.
-- **Gmail** grants mail and contacts permissions separately, so one sign-in may be enough.
-- **Masked addresses** aren't read today. That is new work on its own.
+**Built** with [FR-12](#fr-12-file-a-message-into-a-chosen-folder), for Fastmail and Gmail. The guards are in [SECURITY.md](SECURITY.md#what-is-protected), and the owner accepted what the second sign-in could do in [S-3](closed/s-3.md). **Left to do:** confirm on Fastmail's token page that a token can include Email without being read-only, and leave everything else out.
 
-**Done should clear mail on the server too**, once the app may change mail. The owner decided this on 2026-12-24 with [FR-13](#fr-13-one-screen-for-all-real-mail), where Done only clears the app's own list. Two questions are left for then:
-
-- Does Done archive the message, or mark it as read?
-- Does it cover messages already marked Done? They were cleared on the promise that nothing changes in the mail service.
+- **It is optional.** Without it, the app only reads.
+- **Gmail** gets a second sign-in too, instead of a wider first one, so that the code that reads mail never holds a token that can change it.
+- **Masked addresses** were part of the first idea: the reading token could see them without being able to change them. They aren't read today. That is new work on its own.
 
 ## FR-2: Find real mail in Spam
 
@@ -250,6 +251,7 @@ One place to manage accounts, API keys, light or dark mode, and the app's other 
 - **Dark mode has its own colors**, in one block in `style.css`. Text has a contrast of at least 4.5 to 1 on its background, and the words beside red, yellow and green stay. Check both when adding a color.
 - **The window stays hidden until its page has loaded** (`main.rs`), because an empty window is white and flashed before a dark page. `theme.js` runs before the stylesheet for the same reason.
 - **It is a dialog in the main window.** A second window would need its own permissions.
+- **The dialog's width doesn't follow the text size**, or the slider would move under the pointer while it is dragged.
 
 ## FR-8: Mark a sender as known
 
@@ -295,50 +297,31 @@ Give the person buttons to correct the app: "Not a scam" under "Possible scams" 
 
 - **"Not a scam" trusts less than "Mark as known".** Requests for money, password boxes and programs still count, because the sender's account could be broken into later.
 - **The sender is covered only if confirmed.** Otherwise one press on a forged message would clear the address it poses as.
-- **Marks aren't sent anywhere.** The app is read-only, so Fastmail and Gmail don't learn from them.
+- **Marks aren't sent anywhere**, so Fastmail and Gmail don't learn from them.
 - **Marks take effect at once**, "Mark as known" included, because the lists are drawn again from the saved results.
 
 ## FR-12: File a message into a chosen folder
 
-Let the person file a message from the app's lists with one button or a couple of clicks, into folders they set up beforehand.
+Let the person file a message from the app's lists with one button or a couple of clicks, into folders they set up beforehand. It must suit nested folders such as Topic > Year > Month without a trip to Settings each month.
 
-It must suit nested folders such as Topic > Year > Month without a trip to Settings each month (owner, 2026-12-24).
+**Built**, together with Mark as read. What it does is in the [README](../mail-tidy/README.md#file-and-mark-mail), the guards in [SECURITY.md](SECURITY.md). **Left to do:** the filing checks in [TESTING.md](TESTING.md#by-hand), on both services.
 
-**To decide first (owner):** whether the app may change mail at all. This would be the first feature that does, and it ends the read-only promise made in the [README](../mail-tidy/README.md), the connect screen and [SECURITY.md](SECURITY.md#what-is-protected). If yes, [FR-1](#fr-1-separate-keys-for-reading-and-changing-mail) decides how that access is kept separate.
+The owner decided on 2026-12-24:
 
-**Suggested shape,** not yet agreed:
+- **The app may change mail**, for each account where the person allows it.
+- **Filing leaves the message unread.**
+- **Where changes are allowed, Done becomes Mark as read** and does that in the mail service. Messages marked Done earlier aren't changed, because they were cleared on the promise that nothing happens to them there.
 
-- In Settings, the person picks their topics once, for each account, since folders belong to one account. For each topic they say whether mail goes straight in or into Year > Month under it.
-- On a message, File opens the list of topics, and picking one files it. The app works out the year and month, so that is two clicks every month. The last topic used for that sender could be offered as a single button.
-- The list shows the full destination, such as Bills > 2026 > 12, before the click.
-- "Another folder" opens the whole folder tree, for anything that doesn't fit.
-- Filing is off until the person turns it on and grants the extra access. Without it, the app stays read-only.
-- Undo puts the message back where it was. The app says a message was filed only after the mail service confirms it.
+Why it works as it does:
 
-**Also to decide:**
-
-| Question | Suggestion |
-| --- | --- |
-| Which date picks the year and month | The day the message arrived, not today, so filing late still puts it in the right month |
-| What happens when this month's folder doesn't exist yet | Ask once, then create it. Otherwise filing fails at the start of every month |
-| How months are named (12, December, 2026-12) | Copy the pattern of the folders already under that topic, and ask if there is none or it is unclear |
-
-**What each service needs:**
-
-| Service | Moving a message | Access |
-| --- | --- | --- |
-| Fastmail | `Email/set`, changing only `mailboxIds` | A token that can change mail |
-| Gmail | [`messages.modify`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify): add the label, remove `INBOX`. Gmail has labels, not folders | `gmail.modify`, which [also allows writing and sending mail](https://developers.google.com/workspace/gmail/api/auth/scopes) but not skipping Trash to delete for good. Everyone connected must sign in again |
-
-Creating a missing folder is a second kind of change. Fastmail uses `Mailbox/set` with a `parentId`. Gmail uses [`labels.create`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels/create), which `gmail.modify` covers, and nests labels by name, as in `Bills/2026/12`.
-
-**Traps:**
-
-- **Allowing `Email/set` by name isn't enough.** The same method also creates and permanently deletes mail, so the guard must check the whole request: one known message, `mailboxIds` only, and an allowed folder. Gmail needs the same kind of check on its label ids. `Mailbox/set` can also delete folders and the mail in them, so allow only creating a year or month under a chosen topic.
-- **The window must not name the folder or message freely.** As with the marks, accept only a message from the last lists, and a saved topic or a folder from the last folder list. The app's core works out the year and month, not the window.
-- **Folder names are untrusted text** when shown, and folders can be renamed or deleted, so save ids and handle one that is gone.
-- **Filing changes the app's own evidence.** Mail in a folder counts as filed (`Message::filed`), which affects suggestions and history with a sender. Check that filing a message doesn't make a sender look trusted.
-- **Keep it off "Possible scams"**, or decide what filing one means.
+- **Where changes aren't allowed, the button still says Done**, because Mark as read would be untrue.
+- **Missing year and month folders are made without asking.** Asking would add a click at the start of every month. The folder a person chose is never made again if it is gone.
+- **`Email/set` and `Mailbox/set` can also delete**, so allowing them by name wouldn't be enough. `Change` describes the few allowed changes instead.
+- **A message is checked before any folder is made**, so a refusal leaves nothing behind.
+- **Only a message in the inbox or archive is moved.** For one already in a folder, it isn't clear whether to move it or to add a second folder.
+- **Marking as read isn't opening.** Three opened messages give a company a history, which softens the scam rules, so mail cleared in the app is left out of that.
+- **Changes are sent one at a time, in order**, over one connection for each account, so that several quick ones can't overtake each other.
+- **Gmail has labels, not folders.** A label is inside another when its name starts with the other's and a slash.
 
 **Not part of this:** deleting mail, filing many messages at once, rules that file by themselves, and moving mail out of Spam. Each would be its own request.
 
@@ -350,14 +333,85 @@ Show all the real mail on one screen, with a summary, and let the person act on 
 
 The owner decided on 2026-12-24:
 
-- **Done and Later clear only the app's list for now.** What Done should do once the app may change mail is in [FR-1](#fr-1-separate-keys-for-reading-and-changing-mail).
+- **Done and Later clear only the app's list.** Where the app may change mail, [Mark as read](#fr-12-file-a-message-into-a-chosen-folder) takes the place of Done.
 - **"Not sure" mail is included**, after mail that looks real, because bills and appointments from unknown senders land there. Possible scams and likely spam are not.
 - **A list with the chosen message beside it**, and a summary of everything to review.
 
 Why it works as it does:
 
-- **The summary is counts, not a digest.** No AI model may read mail, so it uses the same phrases that protect bills and appointments, and only in subjects for list mail.
+- **The summary at the top is counts, not a digest.** It uses the same phrases that protect bills and appointments, and only in subjects for list mail, so it works without [an AI model](#fr-15-let-an-ai-model-read-listed-mail).
 - **Every message has its own line.** Folding a sender's messages together would let Done clear mail the person hadn't seen.
 - **Cleared mail is taken out before the list is cut to length**, or it would keep using up places.
 - **After Done, the keyboard is on the next message, not its Done button**, so pressing Enter twice doesn't clear one unseen.
 - **Possible scams have their own page**, so that nothing doubtful sits among real mail.
+
+## FR-14: Make more room for mail
+
+Use more of the window for mail: no bar across the top, alerts on their own page, content that fits the window, and a choice of text size.
+
+**Built.** What it does is in the [README](../mail-tidy/README.md#find-your-way-around). **Left to do:** the layout checks in [TESTING.md](TESTING.md#by-hand), with real accounts.
+
+The owner decided on 2026-12-24:
+
+- **The bar stays on the left**, in small windows too, with the accounts, Check mail again and Settings at its bottom. The logo is at the top right without a bar.
+- **Every alert is on the Alerts page**, a failed check included. Only the number in the left bar shows it elsewhere, so it turns red.
+- **A small window doesn't shrink the text until nothing else helps.** Then it shrinks, but never below 14px.
+
+Why it works as it does:
+
+- **Every text size is in `rem`**, so the slider and the shrinking each change one number, at the top of `style.css`.
+- **The two panes depend on a container query, not the window's width**, so that large text puts the message under the list as well.
+- **The logo scrolls away with the page.** Held in place, it would cover mail or need a bar again.
+- **Under the list, the message's buttons aren't held in view**, because they would cover a short window's view of the message.
+
+## FR-15: Let an AI model read listed mail
+
+Have an AI model help sort the mail under "Read these", run in one of three ways: a model file the app runs itself, the person's own server, or a remote service. Compare models to find the cheapest reliable one.
+
+The owner decided on 2026-12-24:
+
+- **What it does:** a one-line summary, a category and importance, a suggested folder, and a second look for scams.
+- **It reads the full text and headers**, with a remote service too. Headers can also be shown to the person.
+- **llama.cpp's server ships in the app**, so that choosing a model file is enough.
+- **Benchmark on invented mail**, with local models, Fireworks, and Claude for comparison. The owner's own mail may be used too, but only with local models and Fireworks, and only counts from it are written down.
+
+Limits that keep it a helper:
+
+- **The fixed rules still decide** what is a possible scam, what may be deleted and what is protected. The model has no tools.
+- **It can add a caution, never remove one.** Possible scams and likely spam are never sent to it.
+- **Mail with instructions for an AI is always flagged**, even from a real or known sender, because it shows that the sender can't be trusted. The rules and the model each look for it, and the app then drops the rest of the model's answer.
+- **It is told what the app knows about the sender** (`Evidence` in `lib.rs`): the sender check, how the person knows them, whose domain it is, earlier mail and where answers go. Without that, a model can only judge wording, and so can a test.
+
+**Left to do:** have the owner judge summaries of real mail, then recommend a model in the README and add the judging to [AI_BENCHMARK.md](AI_BENCHMARK.md). AI setup also has to be tried in the real app.
+
+**Declined for now: Perplexity.** The reason to add it was that people may already pay for it, but [a subscription doesn't include API use](https://docs.perplexity.ai/docs/getting-started/projects): that takes a separate account with prepaid credits, so it saves no setup. It offers GLM 5.3 Flash and Claude at the same prices as their other services, says not to assume that requests aren't kept without a written agreement, and needs code of its own (`/v1/agent`).
+
+## FR-16: Let the AI use URLScan
+
+Give the AI model URLScan's results, and let it decide whether a scan would help it judge a message. The owner asked for this on 2026-12-24.
+
+**Built.** After reading a doubtful message, the model may pick one of the sites it links to (`ai/sites.rs`), and the app looks for a recent scan. If the site is malicious, the person gets a warning and the model reads the message again knowing that. If there is no scan, the message says that a check would help. Results are saved (`site_checks.rs`), including those of checks the person starts. **Left to do:** try it with a real URLScan key.
+
+**The owner decided on 2026-12-25:** earlier scans may be looked up without asking, and a new scan always needs the person's yes. A new scan opens the site, and a sender can give every recipient a different site name, so a visit can tell them that the address is in use.
+
+Why it works as it does:
+
+- **It is a second question**, so the first one and its [benchmark](AI_BENCHMARK.md) are unchanged. It is asked if the rules or the model have a doubt, or if the sender is new.
+- **The model picks a number, never an address**, so a message can't make it send anything else.
+- **A clean result changes nothing**, and the model isn't told of it. Scam pages can hide from scanners, so it could only lower suspicion wrongly.
+- **Mail that instructs an AI gets no lookup.**
+- **A caution from the AI also offers the person a check** of the message's sites. The rules alone offered one only where they had doubts of their own.
+
+## TR-2: A real bank alert isn't listed
+
+A genuine alert, "Did you make this purchase?", from a bank's `alerts@` address with 60 earlier messages, shows up nowhere in the app. The person has to act on such a message, so hiding it matters more than most mistakes.
+
+**Seen** on 2026-12-24 while testing invented mail for [FR-15](#fr-15-let-an-ai-model-read-listed-mail). Adding "Security alert:" to the subject makes the same message appear under "Not sure".
+
+**What is known.** The address counts as automated, because it is a role address that has sent three or more messages. `reading_lists` in `analyze.rs` then lists the message only if its subject has a phrase from `SENSITIVE`, and this one has none. The text isn't considered, because advertising mentions the same things in passing.
+
+**What to find out:**
+
+- How much real mail this hides, and of what kind. Count by sender and reason, without showing any of it.
+- Which evidence would list such mail without letting advertising in. Ideas: more phrases for card and fraud alerts, or looking at the text when the sender check passed and the person has kept earlier mail from the address.
+- Whether an AI model should see automated mail that isn't listed. That sends it more mail, so it is the owner's decision.

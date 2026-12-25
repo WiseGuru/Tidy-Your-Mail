@@ -3,8 +3,14 @@
 //! stays with that account.
 
 use crate::accounts::{Account, Store};
+use crate::ai::question::Importance;
+use crate::ai::reading::{Note, Readings};
+use crate::ai::settings::Choice;
 use crate::analyze::analyze;
+use crate::filing::{Filing, Topic};
 use crate::marks::Mark;
+use crate::phishing::MAX_SITES;
+use crate::site_checks::{any_malicious, SiteChecks, MALICIOUS};
 use crate::{sample, DeleteGroup, People, Provider, ReadItem, Report, RuleIdea};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -42,10 +48,13 @@ pub struct AccountReport {
     pub habits_since: Option<DateTime<Utc>>,
     pub delete_groups: Vec<DeleteGroup>,
     pub rules: Vec<RuleIdea>,
+    /// She allowed the app to file this account's mail and mark it as read.
+    pub changes: bool,
+    pub topics: Vec<Topic>,
 }
 
 impl Overview {
-    fn add(&mut self, account: AccountReport, checked_at: DateTime<Utc>, report: Report) {
+    fn add(&mut self, account: AccountReport, checked_at: DateTime<Utc>, report: Report, filing: &Filing, found: &Found) {
         for (all, list) in [
             (&mut self.read_known, report.read_known),
             (&mut self.read_check, report.read_check),
@@ -54,8 +63,8 @@ impl Overview {
             (&mut self.set_aside, report.set_aside),
             (&mut self.likely_spam, report.likely_spam),
         ] {
-            all.extend(list.into_iter().map(|item| ReadItem { account: account.id.clone(), ..item }));
-            all.sort_by_key(|item| (!item.personal, Reverse(item.received_at)));
+            all.extend(list.into_iter().map(|item| for_window(item, &account, filing, found)));
+            all.sort_by_key(|item| (turn(item), !item.personal, Reverse(item.received_at)));
         }
         self.accounts.push(AccountReport {
             checked_at: Some(checked_at),
@@ -66,6 +75,53 @@ impl Overview {
             rules: report.rules,
             ..account
         });
+    }
+}
+
+/// The AI's say in the order, which is only ever within one list.
+fn turn(item: &ReadItem) -> u8 {
+    match item.ai.as_ref().and_then(|ai| ai.importance) {
+        Some(Importance::Act) => 0,
+        Some(Importance::Look) | None => 1,
+        Some(Importance::Wait) => 2,
+    }
+}
+
+/// What was found out about an account's messages since they were fetched.
+#[derive(Default)]
+struct Found {
+    readings: Readings,
+    sites: SiteChecks,
+}
+
+fn for_window(item: ReadItem, account: &AccountReport, filing: &Filing, found: &Found) -> ReadItem {
+    let can_file = item.can_file && filing.allowed;
+    let destinations = if can_file { filing.destinations(item.received_at) } else { Vec::new() };
+    // The rules may have come to suspect a message since the model read it.
+    let read = item.id.as_ref().filter(|_| item.can_set_aside).and_then(|id| found.readings.get(id));
+    let reading = read.and_then(|r| r.reading.as_ref());
+    let site_checks = item.id.as_ref().and_then(|id| found.sites.get(id).cloned()).unwrap_or_default();
+    let malicious = any_malicious(&site_checks);
+    let mut sites = item.sites;
+    // The rules offer a check only where they have doubts of their own.
+    let doubted: Vec<&String> = if reading.is_some_and(|r| r.caution.is_some()) { item.linked.iter().take(MAX_SITES).collect() } else { Vec::new() };
+    let suggested = read.and_then(|r| r.check_next.as_ref()).filter(|site| item.linked.contains(site));
+    for site in doubted.into_iter().chain(suggested).chain(site_checks.iter().map(|c| &c.site)) {
+        if !sites.contains(site) {
+            sites.push(site.clone());
+        }
+    }
+    ReadItem {
+        account: account.id.clone(),
+        can_file,
+        ai: reading.map(|r| Note::new(r, &destinations, malicious)),
+        reasons: item.reasons.into_iter().chain(malicious.then(|| MALICIOUS.to_string())).collect(),
+        check_next: suggested.cloned(),
+        sites,
+        site_checks,
+        destinations,
+        last_topic: filing.last_topic(&item.from_email).filter(|_| can_file),
+        ..item
     }
 }
 
@@ -90,7 +146,11 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
     if let Err(why) = store.marks(Mark::MessageNotScam) {
         all.notices.push(why);
     }
-    let mut set_aside_problem = None;
+    let reads = store.ai_settings().map(|s| s.choice != Choice::Off).unwrap_or_else(|why| {
+        all.notices.push(why);
+        false
+    });
+    let (mut set_aside_problem, mut filing_problem) = (None, None);
     let saved: Vec<_> = accounts.iter().map(|a| (a, store.saved_mailbox(a))).collect();
     let mut everyone = People {
         marked: all.marked_known.clone(),
@@ -102,7 +162,11 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
         saved.iter().for_each(|s| everyone.add(&s.mailbox.people));
     }
     for (account, saved) in saved {
-        let heading = describe(account);
+        let filing = store.filing(account).unwrap_or_else(|why| {
+            filing_problem = Some(why);
+            Filing::default()
+        });
+        let heading = describe(account, &filing);
         match saved {
             Some(mut saved) => {
                 saved.mailbox.people = everyone.clone();
@@ -114,28 +178,44 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
                 });
                 for m in &mut saved.mailbox.messages {
                     m.cleared = cleared.contains(&m.id);
-                    m.set_aside = set_aside.get(&m.id).copied();
+                    m.set_aside = set_aside.get(&m.id).cloned();
                 }
-                all.add(heading, saved.checked_at, analyze(&saved.mailbox, now, false));
+                let found = Found { readings: if reads { store.readings(account) } else { Readings::new() }, sites: store.site_checks(account) };
+                all.add(heading, saved.checked_at, analyze(&saved.mailbox, now, false), &filing, &found);
             }
             None => all.accounts.push(heading),
         }
     }
-    // The same file for every account, so one notice is enough.
-    all.notices.extend(set_aside_problem);
+    // The same files for every account, so one notice each is enough.
+    all.notices.extend(set_aside_problem.into_iter().chain(filing_problem));
     Ok(Some(all))
 }
 
-fn describe(account: &Account) -> AccountReport {
-    AccountReport { id: account.id(), provider: account.provider, address: account.address.clone(), ..Default::default() }
+fn describe(account: &Account, filing: &Filing) -> AccountReport {
+    AccountReport {
+        id: account.id(),
+        provider: account.provider,
+        address: account.address.clone(),
+        changes: filing.allowed,
+        topics: filing.topics.clone(),
+        ..Default::default()
+    }
 }
 
 /// The practice mailbox, for when no account is connected.
 pub fn practice(now: DateTime<Utc>) -> Overview {
     let mailbox = sample::mailbox(now);
-    let account = AccountReport { id: "practice".into(), provider: mailbox.provider, address: mailbox.account.clone(), ..Default::default() };
+    let filing = sample::filing();
+    let account = AccountReport { id: "practice".into(), ..describe(&Account { provider: mailbox.provider, address: mailbox.account.clone() }, &filing) };
     let mut all = Overview { sample: true, ..Default::default() };
-    all.add(account, now, analyze(&mailbox, now, true));
+    all.add(account, now, analyze(&mailbox, now, true), &filing, &Found::default());
+    // Practice mail has no ids, so what was written about it is found by subject.
+    for list in [&mut all.read_known, &mut all.read_check, &mut all.spam_rescues] {
+        for item in list.iter_mut() {
+            item.ai = sample::reading(&item.subject).map(|r| Note::new(&r, &item.destinations, false));
+        }
+        list.sort_by_key(turn);
+    }
     all
 }
 
@@ -144,7 +224,8 @@ mod tests {
     use super::*;
     use crate::accounts::tests::TempStore;
     use crate::phishing::{Auth, Body};
-    use crate::review::Choice;
+    use crate::filing::{Destination, Folder, Folders, Layout, Role};
+    use crate::review::{Choice, SetAside};
     use crate::{Mailbox, Message};
     use chrono::Duration;
 
@@ -294,6 +375,37 @@ mod tests {
         std::fs::write(store.file(crate::review::FILE), "{").unwrap();
         let damaged = combined(&store);
         assert_eq!((damaged.read_known.len(), damaged.notices.len()), (3, 1));
+    }
+
+    #[test]
+    fn clearing_mail_never_earns_its_sender_trust() {
+        let store = TempStore::new("no-trust");
+        let opened = |id: &str, days| Message { unread: false, ..message(id, "service@partner.example", days) };
+        let posing = Message { from_name: "PayPal".into(), ..message("new", "service@partner.example", 1) };
+        let account = connect(&store, "a@one.example", &[], vec![opened("1", 5), opened("2", 20), opened("3", 40), posing]);
+        assert!(combined(&store).read_suspicious.is_empty(), "a real history");
+        store.set_aside(&account.id(), "3", Some(SetAside::MarkedRead)).unwrap();
+        assert_eq!(combined(&store).read_suspicious.len(), 1);
+    }
+
+    #[test]
+    fn filing_is_offered_for_real_mail_once_it_is_allowed() {
+        let store = TempStore::new("offer-filing");
+        let folders = || Folders(vec![Folder { id: "F1".into(), parent: None, name: "Bills".into(), role: Role::Folder }]);
+        let scam = Message { body: Some(Body { password_box: true, ..Default::default() }), ..message("scam", "x@stranger.example", 1) };
+        let rescue = Message { spam: true, ..message("spam", FRIEND, 1) };
+        let stranger = Message { from_name: "Ann".into(), ..message("2", "ann@stranger.example", 1) };
+        let account = connect(&store, "a@one.example", &[FRIEND], vec![message("1", FRIEND, 1), stranger, scam, rescue]);
+        store.save_topic(&account, &folders(), "F1", Layout::Year).unwrap();
+        store.remember_topic(&account, FRIEND, "F1").unwrap();
+        let off = combined(&store);
+        assert!(!off.accounts[0].changes && !off.read_known[0].can_file && off.read_known[0].destinations.is_empty() && off.read_known[0].last_topic.is_none());
+
+        store.allow_changes(&account, true).unwrap();
+        let on = combined(&store);
+        assert_eq!(on.read_known[0].destinations, [Destination { topic: "F1".into(), path: "Bills > 2026".into() }]);
+        assert_eq!((on.read_known[0].last_topic.as_deref(), on.read_check[0].last_topic.as_deref()), (Some("F1"), None));
+        assert!(on.read_check[0].can_file && !on.read_suspicious[0].can_file && !on.spam_rescues[0].can_file);
     }
 
     #[test]

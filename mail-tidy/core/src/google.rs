@@ -17,6 +17,9 @@ const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub(crate) const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub(crate) const READ_MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const READ_CONTACTS: &str = "https://www.googleapis.com/auth/contacts.readonly";
+/// Google has no narrower permission that can move a message. This one also covers
+/// writing and sending mail, which `gmail::Changer` has no way to ask for.
+const CHANGE_MAIL: &str = "https://www.googleapis.com/auth/gmail.modify";
 const WAIT: Duration = Duration::from_secs(300);
 
 /// Kept in the system keyring. Never sent to the dashboard.
@@ -64,11 +67,36 @@ fn parse_client(file: &str) -> Result<(String, String), String> {
 /// `open` is given the address to show in the browser. `cancelled` is polled
 /// while waiting.
 pub fn sign_in(client_file: &str, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
-    sign_in_with(TOKEN_URL, client_file, open, cancelled)
+    sign_in_with(TOKEN_URL, parse_client(client_file)?, &READING, open, cancelled)
 }
 
-fn sign_in_with(token_url: &str, client_file: &str, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
-    let (client_id, client_secret) = parse_client(client_file)?;
+/// A second sign-in for the same account, which can change mail. It uses the
+/// person's own Google Cloud client again, so they don't need its file.
+pub fn sign_in_to_change(reading: &Credentials, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
+    let client = (reading.client_id.clone(), reading.client_secret.clone());
+    sign_in_with(TOKEN_URL, client, &CHANGING, open, cancelled)
+}
+
+/// What a sign-in asks Google for.
+struct Permission {
+    scopes: &'static [&'static str],
+    /// The one it can't do without, and what to say if it was left out.
+    needed: &'static str,
+    refused: &'static str,
+}
+const READING: Permission = Permission {
+    scopes: &[READ_MAIL, READ_CONTACTS],
+    needed: READ_MAIL,
+    refused: "Google didn't give permission to read mail. Connect again and tick the box for viewing your email.",
+};
+const CHANGING: Permission = Permission {
+    scopes: &[CHANGE_MAIL],
+    needed: CHANGE_MAIL,
+    refused: "Google didn't give permission to change mail. Try again and tick the box for it.",
+};
+
+fn sign_in_with(token_url: &str, client: (String, String), permission: &Permission, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
+    let (client_id, client_secret) = client;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Couldn't listen for Google's answer: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| e.to_string())?.port());
@@ -79,7 +107,7 @@ fn sign_in_with(token_url: &str, client_file: &str, open: impl FnOnce(&str), can
         ("client_id", client_id.as_str()),
         ("redirect_uri", &redirect),
         ("response_type", "code"),
-        ("scope", &format!("{READ_MAIL} {READ_CONTACTS}")),
+        ("scope", &permission.scopes.join(" ")),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
         ("state", &state),
@@ -98,8 +126,8 @@ fn sign_in_with(token_url: &str, client_file: &str, open: impl FnOnce(&str), can
         ("redirect_uri", &redirect),
     ])?;
     // Google lets people untick permissions on the consent page.
-    if !answer["scope"].as_str().unwrap_or("").split(' ').any(|s| s == READ_MAIL) {
-        return Err("Google didn't give permission to read mail. Connect again and tick the box for viewing your email.".into());
+    if !answer["scope"].as_str().unwrap_or("").split(' ').any(|s| s == permission.needed) {
+        return Err(permission.refused.into());
     }
     let refresh_token = answer["refresh_token"].as_str().ok_or("Google didn't send a lasting sign-in. Connect again.")?.to_string();
     Ok(Credentials { client_id, client_secret, refresh_token })
@@ -219,11 +247,14 @@ mod tests {
 
     /// Plays the browser: a stray request, a forged answer, then the real one.
     fn browser(url: &str) {
+        answer_as_browser(url, |scope| scope.split(' ').all(|s| s.ends_with(".readonly")));
+    }
+    fn answer_as_browser(url: &str, expected: fn(&str) -> bool) {
         let u = Url::parse(url).unwrap();
         let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
         assert_eq!(u.host_str(), Some("accounts.google.com"));
         assert_eq!(q["code_challenge_method"], "S256");
-        assert!(q["scope"].split(' ').all(|s| s.ends_with(".readonly")));
+        assert!(expected(&q["scope"]), "{}", q["scope"]);
         std::thread::spawn(move || {
             for tail in ["/favicon.ico".to_string(), "/?state=forged&code=bad".into(), format!("/?state={}&code=good", q["state"])] {
                 let _ = reqwest::blocking::get(format!("{}{tail}", q["redirect_uri"]));
@@ -234,7 +265,7 @@ mod tests {
     #[test]
     fn signs_in_and_ignores_forged_answers() {
         let (url, log) = token_server(READ_MAIL);
-        let c = sign_in_with(&url, FILE, browser, || false).unwrap();
+        let c = sign_in_with(&url, parse_client(FILE).unwrap(), &READING, browser, || false).unwrap();
         assert_eq!((c.client_id.as_str(), c.refresh_token.as_str()), ("id.apps", "r"));
         let sent = log.lock().unwrap().clone();
         assert!(sent.contains("code=good") && sent.contains("code_verifier="));
@@ -243,12 +274,22 @@ mod tests {
     #[test]
     fn refuses_a_sign_in_without_mail_permission() {
         let (url, _) = token_server(READ_CONTACTS);
-        assert!(sign_in_with(&url, FILE, browser, || false).err().unwrap().contains("permission to read mail"));
+        assert!(sign_in_with(&url, parse_client(FILE).unwrap(), &READING, browser, || false).err().unwrap().contains("permission to read mail"));
+    }
+
+    #[test]
+    fn a_sign_in_to_change_mail_asks_for_that_alone() {
+        let browser = |url: &str| answer_as_browser(url, |scope| scope == CHANGE_MAIL);
+        let client = || parse_client(FILE).unwrap();
+        let (url, _) = token_server(CHANGE_MAIL);
+        assert_eq!(sign_in_with(&url, client(), &CHANGING, browser, || false).unwrap().refresh_token, "r");
+        let (url, _) = token_server(READ_MAIL);
+        assert!(sign_in_with(&url, client(), &CHANGING, browser, || false).err().unwrap().contains("permission to change mail"));
     }
 
     #[test]
     fn cancelling_and_wrong_files_are_explained() {
-        assert!(sign_in_with("http://127.0.0.1:1", FILE, |_| {}, || true).err().unwrap().contains("cancelled"));
+        assert!(sign_in_with("http://127.0.0.1:1", parse_client(FILE).unwrap(), &READING, |_| {}, || true).err().unwrap().contains("cancelled"));
         assert!(parse_client("nope").unwrap_err().contains("client file"));
         assert!(parse_client(r#"{"web":{"client_id":"x"}}"#).unwrap_err().contains("Desktop app"));
         assert!(parse_client(r#"{"installed":{}}"#).is_err());

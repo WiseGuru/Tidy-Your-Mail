@@ -120,7 +120,8 @@ function markedSenders(title, lede, emails, mark) {
   ];
 }
 
-/* What URLScan said about each site of a message, and how to show it on the page. */
+/* What URLScan said about each site of a message since the app opened, and how to show
+   it on the page. What it said before comes with the message. */
 const siteChecks = new Map();
 const showSiteCheck = new Map();
 const FINDINGS = {
@@ -139,11 +140,11 @@ function siteCheck(item, site) {
     } catch (e) { toast(String(e)); }
   } }, "Not phishing, remove scan");
   const show = () => {
-    const { checking, finding, problem, own_scan: ownScan } = siteChecks.get(key) || {};
+    const { checking, finding, problem, own_scan: ownScan } = siteChecks.get(key) || { finding: item.site_checks.find((c) => c.site === site)?.finding };
     button.disabled = Boolean(checking);
     remove.hidden = !ownScan;
     status.className = finding === "malicious" ? "error" : "";
-    status.textContent = checking ? "Checking. This can take a minute or two." : problem || FINDINGS[finding] || "";
+    status.textContent = checking ? "Checking. This can take a minute or two." : problem || FINDINGS[finding] || (item.check_next === site ? "The AI thinks a check of this site would help." : "");
   };
   // The page may be drawn again meanwhile, so the newest copy is the one to update.
   const showNewest = () => showSiteCheck.get(key)();
@@ -153,6 +154,10 @@ function siteCheck(item, site) {
     try { siteChecks.set(key, await invoke("check_site", { account: item.account, id: item.id, site })); }
     catch (e) { siteChecks.set(key, { problem: String(e) }); }
     showNewest();
+    if (siteChecks.get(key).finding !== "malicious") return;
+    // The message now has a warning, and the AI can take it into account.
+    await refresh();
+    readWithAi();
   }
   showSiteCheck.set(key, show);
   show();
@@ -170,6 +175,8 @@ const TONES = {
   rescue: { tone: "keep", label: "Looks real" },
   check: { tone: "unsure", label: "Not sure" },
   done: { tone: "aside", label: "Done" },
+  "marked-read": { tone: "aside", label: "Marked as read", pending: "Marking as read…" },
+  filed: { tone: "aside", label: "Filed", pending: "Filing…" },
   later: { tone: "aside", label: "Later: back tomorrow" },
   scam: { tone: "trash", label: "Possible scam" },
   spam: { tone: "unsure", label: "Looks like spam" },
@@ -181,23 +188,92 @@ const GROUP_TONES = {
 };
 const CHOSEN_TONES = { go: { tone: "trash", label: "Trash" }, keep: { tone: "keep", label: "Keep" } };
 
+/* Side by side where the window has room. */
+const cards = (nodes) => (nodes.length ? el("div", { class: "cards" }, ...nodes) : null);
+
+const CATEGORIES = {
+  personal: "Personal", bill: "Bill or money", appointment: "Appointment", order: "Order or booking", account: "Account",
+  health: "Health", news: "News", promotion: "Promotion", other: "Other",
+};
+const NEEDS = { act: "Needs you", look: "Good to know", wait: "Can wait" };
+
+/* What the AI wrote. Its words are shown apart from the app's own. */
+function aiNote({ ai }) {
+  // Only its cautions are left if the message tried to instruct it.
+  if (!ai?.category) return null;
+  const view = [NEEDS[ai.importance], CATEGORIES[ai.category]].filter(Boolean).join(", ");
+  return el("div", { class: "ai" },
+    ai.summary ? el("p", {}, ai.summary) : null,
+    el("p", { class: "addr" }, `${ai.summary ? "AI summary" : "The AI's view"}. ${view}`));
+}
+
+/* Headers that were asked for, by message, so that they stay open when the page is drawn again. */
+const shownHeaders = new Map();
+function headersButton(item) {
+  if (!item.id) return null;
+  const key = keyOf(item);
+  const about = item.subject || "(no subject)";
+  return el("button", { class: "quiet more", "aria-label": `${shownHeaders.has(key) ? "Hide" : "Show"} headers: ${about}`, "aria-expanded": String(shownHeaders.has(key)), "data-focus": `headers ${key}`, onclick: async () => {
+    if (shownHeaders.delete(key)) return drawAgain(`headers ${key}`);
+    shownHeaders.set(key, "Getting the headers…");
+    drawAgain(`headers ${key}`);
+    let found;
+    try { found = await invoke("message_headers", { account: item.account, id: item.id }); } catch (e) { found = String(e); }
+    if (!shownHeaders.has(key)) return; // Hidden again meanwhile.
+    shownHeaders.set(key, found);
+    drawAgain(`headers ${key}`);
+  } }, shownHeaders.has(key) ? "Hide headers" : "Show headers");
+}
+function drawAgain(focus) {
+  const top = $("main").scrollTop;
+  render();
+  $("main").scrollTop = top;
+  focusOn(focus);
+}
+function headersOf(item) {
+  const found = item.id && shownHeaders.get(keyOf(item));
+  if (!found) return null;
+  return el("div", { class: "headers", role: "region", "aria-label": "Headers", tabindex: "0" },
+    ...(typeof found === "string" ? [el("p", {}, found)] : found.map(({ name, value }) => el("p", {}, el("b", {}, `${name}: `), value))));
+}
+
+/* An AI caution or a malicious site takes away the green, but nothing here adds any. */
+function toneOf(item, kind) {
+  const malicious = item.site_checks.some((c) => c.finding === "malicious");
+  return (malicious || item.ai?.cautions.length) && ["known", "rescue"].includes(kind) ? { tone: "unsure", label: "Look carefully" } : TONES[kind];
+}
+
 function readItem(item, kind) {
-  const { tone, label } = TONES[kind];
+  const { tone, label, pending } = toneOf(item, kind);
+  const filed = item.set_aside?.state === "filed" ? item.set_aside : null;
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
   const actions = [...setAsideButtons(item, kind), openButton(item), ...markButtons(item)].filter(Boolean);
   const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item tone-${tone}` },
-    el("div", { class: "head" }, el("span", { class: "badge" }, label), el("span", { class: "when" }, when)),
+    el("div", { class: "head" }, el("span", { class: "badge" }, item.set_aside?.pending ? pending : label), el("span", { class: "when" }, when)),
+    filed ? el("p", { class: "why" }, `${filed.pending ? "Going to" : "In"} ${filed.path}`) : null,
     ...sender(item.from_name, item.from_email),
     hasSeveral() ? el("p", { class: "addr" }, `In your account ${accountOf(item).address}`) : null,
     el("p", { class: "subject" }, item.subject || "(no subject)"),
+    aiNote(item),
     el("p", { class: "preview" }, item.preview),
-    ...item.reasons.map((reason) => el("p", { class: "why" }, reason)),
+    ...[...item.reasons, ...(item.ai?.cautions ?? [])].map((reason) => el("p", { class: "why" }, reason)),
     kind === "check" && item.confirmed
       ? el("p", {}, "Your mail service confirmed this address. Scammers can have real addresses too.") : null,
     more,
     actions.length ? el("div", { class: "choose" }, ...actions) : null,
+    headersButton(item),
+    headersOf(item),
     ...(item.id ? item.sites.map((site) => siteCheck(item, site)) : []));
+}
+
+/* What the buttons change, and where. */
+function whatChanges(item) {
+  if (report.sample) return "This is practice mail. Nothing is moved, and what you clear is forgotten when the app closes.";
+  const { changes } = accountOf(item);
+  const service = mailName(accountOf(item));
+  return changes ? `Mark as read and File change the message in ${service} too. Later only changes this list.`
+    : `Done and Later only change this list. The message stays as it is in ${service}.`;
 }
 
 /* The dashboard: every message that may be real, one line each, with the chosen one beside them. */
@@ -222,14 +298,16 @@ let filter = "all";
 let selected = { key: "", at: 0 };
 /* The last message set aside, for Undo. */
 let lastSetAside = null;
+/* Messages the mail service didn't change, with what was wanted and why not. */
+const failures = new Map();
 /* Where each message was before it was set aside, so it can go back there at once. */
 const cameFrom = new Map();
-/* Choices on their way to being saved, by message. */
+/* Changes on their way to being saved, by message. Each has a `choice`, and the `state` it leads to. */
 const unsaved = new Map();
 let saving = Promise.resolve();
 
 /* Moves the message between the lists on the page. */
-function applyChoice(key, choice) {
+function applyChange(key, { choice, state }) {
   const find = (list) => report[list].findIndex((item) => keyOf(item) === key);
   if (choice === "put-back") {
     const at = find(ASIDE);
@@ -244,25 +322,50 @@ function applyChoice(key, choice) {
     if (at < 0) continue;
     const [item] = report[list].splice(at, 1);
     cameFrom.set(key, { list, at });
-    report[ASIDE].unshift({ ...item, set_aside: { state: choice } });
+    report[ASIDE].unshift({ ...item, set_aside: state });
   }
 }
 
-/* Shown at once and saved after, in order, so that several can be cleared quickly. */
-function setAside(item, choice) {
+const STATES = { done: "done", later: "later", "mark-read": "marked-read", file: "filed" };
+/* What these ask of the mail service. Until it answers, they are only shown as on their way. */
+const NOT_DONE = { "mark-read": "wasn't marked as read", file: "wasn't filed", "put-back": "wasn't put back" };
+
+/* Shown at once and saved after, in order, so that several can be cleared quickly.
+   To file, `place` says where, and `path` is what the person was shown. */
+function setAside(item, choice, { place, path } = {}) {
   const key = keyOf(item);
-  applyChoice(key, choice);
-  lastSetAside = choice === "put-back" ? null : { item, choice };
+  const state = { state: STATES[choice], path, pending: !report.sample && choice in NOT_DONE };
+  const change = { choice, state };
+  applyChange(key, change);
+  failures.delete(key);
+  lastSetAside = choice === "put-back" ? null : { item };
   render();
   focusOn(`row ${selected.key}`);
   // Practice mail is only in memory.
   if (report.sample) return;
-  const change = { choice };
   unsaved.set(key, change);
   saving = saving.then(async () => {
-    try { await invoke("set_aside", { account: item.account, id: item.id, choice }); } catch (e) { toast(String(e)); }
-    if (unsaved.get(key) === change) unsaved.delete(key);
-    if (!unsaved.size) await refresh();
+    const which = { account: item.account, id: item.id };
+    const isNewest = () => unsaved.get(key) === change;
+    try {
+      if (choice === "file") {
+        const filed = await invoke("file_message", { ...which, place });
+        Object.assign(state, { path: filed.path });
+        toast(`Filed in ${filed.path}${filed.made_folder ? ", a new folder" : ""}`);
+      } else if (!await invoke("set_aside", { ...which, choice })) {
+        toast("That message was moved since, so it was left where it is");
+      }
+      state.pending = false;
+    } catch (e) {
+      // If something else was chosen meanwhile, that is what counts.
+      if (isNewest()) {
+        failures.set(key, { item, text: `${NOT_DONE[choice] || "wasn't changed"}. ${e}` });
+        if (choice !== "put-back") applyChange(key, { choice: "put-back" });
+        if (lastSetAside && keyOf(lastSetAside.item) === key) lastSetAside = null;
+      }
+    }
+    if (isNewest()) unsaved.delete(key);
+    if (unsaved.size) render(); else await refresh();
   });
 }
 
@@ -279,15 +382,75 @@ function setAsideButtons(item, kind) {
     el("button", { class: look, "aria-label": `${name}: ${about}`, "data-focus": choice, onclick: () => setAside(item, choice) }, label);
   if (item.set_aside) return [button("Put back", "Put back", "put-back", "go-ahead")];
   if (!REVIEW.some((r) => r.kind === kind)) return [];
-  return [button("Done", "Done", "done", "go-ahead"), button("Later", "Later, hide until tomorrow", "later", "")];
+  return [
+    accountOf(item).changes ? button("Mark as read", "Mark as read", "mark-read", "go-ahead") : button("Done", "Done", "done", "go-ahead"),
+    button("Later", "Later, hide until tomorrow", "later", ""),
+    ...fileButtons(item, about),
+  ];
 }
+
+/* The folder this sender's mail last went to takes one click, or else the one the AI suggests. The rest take two. */
+function fileButtons(item, about) {
+  if (!item.can_file) return [];
+  const to = (topic) => item.destinations.find((d) => d.topic === topic);
+  const last = to(item.last_topic);
+  const quick = last || to(item.ai?.topic);
+  const label = quick && `File in ${quick.path}${last ? "" : " (AI suggests)"}`;
+  return [
+    quick ? el("button", { "aria-label": `${label}: ${about}`, "data-focus": "file-last", onclick: () => fileIn(item, quick) }, label) : null,
+    el("button", { "aria-label": `File: ${about}`, "data-focus": "file", onclick: () => openFiling(item) }, "File…"),
+  ];
+}
+const fileIn = (item, { topic, path }) => setAside(item, "file", { place: { topic }, path });
+
+let filing = null;
+function openFiling(item) {
+  filing = item;
+  $("file-subject").textContent = item.subject || "(no subject)";
+  $("file-hint").textContent = item.destinations.length ? "Where should it go?"
+    : "You haven't chosen any folders for this yet. Add them in Settings under File and mark mail, or pick one here.";
+  $("file-topics").replaceChildren(...item.destinations.map((d) =>
+    el("button", { type: "button", onclick: () => { $("file-dialog").close(); fileIn(item, d); } }, d.path)));
+  $("file-other").hidden = report.sample;
+  $("file-more").hidden = false;
+  $("file-form").hidden = true;
+  $("file-error").textContent = "";
+  $("file-dialog").showModal();
+}
+$("file-more").addEventListener("click", async () => {
+  const item = filing;
+  $("file-more").disabled = true;
+  $("file-error").textContent = "";
+  try {
+    const folders = await invoke("filing_folders", { account: item.account });
+    if (filing !== item) return; // Closed, or opened for another message, meanwhile.
+    $("file-folder").replaceChildren(...folders.map((f) => el("option", { value: f.id }, f.path)));
+    $("file-more").hidden = true;
+    $("file-form").hidden = false;
+    $("file-folder").focus();
+  } catch (e) { if (filing === item) $("file-error").textContent = String(e); }
+  finally { $("file-more").disabled = false; }
+});
+$("file-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const item = filing;
+  const [chosen] = $("file-folder").selectedOptions;
+  if (!chosen) return;
+  $("file-dialog").close();
+  setAside(item, "file", { place: { folder: chosen.value }, path: chosen.textContent });
+});
+$("file-cancel").addEventListener("click", () => $("file-dialog").close());
+$("file-dialog").addEventListener("close", () => { filing = null; });
 
 const ago = (iso) => ["today", "yesterday"][days(iso)] || `${days(iso)} days ago`;
 
 function summary(all) {
   const undo = lastSetAside && accountOf(lastSetAside.item)
-    ? el("button", { class: "quiet", "aria-label": `Undo ${lastSetAside.choice}: ${lastSetAside.item.subject || "(no subject)"}`, onclick: undoSetAside }, "Undo") : null;
-  const heading = (text) => el("div", { class: "heading" }, el("h2", {}, text), undo);
+    ? el("button", { class: "quiet", "aria-label": `Undo: ${lastSetAside.item.subject || "(no subject)"}`, onclick: undoSetAside }, "Undo") : null;
+  const failed = [...failures].map(([key, { item, text }]) => el("div", { class: "failed", role: "alert" },
+    el("p", {}, `"${item.subject || "(no subject)"}" ${text}`),
+    el("button", { "aria-label": `Dismiss: ${item.subject || "(no subject)"}`, onclick: () => { failures.delete(key); render(); $("main").focus(); } }, "OK")));
+  const heading = (text) => el("div", {}, el("div", { class: "heading" }, el("h2", {}, text), undo), ...failed);
   if (!all.length) return [heading("Nothing left to review")];
   const oldest = all.map(({ item }) => item.received_at).reduce((a, b) => (new Date(a) < new Date(b) ? a : b));
   const topics = new Map();
@@ -303,7 +466,7 @@ function summary(all) {
 function filters(all) {
   const kinds = REVIEW.map(({ kind, title }) => ({ id: kind, title, mail: all.filter((m) => m.kind === kind) }));
   const accounts = hasSeveral() ? report.accounts.map((a) => ({ id: a.id, title: a.address, mail: all.filter((m) => m.item.account === a.id) })) : [];
-  return [{ id: "all", title: "All", mail: all }, ...kinds, ...accounts, { id: ASIDE, title: "Done and Later", mail: setAsideMail() }];
+  return [{ id: "all", title: "All", mail: all }, ...kinds, ...accounts, { id: ASIDE, title: "Cleared", mail: setAsideMail() }];
 }
 
 function choose(mail, at) {
@@ -314,12 +477,12 @@ function choose(mail, at) {
 
 function reviewList(mail) {
   const row = ({ item, kind }, at) => el("li", {}, el("button", {
-    class: `mail-row tone-${TONES[kind].tone}`, "aria-current": String(keyOf(item) === selected.key), "data-focus": `row ${keyOf(item)}`,
+    class: `mail-row tone-${toneOf(item, kind).tone}`, "aria-current": String(keyOf(item) === selected.key), "data-focus": `row ${keyOf(item)}`,
     onclick: () => choose(mail, at),
   }, el("span", { class: "name" }, item.from_name || item.from_email), el("span", { class: "when" }, day(item.received_at)),
-  el("span", { class: "about" }, item.subject || "(no subject)")));
+  el("span", { class: "about" }, item.ai?.importance === "act" ? el("span", { class: "needs" }, "Needs you: ") : null, item.subject || "(no subject)")));
   const rows = mail.map(row);
-  const titles = filter === ASIDE ? [["Done and Later", rows]]
+  const titles = filter === ASIDE ? [["Cleared", rows]]
     : REVIEW.map(({ kind, title }) => [title, rows.filter((_, at) => mail[at].kind === kind)]);
   const step = { ArrowDown: 1, ArrowUp: -1 };
   return el("div", { class: "mail-list", "data-scroll": `list ${filter}`, onkeydown: (event) => {
@@ -335,8 +498,7 @@ function reviewDetail({ item, kind }) {
   return el("section", { class: "mail-detail", "aria-label": "Chosen message", "data-scroll": `detail ${keyOf(item)}` },
     advice ? el("p", { class: "advice" }, advice) : null,
     readItem(item, kind),
-    el("p", { class: "about" }, report.sample ? "This is practice mail. Done and Later are forgotten when the app closes."
-      : `Done and Later only change this list. The message stays as it is in ${mailName(accountOf(item))}.`));
+    el("p", { class: "about" }, whatChanges(item)));
 }
 
 function readView() {
@@ -370,7 +532,7 @@ function scamView() {
     el("p", { class: "lede" }, suspicious.length
       ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."
       : "That doesn't prove every message is safe. If one asks for money, a password or a quick decision, check with the company or person first."),
-    ...suspicious.map((i) => readItem(i, "scam")),
+    cards(suspicious.map((i) => readItem(i, "scam"))),
     ...markedSenders("Senders you marked as known", "Their mail is listed with people you know, and is never suggested for deletion.", report.marked_known, "known"),
     ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"),
   ];
@@ -481,7 +643,7 @@ function spamView(items) {
   return [
     el("h3", { class: "sub" }, "Looks like spam"),
     el("p", { class: "lede" }, `You have no history with these senders. If you don't want one, open it in ${mailNames()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
-    ...items.map((i) => readItem(i, "spam")),
+    cards(items.map((i) => readItem(i, "spam"))),
   ];
 }
 
@@ -518,12 +680,12 @@ function accountGroups(account, items, askHeading) {
   if (!items.length) return [];
   const habit = items.filter((i) => i.group.basis !== "volume");
   const ask = items.filter((i) => i.group.basis === "volume");
-  const out = [accountHeading(account), ...habit.map((i) => i.node)];
+  const out = [accountHeading(account), cards(habit.map((i) => i.node))];
   if (ask.length) out.push(askHeading ? el("h3", { class: "sub" }, "Do you still want these?") : null,
     el("p", { class: "lede" }, account.habits_since
       ? "These send a lot, but you don't usually delete them. Keep the ones you enjoy."
       : "These send a lot. Keep the ones you enjoy."),
-    ...ask.map((i) => i.node));
+    cards(ask.map((i) => i.node)));
   return out;
 }
 const accountHeading = (account) => (hasSeveral() ? el("h3", { class: "account" }, `${mailName(account)}: ${account.address}`) : null);
@@ -556,7 +718,7 @@ function accountRules(account, rules) {
   return [
     accountHeading(account),
     el("p", { class: "lede" }, gmail
-      ? "Gmail calls these filters. This version only reads mail, so you add the ones you like yourself."
+      ? "Gmail calls these filters. This version can't add them, so you add the ones you like yourself."
       : "Fastmail doesn't offer a way for apps to add rules, so you add the ones you like yourself."),
     el("ol", { class: "steps" },
       el("li", {}, "Click Copy search next to a rule below."),
@@ -564,12 +726,12 @@ function accountRules(account, rules) {
       el("li", {}, gmail
         ? "Open the search options in the search bar, click Create filter and choose the action shown here."
         : "Click Create rule beside the search bar and choose the action shown here.")),
-    ...rules.map((r) => el("article", { class: "item" },
+    cards(rules.map((r) => el("article", { class: "item" },
       ...sender(r.from_name, r.from_email),
       el("p", { class: "subject" }, `Action to choose: ${ACTIONS[account.provider][r.action]}`),
       el("p", {}, `${r.reason} ${plural(r.recent_count, "email")} came in the last 90 days.`),
       el("div", { class: "choose" }, el("span", { class: "search" }, r.search),
-        el("button", { "aria-label": `Copy search for ${r.from_name}`, onclick: () => copy(r.search, "Search copied") }, "Copy search")))),
+        el("button", { "aria-label": `Copy search for ${r.from_name}`, onclick: () => copy(r.search, "Search copied") }, "Copy search"))))),
   ];
 }
 
@@ -579,6 +741,9 @@ function showCounts() {
   $("n-scams").textContent = count(() => report.read_suspicious);
   $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam]);
   $("n-rules").textContent = count(() => report.accounts.flatMap(wantedRules));
+  const alerts = hasResults() ? notices() : [];
+  $("n-alerts").textContent = alerts.length || "";
+  $("n-alerts").classList.toggle("warn", alerts.some((a) => a.warn));
 }
 
 function headerText() {
@@ -594,8 +759,9 @@ function headerText() {
   return `${name}, ${messages}, last checked ${moment(oldest)}`;
 }
 
+/* What the person should know about the checks themselves. Warnings come first. */
 function notices() {
-  const note = (text, warn) => el("p", { class: warn ? "notice warn" : "notice" }, text);
+  const note = (text, warn = false) => ({ text, warn });
   const about = (account, text) => (hasSeveral() ? `${account.address}: ${text}` : text);
   return [
     ...report.accounts.flatMap((a) => {
@@ -604,10 +770,17 @@ function notices() {
       return a.checked_at || checking ? [] : [note(about(a, "Not checked yet. Click Check mail again."))];
     }),
     ...report.accounts.filter((a) => canChangeMail.has(a.id)).map((a) => note(about(a,
-      "Fastmail says this token can change mail. This app won't, but a read-only token is safer. Create a read-only one, choose Sign in again in Settings, then remove the old one in Fastmail."), true)),
+      "Fastmail says the token for reading can also change mail. The app won't use it for that, but a read-only token is safer. Create a read-only one, choose Sign in again in Settings, then remove the old one in Fastmail."), true)),
+    ...(aiProblem ? [note(`The AI couldn't finish. ${aiProblem}`, true)] : []),
     ...report.notices.map((text) => note(text)),
     ...report.accounts.flatMap((a) => a.notices.map((text) => note(about(a, text)))),
-  ];
+  ].sort((a, b) => b.warn - a.warn);
+}
+function alertsView() {
+  const alerts = notices();
+  if (!alerts.length) return [el("h2", {}, "No alerts"), el("p", { class: "empty" }, "If mail can't be checked, or part of it was left out, it says so here.")];
+  return [el("h2", {}, plural(alerts.length, "alert")),
+    el("div", { class: "alerts" }, ...alerts.map(({ text, warn }) => el("p", { class: warn ? "notice warn" : "notice" }, text)))];
 }
 
 /* Everything but the lists, so it can change while they are being read. */
@@ -617,7 +790,6 @@ function renderFrame() {
   $("open-connect").hidden = isConnected() || Boolean(checking);
   $("rescan").hidden = !isConnected() || Boolean(checking);
   $("account").textContent = headerText();
-  $("notices").replaceChildren(...(hasResults() ? notices() : []));
   showProgress();
 }
 /* Drawing the page again replaces what was scrolled or focused, so both are found by name. */
@@ -636,7 +808,7 @@ function render() {
   renderFrame();
   // The dashboard's lists scroll by themselves, so the page doesn't.
   $("main").classList.toggle("fit", view === "read" && hasResults());
-  if (hasResults()) drawView({ read: readView, scams: scamView, go: goView, rules: rulesView }[view]());
+  if (hasResults()) drawView({ read: readView, scams: scamView, go: goView, rules: rulesView, alerts: alertsView }[view]());
   else if (!checking && (failure || report)) $("view").replaceChildren(...failureView());
   if ($("settings-dialog").open) showSettings();
 }
@@ -649,16 +821,20 @@ function failureView() {
     el("button", { class: "main", onclick: start }, "Try again")];
 }
 
-/* Fills the page only when there are no earlier results to look at. */
+/* At the bottom left, or on the whole page when there are no earlier results to look at. */
 function showProgress() {
+  if (!checking && aiReading) {
+    const { done, of, stopping } = aiReading;
+    return $("progress").replaceChildren(el("p", {}, of ? `AI reading, ${done.toLocaleString()} of ${of.toLocaleString()}` : "Starting the AI"),
+      el("progress", { "aria-label": "AI reading", ...(of ? { max: of, value: done } : {}) }),
+      el("button", { class: "quiet", onclick: stopAi, ...(stopping ? { disabled: "" } : {}) }, stopping ? "Stopping…" : "Stop reading"));
+  }
   if (!checking) return $("progress").replaceChildren();
   const { address, label, done, of } = checking;
   const bar = el("progress", { "aria-label": label, ...(of ? { max: of, value: done } : {}) });
   const count = of ? `${done.toLocaleString()} of ${of.toLocaleString()}` : "";
   if (hasResults()) {
-    $("progress").replaceChildren(el("div", { class: "notice" },
-      el("p", {}, `${label}${count && `, ${count}`}. Below is what the last check found.`),
-      hasSeveral() ? el("p", {}, address) : null, bar));
+    $("progress").replaceChildren(...[el("p", {}, `${label}${count && `, ${count}`}`), bar, hasSeveral() ? el("p", {}, address) : null].filter(Boolean));
   } else {
     $("progress").replaceChildren();
     $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, label),
@@ -672,7 +848,7 @@ async function refresh() {
   const hadFocus = $("view").contains(document.activeElement);
   try { [report, failure] = [await invoke("overview") || await invoke("practice"), ""]; }
   catch (e) { [report, failure] = [null, String(e)]; }
-  if (report) unsaved.forEach(({ choice }, key) => applyChoice(key, choice));
+  if (report) unsaved.forEach((change, key) => applyChange(key, change));
   render();
   $("main").scrollTop = top;
   if (hadFocus && !$("view").contains(document.activeElement)) $("main").focus({ preventScroll: true });
@@ -684,6 +860,7 @@ async function check(accounts) {
   for (const account of accounts) {
     checking = { address: account.address, label: "Checking mail", done: 0, of: 0 };
     renderFrame();
+    if (view === "alerts" && hasResults()) drawView(alertsView());
     if ($("settings-dialog").open) showSettings();
     try {
       await invoke("check_account", { account: account.id, limit: Number(savedLimit(account.id)) });
@@ -693,6 +870,32 @@ async function check(accounts) {
   }
   checking = null;
   await refresh();
+  readWithAi();
+}
+
+/* How far the AI is with reading, or null. */
+let aiReading = null;
+/* It was asked to read again while it still was. */
+let aiAgain = false;
+/* Why it had to stop, for the Alerts page. */
+let aiProblem = "";
+async function readWithAi() {
+  if (!isConnected()) return;
+  if (aiReading) { aiAgain = true; return; }
+  do {
+    aiAgain = false;
+    aiReading = { done: 0, of: 0, stopping: false };
+    aiProblem = "";
+    try { await invoke("read_with_ai"); } catch (e) { aiProblem = String(e); }
+    aiReading = null;
+    await refresh();
+  } while (aiAgain);
+}
+function stopAi() {
+  aiAgain = false;
+  aiReading.stopping = true;
+  showProgress();
+  invoke("stop_ai").catch((e) => toast(String(e)));
 }
 
 async function start() {
@@ -808,9 +1011,9 @@ $("connect-dialog").addEventListener("close", () => {
   $("connect-error").textContent = "";
 });
 document.querySelectorAll("input[name=service]").forEach((r) => r.addEventListener("change", showService));
-$("copy-link").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(signInLink); $("copy-link").textContent = "Link copied"; }
-  catch { $("copy-link").textContent = "Couldn't copy the link"; }
+for (const id of ["copy-link", "changes-copy-link"]) $(id).addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(signInLink); $(id).textContent = "Link copied"; }
+  catch { $(id).textContent = "Couldn't copy the link"; }
 });
 /* `provider` is set when signing in again to an account of that service. */
 function openConnect(provider = "fastmail") {
@@ -842,14 +1045,17 @@ function accountSettings(account) {
   limit.value = savedLimit(account.id);
   const signIn = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openConnect(account.provider); } }, "Sign in again");
   const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam go too." : "";
-  const disconnect = askFirst("Disconnect", `Its sign-in, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
+  const disconnect = askFirst("Disconnect", `Its sign-ins, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
+  const changes = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openChanges(account.id); } }, "File and mark mail");
   signIn.disabled = disconnect.first.disabled = Boolean(checking);
   return el("div", { class: "setting", role: "group", "aria-label": account.address },
     el("p", { class: "subject" }, account.address),
     el("p", { class: "addr" }, `${mailName(account)}, ${account.checked_at ? `last checked ${moment(account.checked_at)}` : "not checked yet"}`),
     problems.has(account.id) ? el("p", { class: "error" }, problems.get(account.id)) : null,
     el("label", { class: "field", for: limit.id }, "How much mail to read"), limit,
-    el("div", { class: "choose" }, signIn), disconnect.box);
+    el("p", {}, account.changes ? `The app may file mail and mark it as read. ${plural(account.topics.length, "folder")} chosen for filing.`
+      : "The app can't change this mail."),
+    el("div", { class: "choose" }, signIn, changes), disconnect.box);
 }
 
 async function disconnectAccount(account) {
@@ -864,6 +1070,120 @@ async function disconnectAccount(account) {
   $("add-account").focus();
 }
 
+/* Letting the app change one account's mail, and the folders to file into. */
+let changesFor = "";
+/* That account's folders. Empty until the mail service has answered. */
+let folders = [];
+let allowing = false;
+const changesAccount = () => report?.accounts.find((a) => a.id === changesFor);
+const sayChanges = (text, isError) => {
+  $("changes-status").textContent = text;
+  $("changes-status").className = isError ? "error" : "";
+};
+
+function openChanges(id) {
+  changesFor = id;
+  folders = [];
+  sayChanges("");
+  showChanges();
+  $("changes-dialog").showModal();
+}
+function showChanges() {
+  const account = changesAccount();
+  if (!account) return $("changes-dialog").close();
+  $("changes-account").textContent = `${mailName(account)}: ${account.address}`;
+  $("changes-form").hidden = account.changes;
+  $("changes-setup").hidden = $("changes-close").hidden = !account.changes;
+  $("changes-fastmail").hidden = account.provider === "gmail";
+  $("changes-gmail").hidden = account.provider !== "gmail";
+  if (!account.changes) return;
+  $("changes-stop").replaceChildren(askFirst("Stop changes", "The second sign-in will be deleted from this computer. Your folder choices are kept.", "Yes, stop", async () => {
+    if (await changeSetup("stop_changes", {})) sayChanges(`Mail Tidy can't change this mail any more. To end the sign-in itself, remove it in ${account.provider === "gmail" ? "your Google Account" : "Fastmail"} too.`);
+  }).box);
+  showTopics();
+  if (!folders.length) loadFolders();
+}
+/* Runs a command for this account, then draws everything again. Returns whether it worked. */
+async function changeSetup(command, args) {
+  try { await invoke(command, { account: changesFor, ...args }); } catch (e) { sayChanges(String(e), true); if (changesAccount()?.changes) showTopics(); return false; }
+  await refresh();
+  if ($("changes-dialog").open) showChanges();
+  return true;
+}
+
+async function loadFolders() {
+  const id = changesFor;
+  try {
+    const found = await invoke("filing_folders", { account: id });
+    if (id !== changesFor || !$("changes-dialog").open) return;
+    folders = found;
+    showTopics();
+  } catch (e) { if (id === changesFor) sayChanges(String(e), true); }
+}
+const layoutOptions = (folder) => folder.layouts.map(({ layout, example }) => el("option", { value: JSON.stringify(layout) }, example));
+
+function showTopics() {
+  const { topics } = changesAccount();
+  const rows = topics.map(({ folder: id, path, layout }) => {
+    const folder = folders.find((f) => f.id === id);
+    const pick = el("select", { id: `layout-${id}`, "aria-label": `Where mail for ${path} that comes today would go`,
+      onchange: async () => {
+        if (await changeSetup("save_topic", { folder: id, layout: JSON.parse(pick.value) })) sayChanges("Saved.");
+        $(pick.id)?.focus(); // It was drawn again.
+      } },
+    ...(folder ? layoutOptions(folder) : [el("option", {}, path)]));
+    if (folder) pick.value = JSON.stringify(layout); else pick.disabled = true;
+    const remove = el("button", { type: "button", "aria-label": `Remove ${path}`, onclick: async () => {
+      if (await changeSetup("remove_topic", { folder: id })) { sayChanges(`${path} was removed from the list. The folder itself is still there.`); $("topic-folder").focus(); }
+    } }, "Remove");
+    return el("div", { class: "setting" }, el("p", { class: "subject" }, path),
+      folders.length && !folder ? el("p", { class: "error" }, "This folder isn't there any more.") : null, el("div", { class: "topic" }, pick, remove));
+  });
+  $("topics").replaceChildren(...rows);
+  const left = folders.filter((f) => !topics.some((t) => t.folder === f.id));
+  const select = $("topic-folder");
+  select.replaceChildren(el("option", { value: "" }, folders.length ? "Choose a folder" : "Getting your folders…"), ...left.map((f) => el("option", { value: f.id }, f.path)));
+  select.onchange = () => {
+    const folder = left.find((f) => f.id === select.value);
+    $("topic-layout").replaceChildren(...(folder ? layoutOptions(folder) : []));
+    if (folder) $("topic-layout").value = JSON.stringify(folder.suggested);
+    $("topic-details").hidden = !folder;
+    $("topic-add").disabled = false;
+  };
+  select.onchange();
+}
+$("topic-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const [chosen] = $("topic-folder").selectedOptions;
+  $("topic-add").disabled = true;
+  const saved = await changeSetup("save_topic", { folder: chosen.value, layout: JSON.parse($("topic-layout").value) });
+  if (saved) sayChanges(`${chosen.textContent} was added.`);
+  $("topic-folder").focus();
+});
+
+function setAllowing(on) {
+  allowing = on;
+  $("changes-go").disabled = $("changes-token").disabled = on;
+  $("changes-go").textContent = on ? "Checking…" : "Allow";
+  if (!on) $("changes-waiting").hidden = true;
+}
+$("changes-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (allowing) return;
+  sayChanges("");
+  setAllowing(true);
+  const allowed = await changeSetup("allow_changes", { token: $("changes-token").value });
+  setAllowing(false);
+  $("changes-token").value = "";
+  if (allowed && $("changes-dialog").open) { sayChanges("Allowed. Now choose your folders."); $("topic-folder").focus(); }
+});
+$("changes-cancel").addEventListener("click", () => $("changes-dialog").close());
+$("changes-close").addEventListener("click", () => $("changes-dialog").close());
+$("changes-dialog").addEventListener("close", () => {
+  if (allowing) invoke("cancel_sign_in");
+  $("changes-token").value = "";
+});
+
 function showSettings() {
   const accounts = isConnected() ? report.accounts : [];
   $("settings-accounts").replaceChildren(...(accounts.length ? accounts.map(accountSettings) : [el("p", {}, "No account is connected.")]));
@@ -871,12 +1191,18 @@ function showSettings() {
   $("settings-busy").hidden = !checking;
   $("add-account").disabled = Boolean(checking);
   document.querySelector(`input[name=theme][value=${savedTheme()}]`).checked = true;
+  showTextSizeChoice();
   $("clear-marks").replaceChildren(askFirst("Clear Trash and Keep marks", "Every mark in every account will be cleared.", "Yes, clear them", () => {
     forgetSaved((key) => key.startsWith("choices:"));
     render();
     say("Your Trash and Keep marks are cleared.");
     $("clear-marks").querySelector("button").focus();
   }).box);
+}
+
+function showTextSizeChoice() {
+  $("text-size").value = savedTextSize();
+  $("text-size-now").textContent = `${savedTextSize()}%`;
 }
 
 /* Only ever says whether there is a key. The app has no way to show it. */
@@ -904,13 +1230,141 @@ $("key-form").addEventListener("submit", async (event) => {
   } catch (e) { say(String(e)); }
   finally { $("key-save").disabled = false; }
 });
+/* What is saved about the AI. The keys themselves can't be read here. */
+let ai = null;
+const AI_SERVICES = {
+  fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "" },
+  claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
+};
+const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
+
+async function showAiState() {
+  try { ai = await invoke("ai_state"); } catch (e) { ai = null; $("ai-now").textContent = String(e); return; }
+  const { choice, file, place } = ai;
+  $("ai-now").textContent = { off: "Off", file: `${file}, on this computer`, server: `${choice.model}, on ${place}`, remote: `${choice.model}, from ${placeName(place)}` }[choice.kind];
+  $("ai-keys").replaceChildren(...ai.keys.map((key) => askFirst(`Remove key for ${placeName(key)}`,
+    key === place ? "This also turns AI reading off." : "You'll have to add it again to use that service.", "Yes, remove it", async () => {
+      try { await invoke("remove_ai_key", { place: key }); } catch (e) { return say(String(e)); }
+      await showAiState();
+      await refresh();
+      say(`The key for ${placeName(key)} is gone from this computer.`);
+      $("open-ai").focus();
+    }).box));
+}
+
+const aiKind = () => document.querySelector("input[name=ai]:checked").value;
+function showAiForm() {
+  const kind = aiKind();
+  const service = $("ai-service").value;
+  const typed = kind === "server" || (kind === "remote" && service === "other");
+  $("ai-file").hidden = kind !== "file";
+  $("ai-service-box").hidden = kind !== "remote";
+  $("ai-address-box").hidden = !typed;
+  $("ai-address-hint").hidden = kind !== "server";
+  $("ai-key-box").hidden = $("ai-model-box").hidden = !["server", "remote"].includes(kind);
+  const known = AI_SERVICES[service];
+  const hasKey = kind === "remote" && known && ai.keys.includes(known.place);
+  $("ai-key-label").textContent = kind === "server" ? "API key, if it needs one" : hasKey ? "API key (saved; leave empty to keep it)" : "API key";
+  // Whether a typed address is on the home network is for the app to say, so a server always gets the question.
+  $("ai-agree-box").hidden = !["server", "remote"].includes(kind);
+  $("ai-agree-text").textContent = kind === "server"
+    ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Read these."
+    : `Send the full text and headers of the mail under Read these to ${known ? known.name : "this service"}. It may keep them for as long as its own rules allow.`;
+  $("ai-save").textContent = kind === "off" ? "Save" : "Try it and save";
+}
+function aiDraft() {
+  const kind = aiKind();
+  if (kind === "file") return { kind };
+  const draft = { kind, address: $("ai-address").value, model: $("ai-model").value, key: $("ai-key").value, agreed: $("ai-agree").checked };
+  return kind === "remote" ? { ...draft, service: $("ai-service").value } : draft;
+}
+/* Holds the form still while the app works on it. */
+async function aiWork(status, work) {
+  const buttons = $("ai-form").querySelectorAll("button:not(#ai-cancel), input, select");
+  buttons.forEach((b) => { b.disabled = true; });
+  $("ai-error").textContent = "";
+  $("ai-status").textContent = status;
+  try { $("ai-status").textContent = await work() || ""; }
+  catch (e) { $("ai-status").textContent = ""; $("ai-error").textContent = String(e); }
+  finally { buttons.forEach((b) => { b.disabled = false; }); }
+}
+$("open-ai").addEventListener("click", async () => {
+  await showAiState();
+  if (!ai) return say($("ai-now").textContent);
+  const { choice, file, agreed, place } = ai;
+  document.querySelector(`input[name=ai][value=${choice.kind}]`).checked = true;
+  document.querySelector("input[name=ai][value=file]").disabled = !ai.can_run_files;
+  $("ai-file-name").textContent = file;
+  $("ai-service").value = choice.service || "fireworks";
+  $("ai-address").value = choice.address || "";
+  $("ai-model").value = choice.model || "";
+  $("ai-models").replaceChildren();
+  $("ai-key").value = "";
+  $("ai-agree").checked = agreed.includes(place);
+  $("ai-error").textContent = $("ai-status").textContent = "";
+  showAiForm();
+  $("ai-dialog").showModal();
+});
+/* A model and an agreement belong to one service, so another starts without them. */
+function changeAiPlace() {
+  $("ai-model").value = aiKind() === "remote" ? AI_SERVICES[$("ai-service").value]?.model || "" : "";
+  $("ai-models").replaceChildren();
+  $("ai-agree").checked = false;
+  $("ai-key").value = "";
+  $("ai-error").textContent = $("ai-status").textContent = "";
+  showAiForm();
+}
+document.querySelectorAll("input[name=ai]").forEach((r) => r.addEventListener("change", changeAiPlace));
+$("ai-service").addEventListener("change", changeAiPlace);
+$("ai-address").addEventListener("input", () => { $("ai-agree").checked = false; });
+$("ai-pick").addEventListener("click", () => aiWork("", async () => {
+  const name = await invoke("choose_ai_file");
+  if (name) $("ai-file-name").textContent = name;
+}));
+$("ai-find").addEventListener("click", () => aiWork("Asking for its models…", async () => {
+  const models = await invoke("ai_models", { draft: aiDraft() });
+  $("ai-models").replaceChildren(...models.map((m) => el("option", { value: m })));
+  if (models.length === 1) $("ai-model").value = models[0];
+  return models.length ? `Found ${plural(models.length, "model")}. Click the Model box to see them.` : "It didn't list any models. Type the name yourself.";
+}));
+$("ai-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (aiKind() === "off") {
+    return aiWork("", async () => {
+      await invoke("turn_off_ai");
+      await showAiState();
+      await refresh();
+      return "AI reading is off, and what it wrote is deleted.";
+    });
+  }
+  aiWork(aiKind() === "file" ? "Loading the model and trying it on a practice message. This can take a few minutes." : "Trying it on a practice message…", async () => {
+    const { summary, seconds } = await invoke("save_ai", { draft: aiDraft() });
+    $("ai-key").value = "";
+    await showAiState();
+    showAiForm();
+    readWithAi();
+    return `Saved. It read a practice message in ${seconds.toFixed(1)} seconds${summary ? ` and wrote: "${summary}"` : "."}`;
+  });
+});
+$("ai-cancel").addEventListener("click", () => $("ai-dialog").close());
+$("ai-dialog").addEventListener("close", () => {
+  // A model that is still being tried isn't wanted any more.
+  if ($("ai-save").disabled) invoke("stop_ai").catch(() => {});
+  $("ai-key").value = "";
+});
+
 document.querySelectorAll("input[name=theme]").forEach((r) => r.addEventListener("change", () => {
   try { localStorage.setItem("theme", r.value); showTheme(); say(""); } catch { say("Couldn't save that choice."); }
 }));
+$("text-size").addEventListener("input", () => {
+  try { localStorage.setItem("text-size", $("text-size").value); showTextSize(); say(""); } catch { say("Couldn't save that choice."); }
+  showTextSizeChoice();
+});
 $("open-settings").addEventListener("click", () => {
   say("");
   showSettings();
   showKeyState();
+  showAiState();
   $("settings-dialog").showModal();
 });
 $("add-account").addEventListener("click", () => { $("settings-dialog").close(); openConnect(); });
@@ -929,11 +1383,20 @@ window.addEventListener("focus", () => {
     Object.assign(checking, payload);
     showProgress();
   });
+  await tauri.event.listen("ai-progress", ({ payload }) => {
+    if (!aiReading) return;
+    // It can take a while, so what is ready is shown now and then.
+    const isTime = payload.done && payload.done % 10 === 0 && payload.done !== aiReading.done;
+    Object.assign(aiReading, payload);
+    showProgress();
+    if (isTime && !checking) refresh();
+  });
   await tauri.event.listen("sign-in-link", ({ payload }) => {
     signInLink = payload;
-    $("copy-link").textContent = "Copy the link if no page opened";
-    $("waiting").hidden = false;
-    $("connect-cancel").scrollIntoView({ block: "end" });
+    const [waiting, link, cancel] = allowing ? ["changes-waiting", "changes-copy-link", "changes-cancel"] : ["waiting", "copy-link", "connect-cancel"];
+    $(link).textContent = "Copy the link if no page opened";
+    $(waiting).hidden = false;
+    $(cancel).scrollIntoView({ block: "end" });
   });
   await start();
 })();

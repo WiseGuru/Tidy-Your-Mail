@@ -8,28 +8,25 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <div class="who">
-    <h1>Mail Tidy</h1>
-    <p id="account">Opening…</p>
-  </div>
-  <div class="top-actions">
-    <button id="rescan" class="quiet" hidden>Check mail again</button>
-    <button id="open-settings" class="quiet">Settings</button>
-    <button id="open-connect" class="main" hidden>Connect your mail</button>
-  </div>
-</header>
-
 <div class="desk">
-  <nav aria-label="Sections">
-    <button data-view="read"><span>Read these</span><b id="n-read"></b></button>
-    <button data-view="scams"><span>Possible scams</span><b id="n-scams"></b></button>
-    <button data-view="go"><span>Could go</span><b id="n-go"></b></button>
-    <button data-view="rules"><span>Keep it tidy</span><b id="n-rules"></b></button>
-  </nav>
+  <div class="side">
+    <nav aria-label="Sections">
+      <button data-view="read"><span>Read these</span><b id="n-read"></b></button>
+      <button data-view="scams"><span>Possible scams</span><b id="n-scams"></b></button>
+      <button data-view="go"><span>Could go</span><b id="n-go"></b></button>
+      <button data-view="rules"><span>Keep it tidy</span><b id="n-rules"></b></button>
+      <button data-view="alerts"><span>Alerts</span><b id="n-alerts"></b></button>
+    </nav>
+    <div class="status">
+      <p id="account">Opening…</p>
+      <div id="progress"></div>
+      <button id="rescan" class="quiet" hidden>Check mail again</button>
+      <button id="open-connect" class="main" hidden>Connect your mail</button>
+      <button id="open-settings">Settings</button>
+    </div>
+  </div>
   <main id="main" tabindex="-1">
-    <div id="progress"></div>
-    <div id="notices"></div>
+    <div class="logo"><img src="logo.png" alt=""><h1>Mail Tidy</h1></div>
     <div id="view"></div>
   </main>
 </div>
@@ -37,7 +34,7 @@
 <dialog id="connect-dialog" aria-labelledby="connect-title">
   <form id="connect-form" method="dialog">
     <h2 id="connect-title">Connect your mail</h2>
-    <p>The app asks for read-only access. It can look at mail, but not change it. It reads the text of a message only when something about it looks suspicious.</p>
+    <p>The app asks for read-only access. It can look at mail, but not change it. If you want it to file messages for you, you can allow that later in Settings. It reads the text of a message only when something about it looks suspicious.</p>
     <fieldset class="pick">
       <legend>Mail service</legend>
       <label><input type="radio" name="service" value="fastmail" checked> Fastmail</label>
@@ -98,6 +95,76 @@
     </div>
   </form>
 </dialog>
+<dialog id="file-dialog" aria-labelledby="file-title">
+  <h2 id="file-title">File this message</h2>
+  <p id="file-subject" class="subject"></p>
+  <p id="file-hint"></p>
+  <div id="file-topics" class="stack"></div>
+  <div id="file-other">
+    <button type="button" id="file-more" class="quiet">Another folder</button>
+    <form id="file-form" hidden>
+      <label class="field" for="file-folder">Folder</label>
+      <select id="file-folder" required></select>
+      <div class="choose"><button type="submit">File here</button></div>
+    </form>
+  </div>
+  <p id="file-error" class="error" role="alert"></p>
+  <div class="row"><button type="button" id="file-cancel" class="quiet">Cancel</button></div>
+</dialog>
+<dialog id="changes-dialog" aria-labelledby="changes-title">
+  <h2 id="changes-title">File and mark mail</h2>
+  <p id="changes-account" class="addr"></p>
+
+  <form id="changes-form">
+    <p>When you press a button, Mail Tidy can move a message into one of your folders or mark it as read. It needs a second sign-in for that. The first one stays as it is and only reads.</p>
+    <div id="changes-fastmail">
+      <ol>
+        <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
+        <li>Under Connected apps &amp; API tokens, click Manage API tokens, then New API token.</li>
+        <li>For the type, choose JMAP. Include Email only, and don't choose read-only access. Leave Email submission off.</li>
+        <li>Copy the token and paste it here.</li>
+      </ol>
+      <p>Fastmail lets this token delete mail too. Mail Tidy never does.</p>
+      <label class="field" for="changes-token">Fastmail token for changes</label>
+      <input id="changes-token" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="changes-gmail">
+      <ol>
+        <li>In Google Cloud, open Google Auth Platform, then Data Access, and add gmail.modify.</li>
+        <li>Click Allow here, and sign in on the page that opens with the address above.</li>
+      </ol>
+      <p>Google's permission also covers writing and sending mail. Mail Tidy never does either.</p>
+    </div>
+    <div id="changes-waiting" class="notice" role="status" hidden>
+      <p>Finish signing in with Google in your browser.</p>
+      <button type="button" id="changes-copy-link" class="quiet"></button>
+    </div>
+    <div class="row">
+      <button type="button" id="changes-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="changes-go" class="main">Allow</button>
+    </div>
+  </form>
+
+  <div id="changes-setup">
+    <p>Choose the folders you file into most. They are listed when you press File on a message.</p>
+    <div id="topics"></div>
+    <form id="topic-form">
+      <label class="field" for="topic-folder">Add a folder</label>
+      <select id="topic-folder" required></select>
+      <div id="topic-details">
+        <label class="field" for="topic-layout">Where mail that comes today would go</label>
+        <select id="topic-layout"></select>
+        <p>If the folder for a year or month is missing, the app makes it when you file.</p>
+        <div class="choose"><button type="submit" id="topic-add">Add folder</button></div>
+      </div>
+    </form>
+    <div id="changes-stop"></div>
+  </div>
+  <div class="settings-foot">
+    <p id="changes-status" role="status"></p>
+    <button type="button" id="changes-close" class="main">Done</button>
+  </div>
+</dialog>
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
   <section>
@@ -115,10 +182,19 @@
       <label><input type="radio" name="theme" value="light"> Light</label>
       <label><input type="radio" name="theme" value="dark"> Dark</label>
     </fieldset>
+    <label class="field" for="text-size">Text size: <output id="text-size-now" for="text-size"></output></label>
+    <input id="text-size" type="range" min="70" max="140" step="10">
+    <p>In a very small window, text is shown smaller so that it fits.</p>
+  </section>
+  <section>
+    <h3>AI reading</h3>
+    <p>An AI model can sum up the mail under Read these, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
+    <div class="choose"><button type="button" id="open-ai">Set up AI reading</button></div>
+    <div id="ai-keys"></div>
   </section>
   <section>
     <h3>URLScan key</h3>
-    <p>Used only when you ask to check a site. Now: <b id="key-state"></b></p>
+    <p>Used when you ask to check a site. If an AI model reads your mail, the app also looks for earlier scans of sites in doubtful messages. That never opens the site, but URLScan learns its name. Now: <b id="key-state"></b></p>
     <form id="key-form">
       <label class="field" for="new-key">New key</label>
       <input id="new-key" type="password" autocomplete="off" spellcheck="false" required>
@@ -135,6 +211,55 @@
     <p id="settings-status" role="status"></p>
     <button type="button" id="settings-close" class="main">Done</button>
   </div>
+</dialog>
+<dialog id="ai-dialog" aria-labelledby="ai-title">
+  <h2 id="ai-title">AI reading</h2>
+  <form id="ai-form">
+    <p>The AI reads the full text and headers of the messages under Read these. Possible scams and likely spam are never sent to it. It can make mistakes, so open a message before you act on it.</p>
+    <fieldset class="pick">
+      <legend>Who reads your mail</legend>
+      <label><input type="radio" name="ai" value="off"> No AI</label>
+      <label><input type="radio" name="ai" value="file"> A model file on this computer</label>
+      <label><input type="radio" name="ai" value="server"> My own server</label>
+      <label><input type="radio" name="ai" value="remote"> A remote service</label>
+    </fieldset>
+
+    <div id="ai-file">
+      <p>Choose a GGUF model file. The app runs it while it reads, then stops it. Your mail stays on this computer.</p>
+      <div class="choose"><button type="button" id="ai-pick">Choose a file…</button> <span id="ai-file-name" class="addr"></span></div>
+    </div>
+    <div id="ai-service-box">
+      <label class="field" for="ai-service">Service</label>
+      <select id="ai-service">
+        <option value="fireworks">Fireworks</option>
+        <option value="claude">Claude</option>
+        <option value="other">Another that works like OpenAI's</option>
+      </select>
+    </div>
+    <div id="ai-address-box">
+      <label class="field" for="ai-address">Address</label>
+      <input id="ai-address" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434">
+      <p id="ai-address-hint">Works with Ollama, llama.cpp and others that speak the same language.</p>
+    </div>
+    <div id="ai-key-box">
+      <label class="field" for="ai-key" id="ai-key-label">API key</label>
+      <input id="ai-key" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="ai-model-box">
+      <label class="field" for="ai-model">Model</label>
+      <input id="ai-model" list="ai-models" autocomplete="off" spellcheck="false">
+      <datalist id="ai-models"></datalist>
+      <div class="choose"><button type="button" id="ai-find">Find models</button></div>
+    </div>
+    <label id="ai-agree-box" class="agree"><input id="ai-agree" type="checkbox"> <span id="ai-agree-text"></span></label>
+
+    <p id="ai-error" class="error" role="alert"></p>
+    <p id="ai-status" role="status"></p>
+    <div class="row">
+      <button type="button" id="ai-cancel" class="quiet">Close</button>
+      <button type="submit" id="ai-save" class="main">Try it and save</button>
+    </div>
+  </form>
 </dialog>
 <div id="toast" role="status"></div>
 <script src="sample-report.js"></script>

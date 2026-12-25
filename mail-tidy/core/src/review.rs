@@ -1,31 +1,36 @@
-//! Messages the person is done with, or wants to see again later. This only
-//! changes what the app lists: nothing happens to the mail itself.
+//! Messages the person is done with, or wants to see again later. This is only
+//! about what the app lists. What happens to the mail itself is in `filing`.
 
 use crate::accounts::{delete, Account, Store};
+use crate::filing::Move;
 use crate::marks::message_key;
 use chrono::{DateTime, Days, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const FILE: &str = "reviewed-messages.json";
-const WHAT: &str = "messages you marked Done or Later";
+const WHAT: &str = "messages you cleared";
 
 /// By `message_key`.
 type Reviewed = BTreeMap<String, SetAside>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "state")]
 pub enum SetAside {
     Done,
     /// Listed again from this moment on.
     Later { until: DateTime<Utc> },
+    /// Marked as read in the mail service too.
+    MarkedRead,
+    /// Moved to a folder in the mail service.
+    Filed { path: String, change: Move },
 }
 
 impl SetAside {
-    fn holds(self, now: DateTime<Utc>) -> bool {
+    fn holds(&self, now: DateTime<Utc>) -> bool {
         match self {
-            SetAside::Done => true,
-            SetAside::Later { until } => now < until,
+            SetAside::Later { until } => now < *until,
+            SetAside::Done | SetAside::MarkedRead | SetAside::Filed { .. } => true,
         }
     }
 }
@@ -37,6 +42,7 @@ pub enum Choice {
     Done,
     /// Until tomorrow.
     Later,
+    MarkRead,
     PutBack,
 }
 
@@ -46,9 +52,29 @@ impl Choice {
         match self {
             Choice::Done => Some(SetAside::Done),
             Choice::Later => Some(SetAside::Later { until: tomorrow(now) }),
+            Choice::MarkRead => Some(SetAside::MarkedRead),
             Choice::PutBack => None,
         }
     }
+
+    /// What the mail service has to do for this, given what was done before.
+    pub fn change(self, before: Option<&SetAside>) -> Result<Change, String> {
+        match (self, before) {
+            (Choice::PutBack, Some(SetAside::Filed { change, .. })) => Ok(Change::Unfile(change.clone())),
+            (Choice::PutBack, Some(SetAside::MarkedRead)) => Ok(Change::SetRead(false)),
+            // Another choice would lose what putting it back needs to know.
+            (_, Some(SetAside::Filed { .. } | SetAside::MarkedRead)) => Err("Put this message back first.".into()),
+            (Choice::MarkRead, _) => Ok(Change::SetRead(true)),
+            _ => Ok(Change::Nothing),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    Nothing,
+    SetRead(bool),
+    Unfile(Move),
 }
 
 fn tomorrow<Tz: TimeZone>(now: DateTime<Tz>) -> DateTime<Utc> {
@@ -67,6 +93,11 @@ impl Store {
                 None => all.remove(&key),
             }
         })
+    }
+
+    /// What was last done with one message, whether or not it still holds.
+    pub fn state(&self, account: &str, message: &str) -> Result<Option<SetAside>, String> {
+        Ok(self.saved::<Reviewed>(FILE, WHAT)?.remove(&message_key(account, message)))
     }
 
     /// This account's messages that are set aside now, by id.
@@ -105,6 +136,23 @@ mod tests {
         let later = Choice::Later.at(evening_in_new_york).unwrap();
         assert_eq!(later, SetAside::Later { until: at("2026-12-25T05:00:00Z") });
         assert!(later.holds(at("2026-12-25T04:59:59Z")) && !later.holds(at("2026-12-25T05:00:00Z")));
+    }
+
+    #[test]
+    fn putting_back_reverses_what_was_done_to_the_mail() {
+        let moved: Move = serde_json::from_str(r#"{"from":["in"],"to":"b"}"#).unwrap();
+        let filed = SetAside::Filed { path: "Bills".into(), change: moved.clone() };
+        assert_eq!(Choice::PutBack.change(Some(&filed)), Ok(Change::Unfile(moved)));
+        assert_eq!(Choice::PutBack.change(Some(&SetAside::MarkedRead)), Ok(Change::SetRead(false)));
+        assert_eq!(Choice::MarkRead.change(None), Ok(Change::SetRead(true)));
+        for before in [None, Some(&SetAside::Done)] {
+            for choice in [Choice::Done, Choice::Later, Choice::PutBack] {
+                assert_eq!(choice.change(before), Ok(Change::Nothing), "{choice:?}");
+            }
+        }
+        assert!(Choice::Done.change(Some(&filed)).is_err() && Choice::Later.change(Some(&SetAside::MarkedRead)).is_err());
+        let saved = serde_json::to_string(&filed).unwrap();
+        assert_eq!(serde_json::from_str::<SetAside>(&saved).unwrap(), filed);
     }
 
     #[test]

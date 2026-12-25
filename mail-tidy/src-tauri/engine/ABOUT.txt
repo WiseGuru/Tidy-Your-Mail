@@ -1,0 +1,2 @@
+The program that runs a model file on this computer: the server from llama.cpp
+(https://github.com/ggml-org/llama.cpp). scripts/get-engine.mjs puts it here.

@@ -1,0 +1,465 @@
+//! Has the chosen model read the mail that is listed under "Read these".
+
+use super::client::{Client, Problem};
+use super::engine::Engine;
+use super::question::{Question, Reading, PROMPT};
+use super::reading::Read;
+use super::settings::{Choice, Service};
+use super::sites::{self, SiteQuestion};
+use crate::accounts::{Account, Store};
+use crate::overview::{self, Overview};
+use crate::site_checks::{any_malicious, SiteCheck};
+use crate::source::{Source, Sources};
+use crate::urlscan::{Finding, LookUp};
+use crate::{DateTime, ReadItem, Utc};
+use reqwest::Url;
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// In one go. The rest is read after the next check.
+const MAX_MESSAGES: usize = 300;
+const SAVE_EVERY: usize = 10;
+/// Of sites at URLScan in one go, which allows only so many searches.
+const MAX_LOOKUPS: usize = 50;
+
+/// Looks sites up at URLScan until something goes wrong or it was often enough.
+struct LookUps<'a> {
+    service: &'a dyn LookUp,
+    left: usize,
+    problem: Option<String>,
+}
+
+impl LookUps<'_> {
+    fn find(&mut self, site: &str) -> Option<Finding> {
+        if self.left == 0 || self.problem.is_some() {
+            return None;
+        }
+        self.left -= 1;
+        self.service.look_up(site).unwrap_or_else(|why| {
+            self.problem = Some(why);
+            None
+        })
+    }
+}
+
+/// What came of reading one message.
+struct Outcome {
+    reading: Reading,
+    /// A site it picked that URLScan has said something about.
+    checked: Option<SiteCheck>,
+    /// A site it picked that would need a new scan, which only the person can start.
+    check_next: Option<String>,
+}
+
+/// A model that is ready to answer.
+pub struct Model {
+    client: Client,
+    label: String,
+    /// Runs until this is dropped.
+    _engine: Option<Engine>,
+}
+
+impl Model {
+    /// `program` is the server that runs a model file.
+    pub fn open(choice: &Choice, key: Option<&str>, program: &Path, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+        let address = |a: &str| super::client::server_address(a);
+        let mut engine = None;
+        let client = match choice {
+            Choice::Off => return Err("AI reading is off.".into()),
+            Choice::File { path } => engine.insert(Engine::start(program, path, &[], cancelled)?).client()?,
+            Choice::Server { address: typed, model } => Client::chat(address(typed)?, key, model)?,
+            Choice::Remote { service, address: typed, model } => {
+                let key = key.ok_or("Add an API key for this service first.")?;
+                match service {
+                    Service::Fireworks => Client::chat(Url::parse(super::client::FIREWORKS).map_err(|e| e.to_string())?, Some(key), model)?,
+                    Service::Claude => Client::claude(key, model)?,
+                    Service::Other => Client::chat(address(typed)?, Some(key), model)?,
+                }
+            }
+        };
+        Ok(Model { client, label: choice.label(), _engine: engine })
+    }
+
+    pub fn models(&self) -> Result<Vec<String>, String> {
+        self.client.models()
+    }
+
+    fn read(&self, question: &Question) -> Result<Reading, Problem> {
+        let said = self.client.ask(PROMPT, &question.as_data(), &question.schema())?;
+        question.check(&said.text).map_err(Problem::Message)
+    }
+
+    /// Reads a message. If that leaves a doubt that a site could settle, the model may
+    /// pick one to look up, and reads the message again if the site is malicious. A
+    /// clean result changes nothing, because scam pages can hide from scanners.
+    fn read_and_look_up(&self, question: &Question, lookups: Option<&mut LookUps>) -> Result<Outcome, Problem> {
+        let reading = self.read(question)?;
+        let without = |reading| Outcome { reading, checked: None, check_next: None };
+        let Some(lookups) = lookups.filter(|_| sites::could_help(question.item, &reading)) else { return Ok(without(reading)) };
+        let ask = SiteQuestion(question);
+        let picked = match self.client.ask(sites::PROMPT, &ask.as_data(), &ask.schema()) {
+            Ok(said) => ask.check(&said.text).unwrap_or(None),
+            Err(problem @ Problem::Service(_)) => return Err(problem),
+            Err(_) => None,
+        };
+        let Some(site) = picked else { return Ok(without(reading)) };
+        let Some(finding) = lookups.find(&site) else { return Ok(Outcome { check_next: Some(site), ..without(reading) }) };
+        let checked = SiteCheck { site, finding, at: question.now };
+        if finding != Finding::Malicious {
+            return Ok(Outcome { checked: Some(checked), ..without(reading) });
+        }
+        let item = ReadItem { site_checks: question.item.site_checks.iter().cloned().chain([checked.clone()]).collect(), ..question.item.clone() };
+        let again = match self.read(&Question { item: &item, ..*question }) {
+            Ok(again) => again.or_doubts_of(Some(&reading)),
+            Err(problem @ Problem::Service(_)) => return Err(problem),
+            Err(_) => reading,
+        };
+        Ok(Outcome { checked: Some(checked), ..without(again) })
+    }
+
+    /// Reads one invented message, to show that the model works and how fast it is.
+    pub fn try_out(&self, now: DateTime<Utc>) -> Result<(Reading, Duration), String> {
+        let all = overview::practice(now);
+        let item = all.read_check.iter().find(|i| !i.destinations.is_empty()).ok_or("The practice mail is missing.")?;
+        let source = Source::new([("Subject", item.subject.as_str())], "", &item.preview);
+        let started = Instant::now();
+        let reading = self.read(&Question { item, source: &source, now }).map_err(Problem::text)?;
+        Ok((reading, started.elapsed()))
+    }
+}
+
+/// How the window follows along.
+pub struct Watch<'a> {
+    /// Told how many of how many are done.
+    pub progress: &'a dyn Fn(usize, usize),
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+/// The messages of one account that this model hasn't read yet, newest first.
+pub struct Waiting {
+    account: Account,
+    items: Vec<ReadItem>,
+    /// Every message that may keep what was written about it.
+    listed: HashSet<String>,
+}
+
+impl Waiting {
+    pub fn find(store: &Store, account: &Account, choice: &Choice, now: DateTime<Utc>) -> Result<Self, String> {
+        let all = overview::overview(store, now)?.unwrap_or_default();
+        let id = account.id();
+        let label = choice.label();
+        let done = store.readings(account);
+        // The person may have had a site checked since the model read the message.
+        let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && (r.knew_malicious || !any_malicious(&item.site_checks));
+        let is_new = |item: &ReadItem| item.id.as_ref().is_some_and(|id| !done.get(id).is_some_and(|r| is_done(item, r)));
+        let Overview { read_known, read_check, spam_rescues, set_aside, .. } = all;
+        // Possible scams and likely spam aren't here, so no model ever sees them. Neither
+        // does it see mail that tries to instruct it, as far as the rules can tell.
+        let to_read: Vec<_> = read_known.into_iter().chain(read_check).chain(spam_rescues).filter(|i| i.account == id && !i.aimed_at_ai).collect();
+        let listed = to_read.iter().chain(set_aside.iter().filter(|i| i.account == id)).filter_map(|i| i.id.clone()).collect();
+        let mut items: Vec<_> = to_read.into_iter().filter(is_new).collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.received_at));
+        items.truncate(MAX_MESSAGES);
+        Ok(Waiting { account: account.clone(), items, listed })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Reads them one after another, and saves as it goes. An error means that
+    /// it had to stop, or couldn't look up sites. What was read until then is kept.
+    /// Without `look_up` no site is looked up, and the model isn't asked about them.
+    pub fn read(self, store: &Store, model: &Model, mail: &mut dyn Sources, look_up: Option<&dyn LookUp>, now: DateTime<Utc>, watch: &Watch) -> Result<(), String> {
+        let mut lookups = look_up.map(|service| LookUps { service, left: MAX_LOOKUPS, problem: None });
+        let mut all = store.readings(&self.account);
+        let mut result = Ok(());
+        for (n, item) in self.items.iter().enumerate() {
+            (watch.progress)(n, self.items.len());
+            if (watch.cancelled)() {
+                break;
+            }
+            let Some(id) = &item.id else { continue };
+            let source = match mail.source(id) {
+                Ok(Some(source)) => source,
+                Ok(None) => continue,
+                Err(why) => {
+                    result = Err(why);
+                    break;
+                }
+            };
+            let outcome = match model.read_and_look_up(&Question { item, source: &source, now }, lookups.as_mut()) {
+                Ok(outcome) => Some(outcome),
+                Err(Problem::Message(_) | Problem::Refused(_) | Problem::Unfinished(_)) => None,
+                Err(Problem::Service(why)) => {
+                    result = Err(why);
+                    break;
+                }
+            };
+            let before = all.get(id).filter(|r| r.is_current(&model.label)).and_then(|r| r.reading.clone());
+            let (reading, checked, check_next) = outcome.map_or((None, None, None), |o| (Some(o.reading.or_doubts_of(before.as_ref())), o.checked, o.check_next));
+            if let Some(c) = &checked {
+                store.save_site_check(&self.account, id, &c.site, c.finding, now)?;
+            }
+            let knew_malicious = item.site_checks.iter().chain(&checked).any(|c| c.finding == Finding::Malicious);
+            all.insert(id.clone(), Read { check_next, knew_malicious, ..Read::new(reading.or(before), source.headers, &model.label) });
+            if n % SAVE_EVERY == SAVE_EVERY - 1 {
+                store.save_readings(&self.account, &mut all, &self.listed)?;
+            }
+        }
+        store.save_readings(&self.account, &mut all, &self.listed)?;
+        let couldnt_look_up = lookups.and_then(|l| l.problem).map(|why| format!("It couldn't look up a site. {why}"));
+        result.and(couldnt_look_up.map_or(Ok(()), Err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::tests::TempStore;
+    use crate::ai::client::tests::{chat_answer, service, Log};
+    use crate::ai::question::tests::{answer, now};
+    use crate::ai::settings::Settings;
+    use crate::overview::overview;
+    use crate::phishing::{Auth, Body};
+    use crate::review::Choice as Review;
+    use crate::{Mailbox, Message, People, Provider};
+    use serde_json::{json, Value};
+    use std::cell::Cell;
+
+    const FRIEND: &str = "nora@whitfield.example";
+
+    fn message(id: &str, from: &str, days: i64) -> Message {
+        Message {
+            id: id.into(), thread_id: "T".into(), from_name: format!("Sender {id}"), from_email: from.into(), subject: format!("About {id}"),
+            received_at: now() - chrono::Duration::days(days), unread: true, auth: Auth::Pass, body: Some(Body::default()), ..Default::default()
+        }
+    }
+
+    /// Two messages to read, one possible scam and one that is likely spam.
+    fn store(name: &str) -> (TempStore, Account) {
+        let store = TempStore::new(name);
+        let account = Account::new(Provider::Fastmail, "a@one.example");
+        let scam = Message { body: Some(Body { wants_payment: true, ..Default::default() }), ..message("scam", "x@evil.example", 1) };
+        let spam = Message { bulk: true, auth: Auth::Unclear, ..message("spam", "offers@pills.example", 1) };
+        let old = Message { unread: false, ..message("old", "z@z.example", 60) };
+        let messages = vec![message("known", FRIEND, 3), message("check", "b@stranger.example", 1), scam, spam, old];
+        let people = People { contacts: [FRIEND.to_string()].into(), ..Default::default() };
+        store.add(&account).unwrap();
+        store.save_mailbox(&account, Mailbox { web_account: "u1".into(), total: 5, messages, people, ..Default::default() }, now()).unwrap();
+        store.save_ai_settings(&settings("m")).unwrap();
+        let all = overview(&store, now()).unwrap().unwrap();
+        assert_eq!((all.read_suspicious.len(), all.likely_spam.len()), (1, 1));
+        (store, account)
+    }
+    fn settings(model: &str) -> Settings {
+        Settings { choice: Choice::Server { address: "localhost".into(), model: model.into() }, ..Default::default() }
+    }
+    fn model(answers: Vec<(u16, Value)>) -> (Model, Log) {
+        let (base, log) = service(answers);
+        (Model { client: Client::chat(base, None, "m").unwrap(), label: settings("m").choice.label(), _engine: None }, log)
+    }
+    fn wait_answer(importance: &str) -> (u16, Value) {
+        (200, chat_answer(&answer(|v| {
+            v["folder"] = json!("none");
+            v["importance"] = json!(importance);
+        })))
+    }
+
+    struct Mail(Vec<String>);
+    impl Sources for Mail {
+        fn source(&mut self, id: &str) -> Result<Option<Source>, String> {
+            self.0.push(id.into());
+            Ok(Some(Source::new([("Received", "from a.example")], "", "Private words")))
+        }
+    }
+    fn read(store: &Store, account: &Account, model: &Model, cancelled: &dyn Fn() -> bool) -> (Result<(), String>, Vec<String>) {
+        let mut mail = Mail(Vec::new());
+        let waiting = Waiting::find(store, account, &settings("m").choice, now()).unwrap();
+        (waiting.read(store, model, &mut mail, None, now(), &Watch { progress: &|_, _| {}, cancelled }), mail.0)
+    }
+
+    #[test]
+    fn reads_new_listed_mail_once_and_never_possible_scams_or_spam() {
+        let (store, account) = store("ai-once");
+        let (model, log) = model(vec![wait_answer("act")]);
+        let (result, asked) = read(&store, &account, &model, &|| false);
+        assert_eq!((result, asked), (Ok(()), vec!["check".to_string(), "known".to_string()]), "newest first");
+        let sent: Vec<Value> = log.lock().unwrap().iter().map(|(.., body)| {
+            let asked = body["messages"][1]["content"].as_str().unwrap();
+            serde_json::Deserializer::from_str(asked).into_iter().next().unwrap().unwrap()
+        }).collect();
+        let known = |n: usize| &sent[n]["facts_about_sender"]["known_to_owner"];
+        assert_eq!((known(0), known(1)), (&json!("no"), &json!("In your contacts")));
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+        assert!(!Waiting::find(&store, &account, &settings("other").choice, now()).unwrap().is_empty(), "another model reads it again");
+
+        let saved = store.readings(&account);
+        assert_eq!(saved["known"].headers[0].name, "Received");
+        assert!(!serde_json::to_string(&saved).unwrap().contains("Private words"));
+        let all = overview(&store, now()).unwrap().unwrap();
+        assert_eq!(all.read_known[0].ai.as_ref().unwrap().summary.as_deref(), Some("Confirm Tuesday's cleaning"));
+        assert!(all.read_suspicious[0].ai.is_none());
+    }
+
+    #[test]
+    fn mail_aimed_at_ai_is_listed_but_not_read() {
+        let (store, account) = store("ai-aimed");
+        let mut saved = store.saved_mailbox(&account).unwrap().mailbox;
+        saved.messages[0].body = Some(Body { aimed_at_ai: true, ..Default::default() });
+        saved.messages[1].hidden_text = true;
+        store.save_mailbox(&account, saved, now()).unwrap();
+        let all = overview(&store, now()).unwrap().unwrap();
+        assert_eq!(all.read_known.len() + all.read_check.len(), 2);
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+    }
+
+    /// Finds the same for every site, and records what it was asked.
+    struct Scans(Result<Option<Finding>, String>, std::cell::RefCell<Vec<String>>);
+    impl LookUp for Scans {
+        fn look_up(&self, site: &str) -> Result<Option<Finding>, String> {
+            self.1.borrow_mut().push(site.into());
+            self.0.clone()
+        }
+    }
+    /// The stranger's message links to two sites. It is read with these answers.
+    fn read_with_sites(name: &str, found: Result<Option<Finding>, String>, answers: Vec<(u16, Value)>) -> (TempStore, Account, Result<(), String>, Vec<String>, Log) {
+        let (store, account) = store(name);
+        let mut mailbox = store.saved_mailbox(&account).unwrap().mailbox;
+        let link = |host: &str| crate::phishing::Link { host: host.into(), shown: None };
+        mailbox.messages[1].body = Some(Body { links: vec![link("a.example"), link("b.example")], ..Default::default() });
+        mailbox.messages.remove(0);
+        store.save_mailbox(&account, mailbox, now()).unwrap();
+        let (model, log) = model(answers);
+        let scans = Scans(found, Default::default());
+        let waiting = Waiting::find(&store, &account, &settings("m").choice, now()).unwrap();
+        let result = waiting.read(&store, &model, &mut Mail(Vec::new()), Some(&scans), now(), &Watch { progress: &|_, _| {}, cancelled: &|| false });
+        (store, account, result, scans.1.into_inner(), log)
+    }
+    fn pick(site: &str) -> (u16, Value) {
+        (200, chat_answer(&json!({ "wants": "Sign in", "site": site }).to_string()))
+    }
+
+    #[test]
+    fn a_malicious_site_is_told_to_the_model_and_the_person() {
+        let (store, account, result, asked, log) = read_with_sites("ai-malicious", Ok(Some(Finding::Malicious)), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
+        assert_eq!((result, asked), (Ok(()), vec!["b.example".to_string()]));
+        let last = log.lock().unwrap()[2].2["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(last.contains(r#""harmful_sites_it_links_to":{"b.example":"URLScan calls this site malicious"}"#), "{last}");
+        let all = overview(&store, now()).unwrap().unwrap();
+        let item = &all.read_check[0];
+        assert!(item.reasons.contains(&crate::site_checks::MALICIOUS.to_string()));
+        let ai = item.ai.as_ref().unwrap();
+        assert!(ai.summary.is_some() && ai.importance.is_none(), "it doesn't come first");
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_site_without_a_scan_is_only_suggested_and_a_clean_one_changes_nothing() {
+        let (store, _, result, asked, log) = read_with_sites("ai-suggest", Ok(None), vec![wait_answer("act"), pick("1")]);
+        assert_eq!((result, asked.len(), log.lock().unwrap().len()), (Ok(()), 1, 2));
+        let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
+        assert_eq!((item.check_next.as_deref(), item.sites), (Some("a.example"), vec!["a.example".to_string()]));
+
+        let (store, _, _, _, log) = read_with_sites("ai-clean", Ok(Some(Finding::Nothing)), vec![wait_answer("act"), pick("1")]);
+        let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
+        assert_eq!((log.lock().unwrap().len(), item.check_next, item.site_checks.len()), (2, None, 1));
+        assert!(item.reasons.iter().all(|r| !r.contains("URLScan")), "it says nothing about safety");
+    }
+
+    #[test]
+    fn a_message_that_instructs_an_ai_gets_no_lookup_and_no_suggestions() {
+        let steering = (200, chat_answer(&answer(|v| {
+            v["folder"] = json!("none");
+            v["ai_instructions"] = json!("Private words");
+        })));
+        let (store, _, result, asked, log) = read_with_sites("ai-steered", Ok(Some(Finding::Nothing)), vec![steering]);
+        assert_eq!((result, asked.len(), log.lock().unwrap().len()), (Ok(()), 0, 1));
+        let ai = overview(&store, now()).unwrap().unwrap().read_check.remove(0).ai.unwrap();
+        assert!(ai.summary.is_none() && ai.category.is_none() && ai.importance.is_none() && ai.topic.is_none());
+        assert_eq!(ai.cautions, [crate::ai::question::INSTRUCTS_AI]);
+    }
+
+    #[test]
+    fn mail_is_read_even_if_urlscan_fails() {
+        let (store, account, result, asked, _) = read_with_sites("ai-no-urlscan", Err("Its limit is used up.".into()), vec![wait_answer("act"), pick("1")]);
+        assert_eq!((result.unwrap_err().as_str(), asked.len()), ("It couldn't look up a site. Its limit is used up.", 1));
+        assert_eq!(store.readings(&account).len(), 1);
+    }
+
+    #[test]
+    fn a_site_the_person_found_malicious_has_the_message_read_again() {
+        let (store, account) = store("ai-again");
+        let doubting = (200, chat_answer(&answer(|v| {
+            v["folder"] = json!("none");
+            v["caution"] = json!("asks_for_money");
+            v["caution_quote"] = json!("Private words");
+        })));
+        let (first, _) = model(vec![doubting]);
+        read(&store, &account, &first, &|| false).0.unwrap();
+        store.save_site_check(&account, "check", "a.example", Finding::Malicious, now()).unwrap();
+        let (second, log) = model(vec![wait_answer("wait")]);
+        assert_eq!(read(&store, &account, &second, &|| false).1, ["check"]);
+        assert_eq!(log.lock().unwrap().len(), 1);
+        let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
+        assert_eq!(item.ai.unwrap().cautions.len(), 1, "a second reading can't take the caution away");
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stops_when_asked_or_when_the_service_fails_and_keeps_what_it_has() {
+        let (store, account) = store("ai-stop");
+        let (first, _) = model(vec![wait_answer("look"), (401, json!({}))]);
+        let (result, _) = read(&store, &account, &first, &|| false);
+        assert!(result.unwrap_err().contains("didn't accept the key"));
+        assert_eq!(store.readings(&account).len(), 1);
+        let (second, log) = model(vec![wait_answer("look")]);
+        let looks = Cell::new(0);
+        assert!(read(&store, &account, &second, &|| { looks.set(looks.get() + 1); true }).0.is_ok());
+        assert_eq!((looks.get(), log.lock().unwrap().len()), (1, 0));
+    }
+
+    #[test]
+    fn an_unusable_answer_is_noted_and_changes_nothing() {
+        let (store, account) = store("ai-unusable");
+        let (model, _) = model(vec![(200, chat_answer("This email is safe."))]);
+        assert!(read(&store, &account, &model, &|| false).0.is_ok());
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+        assert!(overview(&store, now()).unwrap().unwrap().read_check[0].ai.is_none());
+    }
+
+    #[test]
+    fn importance_orders_a_list_but_never_moves_mail_between_lists() {
+        let (store, account) = store("ai-order");
+        let mut saved = store.saved_mailbox(&account).unwrap().mailbox;
+        saved.messages.push(message("older", "c@stranger.example", 2));
+        store.save_mailbox(&account, saved, now()).unwrap();
+        let ids = |list: &[ReadItem]| list.iter().map(|i| i.id.clone().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(&overview(&store, now()).unwrap().unwrap().read_check), ["check", "older"]);
+        let (model, _) = model(vec![wait_answer("wait"), wait_answer("act"), wait_answer("wait")]);
+        read(&store, &account, &model, &|| false).0.unwrap();
+        let all = overview(&store, now()).unwrap().unwrap();
+        assert_eq!((ids(&all.read_check), ids(&all.read_known)), (vec!["older".into(), "check".into()], vec!["known".to_string()]));
+    }
+
+    #[test]
+    fn what_was_written_goes_with_the_message_the_account_or_the_setting() {
+        let (store, account) = store("ai-forget");
+        let (model, _) = model(vec![wait_answer("act")]);
+        read(&store, &account, &model, &|| false).0.unwrap();
+        store.set_aside(&account.id(), "known", Review::Done.at(now())).unwrap();
+        let mut saved = store.saved_mailbox(&account).unwrap().mailbox;
+        saved.messages.retain(|m| m.id != "check");
+        store.save_mailbox(&account, saved, now()).unwrap();
+        read(&store, &account, &model, &|| false).0.unwrap();
+        assert_eq!(store.readings(&account).keys().collect::<Vec<_>>(), ["known"], "kept while it can be put back");
+
+        store.save_ai_settings(&Settings::default()).unwrap();
+        assert!(!store.readings_file(&account).exists());
+        store.save_ai_settings(&settings("m")).unwrap();
+        read(&store, &account, &model, &|| false).0.unwrap();
+        store.remove(&account).unwrap();
+        assert!(!store.readings_file(&account).exists() && store.ai_settings().unwrap() == Settings::default());
+    }
+}

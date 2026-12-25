@@ -1,7 +1,8 @@
 //! Saved sign-ins, in the Mac's Keychain, the Linux desktop keyring or Windows
-//! Credential Manager. Each account has its own entry. The dashboard can save or
-//! remove them but has no way to read them back. The URLScan key is kept the
-//! same way.
+//! Credential Manager. Each account has its own entry, and a second one if the
+//! person allowed the app to change its mail. The dashboard can save or
+//! remove them but has no way to read them back. The URLScan key and the keys
+//! for AI services are kept the same way.
 
 use keyring::{Entry, Error};
 use mail_tidy_core::google::Credentials;
@@ -14,6 +15,7 @@ const URLSCAN: &str = "urlscan-api-key";
 const OLD_FASTMAIL: &str = "fastmail-read-only-token";
 const OLD_GOOGLE: &str = "google-read-only-sign-in";
 
+#[derive(Clone)]
 pub enum SignIn {
     Fastmail(String),
     Google(Credentials),
@@ -62,12 +64,25 @@ fn entry_name(account: &Account) -> String {
     format!("sign-in-{}", account.id())
 }
 
+fn changing_entry_name(account: &Account) -> String {
+    format!("change-mail-{}", account.id())
+}
+
 pub fn save(account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    save_as(&entry_name(account), sign_in)
+}
+
+/// The sign-in that can change mail. Never used for reading it.
+pub fn save_changing(account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    save_as(&changing_entry_name(account), sign_in)
+}
+
+fn save_as(name: &str, sign_in: &SignIn) -> Result<(), String> {
     let secret = match sign_in {
         SignIn::Fastmail(token) => token.clone(),
         SignIn::Google(c) => serde_json::to_string(c).map_err(|e| e.to_string())?,
     };
-    write(&entry_name(account), &secret)
+    write(name, &secret)
 }
 
 pub fn load(account: &Account) -> Result<SignIn, String> {
@@ -75,8 +90,18 @@ pub fn load(account: &Account) -> Result<SignIn, String> {
     SignIn::read(account.provider, secret)
 }
 
+pub fn load_changing(account: &Account) -> Result<SignIn, String> {
+    let missing = "The app isn't allowed to change this account's mail. Allow it in Settings.";
+    let secret = read(&changing_entry_name(account))?.ok_or(missing)?;
+    SignIn::read(account.provider, secret)
+}
+
 pub fn forget(account: &Account) -> Result<(), String> {
+    forget_changing(account)?;
     remove(&entry_name(account))
+}
+pub fn forget_changing(account: &Account) -> Result<(), String> {
+    remove(&changing_entry_name(account))
 }
 
 fn old_entry(provider: Provider) -> &'static str {
@@ -104,6 +129,20 @@ pub fn remove_urlscan_key() -> Result<(), String> {
     remove(URLSCAN)
 }
 
+/// `place` is what the key is for, so that it can't be sent anywhere else.
+fn ai_entry_name(place: &str) -> String {
+    format!("ai-key-{place}")
+}
+pub fn save_ai_key(place: &str, key: &str) -> Result<(), String> {
+    write(&ai_entry_name(place), key)
+}
+pub fn ai_key(place: &str) -> Result<Option<String>, String> {
+    read(&ai_entry_name(place))
+}
+pub fn remove_ai_key(place: &str) -> Result<(), String> {
+    remove(&ai_entry_name(place))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,10 +161,16 @@ mod tests {
         save(&gmail, &SignIn::read(Provider::Gmail, GOOGLE.into()).unwrap()).unwrap();
         save(&fastmail, &SignIn::Fastmail("fmu1-second".into())).unwrap();
         assert!(is_token("fmu1-second") && matches!(load(&gmail), Ok(SignIn::Google(_))));
+
+        save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();
+        assert!(is_token("fmu1-second") && matches!(load_changing(&fastmail), Ok(SignIn::Fastmail(t)) if t == "fmu1-changes"));
+        forget_changing(&fastmail).unwrap();
+        assert!(is_token("fmu1-second") && load_changing(&fastmail).is_err());
+        save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();
         forget(&gmail).unwrap();
         assert!(load(&gmail).err().unwrap().contains("missing") && is_token("fmu1-second"));
         forget(&fastmail).unwrap();
-        assert!(load(&fastmail).is_err());
+        assert!(load(&fastmail).is_err() && load_changing(&fastmail).is_err());
 
         write(OLD_GOOGLE, GOOGLE).unwrap();
         assert!(load_old(Provider::Fastmail).unwrap().is_none());
@@ -137,5 +182,11 @@ mod tests {
         assert_eq!(urlscan_key().unwrap().as_deref(), Some("test-key"));
         remove_urlscan_key().unwrap();
         assert!(urlscan_key().unwrap().is_none());
+
+        save_ai_key("api.fireworks.ai", "key-1").unwrap();
+        assert_eq!(ai_key("api.fireworks.ai").unwrap().as_deref(), Some("key-1"));
+        assert!(ai_key("http://localhost:11434/v1/").unwrap().is_none());
+        remove_ai_key("api.fireworks.ai").unwrap();
+        assert!(ai_key("api.fireworks.ai").unwrap().is_none());
     }
 }

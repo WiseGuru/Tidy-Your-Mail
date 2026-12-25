@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod ai;
 
 use accounts::SignIn;
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use mail_tidy_core::accounts::{Account, Store};
+use mail_tidy_core::ai::engine;
+use mail_tidy_core::filing::{self, FolderChoice, Layout, Place, Service};
 use mail_tidy_core::overview::{self, Overview};
-use mail_tidy_core::{gmail, google, jmap, marks::Mark, review::Choice, urlscan, Provider};
+use mail_tidy_core::review::{Change, Choice};
+use mail_tidy_core::{gmail, google, jmap, marks::Mark, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +43,42 @@ impl Busy {
     }
 }
 
+/// Connections that can change mail, by account id. Kept between changes, so that
+/// clearing several messages doesn't sign in for each one.
+#[derive(Default)]
+struct Changers(Mutex<HashMap<String, Box<dyn Service>>>);
+
+impl Changers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Box<dyn Service>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does one thing in the mail service, if the person allowed changes there. A
+    /// connection that failed isn't used again.
+    fn with<T>(&self, store: &Store, account: &Account, work: impl FnOnce(&mut dyn Service) -> Result<T, String>) -> Result<T, String> {
+        if !store.filing(account)?.allowed {
+            return Err("The app isn't allowed to change this account's mail. Allow it in Settings.".into());
+        }
+        let kept = self.lock().remove(&account.id());
+        let mut service = match kept {
+            Some(service) => service,
+            None => changer(account, accounts::load_changing(account)?)
+                .map_err(|e| format!("{e} If the second sign-in has ended, open File and mark mail in Settings, stop changes and allow them again."))?,
+        };
+        let done = work(service.as_mut())?;
+        self.lock().insert(account.id(), service);
+        Ok(done)
+    }
+}
+
+/// Fails unless the sign-in is for this account.
+fn changer(account: &Account, sign_in: SignIn) -> Result<Box<dyn Service>, String> {
+    Ok(match sign_in {
+        SignIn::Fastmail(token) => Box::new(jmap::Changer::connect(&token, &account.address)?),
+        SignIn::Google(credentials) => Box::new(gmail::Changer::connect(credentials, &account.address)?),
+    })
+}
+
 /// What the window may ask about, all of it from the last overview. The window
 /// only ever names a message or a site found here, so mail text that tricked it
 /// still couldn't choose what gets opened or checked.
@@ -58,6 +98,8 @@ struct ListedMessage {
     cleared: bool,
     can_say_not_spam: bool,
     can_set_aside: bool,
+    can_file: bool,
+    received_at: DateTime<Utc>,
     /// Each site that may be checked, with the person's own scan of it, if any.
     sites: HashMap<String, Option<String>>,
 }
@@ -87,6 +129,8 @@ impl Listed {
                     cleared: item.cleared,
                     can_say_not_spam: item.can_say_not_spam,
                     can_set_aside: item.can_set_aside,
+                    can_file: item.can_file,
+                    received_at: item.received_at,
                     sites,
                 };
                 Some((key, message))
@@ -195,6 +239,12 @@ async fn connect_fastmail(app: AppHandle, token: String) -> Result<Connected, St
     .await
 }
 
+/// The dashboard offers the link too, in case no browser opens.
+fn show_sign_in(app: &AppHandle, url: &str) {
+    let _ = app.emit("sign-in-link", url);
+    let _ = open::that_detached(url);
+}
+
 /// Opens Google's sign-in in the browser and waits for the answer.
 #[tauri::command]
 async fn connect_gmail(app: AppHandle, client_file: String) -> Result<Connected, String> {
@@ -202,12 +252,7 @@ async fn connect_gmail(app: AppHandle, client_file: String) -> Result<Connected,
     background(move || {
         let busy = app.state::<Busy>();
         let _guard = busy.start()?;
-        let show = |url: &str| {
-            // The dashboard offers the link too, in case no browser opens.
-            let _ = app.emit("sign-in-link", url);
-            let _ = open::that_detached(url);
-        };
-        let credentials = google::sign_in(&client_file, show, || CANCEL_SIGN_IN.load(Ordering::SeqCst))?;
+        let credentials = google::sign_in(&client_file, |url| show_sign_in(&app, url), || CANCEL_SIGN_IN.load(Ordering::SeqCst))?;
         connect(&store(&app)?, &SignIn::Google(credentials))
     })
     .await
@@ -265,12 +310,129 @@ async fn unmark_not_scam(app: AppHandle, account: String, id: String) -> Result<
 }
 
 /// Says she is done with a listed message, wants it tomorrow, or wants it back.
-/// This changes only what the app lists, never the mail.
+/// The mail itself only changes when it is marked as read, or put back after
+/// that or after filing. False if it had been moved since, and so was left there.
 #[tauri::command]
-async fn set_aside(app: AppHandle, account: String, id: String, choice: Choice) -> Result<(), String> {
+async fn set_aside(app: AppHandle, account: String, id: String, choice: Choice) -> Result<bool, String> {
     background(move || {
         app.state::<Listed>().sender_if(&account, &id, |m| m.can_set_aside)?;
-        store(&app)?.set_aside(&account, &id, choice.at(Local::now()))
+        let store = store(&app)?;
+        let change = choice.change(store.state(&account, &id)?.as_ref())?;
+        let changed = match change {
+            Change::Nothing => true,
+            Change::SetRead(read) => app.state::<Changers>().with(&store, &store.find(&account)?, |s| s.set_read(&id, read)).map(|()| true)?,
+            Change::Unfile(change) => app.state::<Changers>().with(&store, &store.find(&account)?, |s| filing::unfile(s, &id, &change))?,
+        };
+        store.set_aside(&account, &id, choice.at(Local::now()))?;
+        Ok(changed)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct FiledIn {
+    path: String,
+    made_folder: bool,
+}
+
+/// Moves a listed message to one of the person's folders in the mail service. The
+/// window names the message and a topic or folder. The rest is worked out here.
+#[tauri::command]
+async fn file_message(app: AppHandle, account: String, id: String, place: Place) -> Result<FiledIn, String> {
+    background(move || {
+        let (sender, received_at) = {
+            let listed = app.state::<Listed>();
+            let listed = listed.lock();
+            let message = listed.get(&(account.clone(), id.clone())).filter(|m| m.can_file).ok_or(NOT_LISTED)?;
+            (message.sender.clone(), message.received_at)
+        };
+        let store = store(&app)?;
+        // Refused if it was already changed: filing again would lose where it came from.
+        Choice::Done.change(store.state(&account, &id)?.as_ref())?;
+        let account = store.find(&account)?;
+        let setup = store.filing(&account)?;
+        let filed = app.state::<Changers>().with(&store, &account, |s| filing::file(s, &setup, &id, received_at, &place))?;
+        if let Err(why) = store.set_aside(&account.id(), &id, Some(filed.state())) {
+            // Without a note of it, she couldn't undo it later.
+            let back = app.state::<Changers>().with(&store, &account, |s| filing::unfile(s, &id, filed.change()));
+            return Err(match back {
+                Ok(true) => format!("The message was put back, because the app couldn't make a note of the change. {why}"),
+                _ => format!("The message is in {} now, but the app couldn't make a note of that. {why}", filed.path),
+            });
+        }
+        if let Place::Topic(topic) = &place {
+            // Only saves a click next time, so failing isn't worth an error.
+            let _ = store.remember_topic(&account, &sender, topic);
+        }
+        Ok(FiledIn { path: filed.path, made_folder: filed.made_folder })
+    })
+    .await
+}
+
+/// Saves a second sign-in, which can change the account's mail. For Fastmail that
+/// is `token`. For Gmail, Google's page opens in the browser.
+#[tauri::command]
+async fn allow_changes(app: AppHandle, account: String, token: String) -> Result<(), String> {
+    CANCEL_SIGN_IN.store(false, Ordering::SeqCst);
+    background(move || {
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        let sign_in = match accounts::load(&account)? {
+            SignIn::Fastmail(_) => SignIn::Fastmail(token.trim().to_string()),
+            SignIn::Google(reading) => {
+                let cancelled = || CANCEL_SIGN_IN.load(Ordering::SeqCst);
+                SignIn::Google(google::sign_in_to_change(&reading, |url| show_sign_in(&app, url), cancelled)?)
+            }
+        };
+        let service = changer(&account, sign_in.clone())?;
+        accounts::save_changing(&account, &sign_in)?;
+        store.allow_changes(&account, true)?;
+        app.state::<Changers>().lock().insert(account.id(), service);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_changes(app: AppHandle, account: String) -> Result<(), String> {
+    background(move || {
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        store.allow_changes(&account, false)?;
+        app.state::<Changers>().lock().remove(&account.id());
+        accounts::forget_changing(&account)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn filing_folders(app: AppHandle, account: String) -> Result<Vec<FolderChoice>, String> {
+    background(move || {
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        Ok(app.state::<Changers>().with(&store, &account, |s| s.folders())?.choices())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_topic(app: AppHandle, account: String, folder: String, layout: Layout) -> Result<(), String> {
+    background(move || {
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        let folders = app.state::<Changers>().with(&store, &account, |s| s.folders())?;
+        store.save_topic(&account, &folders, &folder, layout)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_topic(app: AppHandle, account: String, folder: String) -> Result<(), String> {
+    background(move || {
+        let store = store(&app)?;
+        store.remove_topic(&store.find(&account)?, &folder)
     })
     .await
 }
@@ -330,7 +492,11 @@ async fn check_site(app: AppHandle, account: String, id: String, site: String) -
             *scan = checked.own_scan;
         }
         let (finding, problem) = match checked.finding {
-            Ok(finding) => (Some(finding), None),
+            Ok(finding) => {
+                let store = store(&app)?;
+                store.save_site_check(&store.find(&key.0)?, &key.1, &site, finding, Utc::now())?;
+                (Some(finding), None)
+            }
             Err(why) => (None, Some(why)),
         };
         Ok(SiteCheck { finding, problem, own_scan })
@@ -346,17 +512,21 @@ fn open_scan(listed: State<Listed>, account: String, id: String, site: String) -
 }
 
 /// Removes an account's sign-in and everything saved from it. With the last one
-/// go the URLScan key and the senders marked as known.
+/// go the URLScan and AI keys, the AI settings and the senders marked as known.
 #[tauri::command]
 async fn disconnect(app: AppHandle, account: String) -> Result<(), String> {
     background(move || {
         let busy = app.state::<Busy>();
         let _guard = busy.start()?;
+        let reader = app.state::<ai::Reader>();
+        let _reading = reader.interrupt();
         let store = store(&app)?;
         let account = store.find(&account)?;
         accounts::forget(&account)?;
+        app.state::<Changers>().lock().remove(&account.id());
         if store.list()?.len() == 1 {
             accounts::remove_urlscan_key()?;
+            ai::remove_every_key(&store)?;
         }
         store.remove(&account)
     })
@@ -386,9 +556,13 @@ async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<
 }
 
 fn main() {
+    engine::guard_if_asked();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Listed::default())
         .manage(Busy::default())
+        .manage(Changers::default())
+        .manage(ai::Reader::default())
         // An empty window is white, which would flash before a dark page.
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Finished {
@@ -409,13 +583,28 @@ fn main() {
             unmark_not_scam,
             unmark_sender,
             set_aside,
+            file_message,
+            allow_changes,
+            stop_changes,
+            filing_folders,
+            save_topic,
+            remove_topic,
             has_urlscan_key,
             save_urlscan_key,
             remove_urlscan_key,
             check_site,
             open_scan,
             disconnect,
-            check_account
+            check_account,
+            ai::ai_state,
+            ai::choose_ai_file,
+            ai::ai_models,
+            ai::save_ai,
+            ai::turn_off_ai,
+            ai::remove_ai_key,
+            ai::read_with_ai,
+            ai::stop_ai,
+            ai::message_headers
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mail Tidy");

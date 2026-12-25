@@ -1,5 +1,7 @@
 //! Invented mail, so the app can be tried without anyone's account.
 
+use crate::ai::question::{Category, Caution, Importance, Reading};
+use crate::filing::{Filing, Layout, MonthStyle, Topic};
 use crate::*;
 use chrono::Duration;
 
@@ -111,6 +113,38 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
         },
         notices: Vec::new(),
     }
+}
+
+/// What a model might write about the mail above, by subject.
+pub(crate) fn reading(subject: &str) -> Option<Reading> {
+    use {Category::*, Importance::*};
+    let (summary, category, importance, folder, caution) = match subject {
+        "Christmas dinner plans" => ("Dinner is at 4 o'clock at Nora's. She asks you to bring rolls.", Personal, Act, "practice-family", None),
+        "Spare key" => ("June found your spare key and will drop it by tomorrow if you're home.", Personal, Look, "", None),
+        "Photos from the recital" => ("Theo sent photos from the recital.", Personal, Wait, "practice-family", None),
+        "New phone number" => ("Theo has a new phone number. The old one stops working on Friday.", Personal, Look, "practice-family", None),
+        "Can you help me?" => return None,
+        "Please confirm your appointment" => ("Confirm your cleaning on Tuesday, January 5 at 10:20 am.", Appointment, Act, "practice-health", None),
+        "Your appointment is booked" => ("Your cleaning is booked. There's nothing to do.", Appointment, Wait, "practice-health", None),
+        "Your statement is ready" => ("Your December statement is ready to view.", Bill, Look, "practice-bills", None),
+        "Question about the piano" => ("Martin asks whether the piano is still available.", Personal, Act, "", None),
+        "Problem with your benefits" => ("Says your payments stop on Friday unless you open a form.", Account, Look, "", Some(Caution::RiskyLinkOrFile)),
+        _ => return None,
+    };
+    let topic = (!folder.is_empty()).then(|| folder.to_string());
+    Some(Reading { summary: Some(summary.into()), category, importance, topic, caution, instructs_ai: false })
+}
+
+/// Folders to try filing into. In practice nothing moves anywhere.
+pub(crate) fn filing() -> Filing {
+    let topic = |id: &str, path: &str, layout| Topic { folder: id.into(), path: path.into(), layout };
+    let topics = vec![
+        topic("practice-bills", "Bills", Layout::Month(MonthStyle::Name)),
+        topic("practice-health", "Health", Layout::Year),
+        topic("practice-family", "Family", Layout::Straight),
+    ];
+    let last = [("frontdesk@larkspurdental.example".to_string(), "practice-health".to_string())].into();
+    Filing { allowed: true, topics, last }
 }
 
 #[cfg(test)]
