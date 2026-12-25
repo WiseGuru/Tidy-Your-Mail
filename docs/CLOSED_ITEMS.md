@@ -69,3 +69,4 @@ Number order within each kind, matching the register.
 | S-1 | [closed/s-1.md](closed/s-1.md) |
 | S-2 | [closed/s-2.md](closed/s-2.md) |
 | S-3 | [closed/s-3.md](closed/s-3.md) |
+| S-4 | [closed/s-4.md](closed/s-4.md) |

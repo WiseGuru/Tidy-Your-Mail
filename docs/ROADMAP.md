@@ -126,6 +126,7 @@ Every Request link points into [closed/](closed/), where the section lives now.
 | S-1 | [A sender could widen a suggested rule](closed/s-1.md) | Medium | 2026-12-24 | Fixed | 2026-12-24 | 0.3.0 |
 | S-2 | [Gmail details are saved unencrypted](closed/s-2.md) | Low | 2026-12-24 | Accepted | 2026-12-24 | n/a |
 | S-3 | [The sign-in for changes allows more than the app does](closed/s-3.md) | Medium | 2026-12-24 | Accepted | 2026-12-24 | 0.3.0 |
+| S-4 | [A setup file can hold sign-ins](closed/s-4.md) | Medium | 2026-12-25 | Accepted | 2026-12-25 | 0.3.0 |
 
 ## FR-1: Separate keys for reading and changing mail
 
