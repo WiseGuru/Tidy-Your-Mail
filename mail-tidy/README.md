@@ -1,6 +1,6 @@
 # Mail Tidy
 
-A read-only app for Mac and Linux that looks at a Fastmail or Gmail account and suggests what to read, what could go, and which rules would help. It also points out possible scams, and real mail that landed in Spam. This version cannot delete, move or send mail.
+A read-only app for Mac and Linux that looks at a Fastmail or Gmail account and suggests what to read, what could go, and which rules would help. It also points out possible scams, likely spam, and real mail that landed in Spam. This version cannot delete, move or send mail.
 
 ## Build it on an Apple Silicon MacBook
 
@@ -47,7 +47,7 @@ To work on the dashboard alone, open `ui/index.html` in any browser. It uses mad
 
 ## Check a real account from the terminal
 
-This reads the newest 100 messages, Trash, Spam and who you write to, and the text of any message that looks suspicious. It prints counts only. It saves nothing, so it doesn't affect a sign-in made in the app.
+This reads the newest 100 messages, Trash, Spam and who you write to, and the text of the messages it checks for scams. It prints counts only, with how often each reason was given. It saves nothing, so it doesn't affect a sign-in made in the app.
 
 Fastmail, with a read-only JMAP token that includes Email and Contacts. The token isn't shown as you paste it:
 
@@ -77,7 +77,7 @@ Good to know:
 - Google's page shows the project's app name, so it may say Penguin Mail.
 - If the project's audience is in Testing, Google ends the sign-in after seven days.
 - Removing the app's access in your Google Account signs out every app that uses the same project. Disconnect in Mail Tidy only removes the sign-in from this computer.
-- Google limits reading to about 250 messages a minute at the pace this app uses. Headers are kept in a private file so later checks are quick, and a stopped scan picks up where it left off.
+- Google limits reading to about 250 messages a minute at the pace this app uses. Reading a message's text costs three times as much, so checking 300 messages for scams takes about four minutes. What was read is remembered in a private file so later checks are quick, and a stopped scan picks up where it left off.
 - Once the app is connected, delete the downloaded JSON file or keep it somewhere private.
 
 ## Check a link with URLScan
@@ -94,9 +94,19 @@ If a suspicious message links to a site the app can't vouch for, you can ask [UR
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`), makes suggestions, and asks URLScan (`urlscan.rs`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`), makes suggestions, and asks URLScan (`urlscan.rs`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, and the sign-in and URLScan key in the Keychain or desktop keyring. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
+
+## Colors, Trash and Keep
+
+| Color | Under "Read these" | Under "Could go" |
+| --- | --- | --- |
+| Green | Looks real: from someone you know, or real mail found in Spam | You marked it Keep |
+| Yellow | Not sure: look at it carefully | Not sure: you delete it sometimes, or there's just a lot of it. Also mail that looks like spam |
+| Red | Possible scam | Likely trash: you usually delete it, or you marked it Trash |
+
+Under "Could go", mark each sender Trash or Keep. To mark several at once, tick their boxes, or Select all, and use the buttons in the bar at the top. Click a sender's marked button again to clear it. These marks are saved on this computer and decide which rules are suggested. They don't delete or move any mail.
 
 ## How it decides
 
@@ -111,21 +121,48 @@ The thresholds are at the top of `core/src/analyze.rs`.
 **What counts as mailing list mail.** The app decides this itself and doesn't use Gmail's categories. Mail counts if the sender marked it as list mail, or if it has at least two of these signs:
 
 - The address has sent three or more messages.
-- The address is a role, such as `info@` or `noreply@`.
+- The address is a role, such as `info@`, `noreply@` or `auto-reply@`.
 - The same company also sends marked list mail.
 - It comes from a mailing host, such as `email.shop.example`.
 - The preview is padded with invisible characters.
 
 Mail from personal providers such as gmail.com never counts unless it is marked. Neither does an unmarked message from an address that usually marks its mail, because that is more likely a receipt or an answer.
 
-**Look at these carefully.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. Each sender appears once, with their other messages under it.
+**Look at these carefully.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, an order or an account. Each sender appears once, with their other messages under it. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
 
-**Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason:
+**Marking a sender as known.** Under "Look at these carefully" and "Looks like spam", Mark as known treats a sender like one of your contacts from the next check on: their mail is listed with people you know, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Look at these carefully" with a warning that someone could be using their address. Remove a mark at the bottom of "Read these".
 
-- Strong signs: a known address that failed the mail service's own check, a known person's name on an unknown address, an address almost the same as a known one, or a link that shows one site but opens another.
-- Weaker signs: a stranger's address that failed the check, answers going to a different address, urgent wording about an account, hidden characters or wording aimed at AI assistants, or a web address that can disguise where it goes.
-- One strong sign or two weaker ones list the message under "Possible scams". A single weaker sign is added to the reasons of a message that was already listed.
-- Signs aren't proof, and a message without any isn't proven safe.
+**Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason. One strong sign or two weaker ones list the message under "Possible scams". A single weaker sign is added to the reasons of a message that was already listed.
+
+| Strong signs | Weaker signs |
+| --- | --- |
+| The address of someone you know, a well-known company or an agency, when the mail service's own check failed | Any other address that failed the check |
+| The name of someone you know, on an address you don't, unless the mail service confirmed it's from the same company | Answers going to a different address |
+| The name of a well-known company or a federal agency such as Social Security, on an address that isn't theirs | Urgent wording about an account |
+| An address almost the same as a known one | A charge, with a phone number to call about it |
+| A request for gift cards, Bitcoin, a wire or new bank details, even from someone you know | A web page, SVG picture or Office file with macros attached |
+| A box for typing a password inside the message | A shortened link |
+| An attachment that can run a program | Hidden characters or wording aimed at AI assistants |
+| A link that shows one site but opens another | A web address that can disguise where it goes |
+
+Real mail shows some of these too, so a few count for less:
+
+- **Newsletters** count clicks through other sites. A confirmed sender's link that shows its own site is no sign, and other mismatched links in confirmed list mail are a weaker one. So are those in confirmed mail from people you know, and links rewritten by a work mail system.
+- **Companies you have a history with** aren't doubted for their name, urgent wording, reply address or short links. That takes three or more confirmed messages you opened and kept, the oldest at least 30 days old.
+
+Government agencies are recognized by their `.gov` address. Companies are recognized from a short list in `core/src/companies.rs`; a company that isn't on it gets no such check.
+
+Signs aren't proof, and a message without any isn't proven safe.
+
+**Looks like spam.** Unread mailing list mail from the last 30 days, from a sender you have no history with, that shows at least two of these signs:
+
+- Your mail service couldn't confirm the sender.
+- It is marked as list mail but has no standard way to unsubscribe.
+- The first mail from that sender came in the last month.
+- Answers go to a different address.
+- It offers a prize or something too good to be true.
+
+Mail from government addresses, mail that mentions something like a bill or an appointment, and possible scams are never listed here.
 
 **Found in Spam.** A message is listed only if the mail service confirmed the sender's address, it has no sign of a scam, and you know the sender or have kept more of their mail than you deleted. An important-sounding subject doesn't count, because scams have those too.
 
@@ -134,13 +171,13 @@ Mail from personal providers such as gmail.com never counts unless it is marked.
 - `core/src/jmap.rs` refuses any request not listed in `READ_METHODS`, and only sends the token to Fastmail over HTTPS.
 - `core/src/gmail.rs` only sends GET requests to Gmail, and the sign-in only asks for read-only permissions.
 - The dashboard can save or remove a sign-in or URLScan key, but cannot read it back.
-- The dashboard can only open or check something from the last report. It never supplies an address.
+- The dashboard can only open, check or mark as known something from the last report. It never supplies an address.
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
-It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. Nothing goes anywhere except between this computer and the mail service, with two exceptions:
+It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. For Gmail, it saves message details, what it found in the texts it read, and which senders you've written to on this computer, so later checks are faster. It also saves the addresses you mark as known. Disconnect deletes all of these. Nothing goes anywhere except between this computer and the mail service, with two exceptions:
 
-- **The text of suspicious messages is read**, at most 25 in each check. The app says when it did. It keeps the names of the sites they link to and whether the wording is aimed at AI assistants, only until it closes, and drops the text.
+- **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments but never downloads them.
 - **A site's address goes to URLScan** when you agree to check it.
 
 No AI reads your mail.

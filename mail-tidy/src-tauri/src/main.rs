@@ -4,7 +4,7 @@ mod accounts;
 
 use accounts::Account;
 use chrono::Utc;
-use mail_tidy_core::{analyze::analyze, gmail, google, jmap, sample, urlscan, Report};
+use mail_tidy_core::{analyze::analyze, gmail, google, jmap, known_senders, sample, urlscan, Report};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,6 +29,8 @@ struct Listed(Mutex<HashMap<String, ListedMessage>>);
 
 struct ListedMessage {
     web_address: String,
+    /// The sender, if the person may mark them as known.
+    can_mark: Option<String>,
     /// Each site that may be checked, with the person's own scan of it, if any.
     sites: HashMap<String, Option<String>>,
 }
@@ -40,11 +42,12 @@ impl Listed {
     }
 
     fn replace(&self, report: Option<&Report>) {
-        let items = report.into_iter().flat_map(|r| [&r.read_known, &r.read_check, &r.read_suspicious, &r.spam_rescues]).flatten();
+        let items = report.into_iter().flat_map(|r| [&r.read_known, &r.read_check, &r.read_suspicious, &r.spam_rescues, &r.likely_spam]).flatten();
         *self.lock() = items
             .filter_map(|item| {
                 let sites = item.sites.iter().map(|s| (s.clone(), None)).collect();
-                Some((item.id.clone()?, ListedMessage { web_address: item.web_address.clone()?, sites }))
+                let can_mark = item.can_mark.then(|| item.from_email.clone());
+                Some((item.id.clone()?, ListedMessage { web_address: item.web_address.clone()?, can_mark, sites }))
             })
             .collect();
     }
@@ -59,10 +62,19 @@ async fn background<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> 
         .map_err(|_| "Something went wrong inside the app. Try again.".to_string())?
 }
 
-/// Senders, subjects and previews already read from Gmail.
+/// Senders, subjects and previews already read from Gmail, and which senders were written to.
 fn gmail_cache(app: &AppHandle) -> Result<PathBuf, String> {
+    data_file(app, "gmail-cache.json")
+}
+
+/// Addresses the person marked as known.
+fn known_senders_file(app: &AppHandle) -> Result<PathBuf, String> {
+    data_file(app, "known-senders.json")
+}
+
+fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| format!("Couldn't find a place for saved data: {e}"))?;
-    Ok(dir.join("gmail-cache.json"))
+    Ok(dir.join(name))
 }
 
 #[tauri::command]
@@ -110,6 +122,22 @@ fn cancel_sign_in() {
 fn open_message(listed: State<Listed>, id: String) -> Result<(), String> {
     let address = listed.lock().get(&id).map(|m| m.web_address.clone()).ok_or(NOT_LISTED)?;
     open_page(&address)
+}
+
+/// Marks the sender of a listed message as known, from the next scan on.
+#[tauri::command]
+async fn mark_known(app: AppHandle, id: String) -> Result<(), String> {
+    background(move || {
+        let sender = app.state::<Listed>().lock().get(&id).and_then(|m| m.can_mark.clone()).ok_or(NOT_LISTED)?;
+        known_senders::mark(&known_senders_file(&app)?, &sender)
+    })
+    .await
+}
+
+/// Takes an address from the window, since it can only remove a mark.
+#[tauri::command]
+async fn unmark_known(app: AppHandle, email: String) -> Result<(), String> {
+    background(move || known_senders::unmark(&known_senders_file(&app)?, &email)).await
 }
 
 fn open_page(address: &str) -> Result<(), String> {
@@ -175,9 +203,10 @@ fn open_scan(listed: State<Listed>, id: String, site: String) -> Result<(), Stri
 async fn disconnect(app: AppHandle) -> Result<(), String> {
     background(move || {
         app.state::<Listed>().replace(None);
-        let cache = gmail_cache(&app)?;
-        if cache.exists() {
-            std::fs::remove_file(&cache).map_err(|e| format!("Couldn't delete the saved mail details: {e}"))?;
+        for file in [gmail_cache(&app)?, known_senders_file(&app)?] {
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|e| format!("Couldn't delete the saved mail details: {e}"))?;
+            }
         }
         accounts::forget()
     })
@@ -193,10 +222,14 @@ async fn scan(app: AppHandle, limit: usize) -> Result<Option<Report>, String> {
         let progress = |label: &str, done, of| {
             let _ = app.emit("scan-progress", Progress { label: label.into(), done, of });
         };
-        let mailbox = match account {
+        let mut mailbox = match account {
             Account::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, progress)?,
             Account::Google(c) => gmail::Client::connect(c, &gmail_cache(&app)?)?.scan(limit, progress)?,
         };
+        match known_senders::load(&known_senders_file(&app)?) {
+            Ok(marked) => mailbox.people.marked = marked,
+            Err(why) => mailbox.notices.push(why),
+        }
         let report = analyze(&mailbox, Utc::now(), false);
         app.state::<Listed>().replace(Some(&report));
         Ok(Some(report))
@@ -213,6 +246,8 @@ fn main() {
             connect_gmail,
             cancel_sign_in,
             open_message,
+            mark_known,
+            unmark_known,
             has_urlscan_key,
             save_urlscan_key,
             check_site,

@@ -46,13 +46,18 @@ const SINGLES: &[One] = &[
     ("Cedar Valley Security", "alert@cedar-valley-verify.example", "Unusual activity: act within 24 hours", "Your account will be closed unless you confirm your details using the link below.", 2, true, false),
     ("Theo Whitfield", "theo.whitfield@quick-mail.example", "Quick favor", "Are you free? I need some gift cards today and can't talk. I'll pay you back.", 2, true, false),
     ("Theo Whitfield", "theo@whitfield.example", "New phone number", "Got a new phone, so here's my new number. The old one stops working on Friday.", 8, true, false),
-    ("Grand Prize Center", "winner@grand-prize.example", "You have been selected", "Claim your reward today.", 1, true, false),
+    ("Social Security Administration", "benefits@ssa-gov-notice.example", "Problem with your benefits", "Your payments will stop on Friday. Open the attached form to keep them.", 3, true, false),
+    ("June Abernathy", "june.abernathy@neighbors.example", "Can you help me?", "I need some gift cards for my niece today. I'm in a meeting, so please don't call.", 1, true, false),
+    ("Joint Comfort Offers", "news@joint-comfort.example", "You have been selected", "Try our new cream free for 30 days.", 4, true, true),
+    ("Grand Prize Center", "winner@grand-prize.example", "You have won", "Claim your reward today.", 1, true, false),
     ("Martin Oduya", "martin.oduya@example.net", "Question about the piano", "Hello, I saw your notice at the library. Is the piano still available?", 5, true, false),
 ];
 /// Senders whose address failed the mail service's check.
 const FORGED: &[&str] = &["alert@cedar-valley-verify.example", "winner@grand-prize.example"];
 /// Subjects of the messages above that landed in Spam.
-const IN_SPAM: &[&str] = &["New phone number", "You have been selected"];
+const IN_SPAM: &[&str] = &["New phone number", "You have won"];
+/// Senders of list mail that gives no standard way to unsubscribe.
+const NO_UNSUBSCRIBE: &[&str] = &["news@joint-comfort.example"];
 
 pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
     let mut messages = Vec::new();
@@ -67,6 +72,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
                 preview: "View this email in your browser.".into(),
                 received_at: now - Duration::days(s.first_days_ago + i * s.every_days) - Duration::minutes(i * 37 % 600),
                 bulk: true,
+                can_unsubscribe: true,
                 trashed: i * s.every_days < 45 && i % 10 < s.deletes,
                 filed: s.filed,
                 auth: Auth::Pass,
@@ -84,6 +90,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
             received_at: now - Duration::days(days) - Duration::hours(i as i64),
             unread,
             bulk,
+            can_unsubscribe: bulk && !NO_UNSUBSCRIBE.contains(&email),
             auth: if FORGED.contains(&email) { Auth::Fail } else { Auth::Pass },
             spam: IN_SPAM.contains(&subject),
             ..Default::default()
@@ -99,6 +106,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
         people: People {
             contacts: set(&["nora@whitfield.example", "theo@whitfield.example"]),
             written_to: set(&["june.abernathy@neighbors.example", "nora@whitfield.example"]),
+            ..Default::default()
         },
         notices: Vec::new(),
     }
@@ -114,7 +122,9 @@ mod tests {
         let r = crate::analyze::analyze(&mailbox(now), now, true);
         assert_eq!(r.read_known.len(), 3);
         let from = |list: &[ReadItem]| list.iter().map(|i| i.from_email.split('@').next().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(from(&r.read_suspicious), ["alert", "theo.whitfield"], "a forged bank and a borrowed name");
+        assert_eq!(from(&r.read_suspicious), ["june.abernathy", "alert", "theo.whitfield", "benefits"],
+            "a friend's stolen account, a forged bank, a borrowed name and a false agency");
+        assert_eq!(from(&r.likely_spam), ["news"]);
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
         assert_eq!(r.read_check.len(), 3);
         assert_eq!(r.read_check.iter().map(|i| i.more.len()).sum::<usize>(), 1, "the second dental message");

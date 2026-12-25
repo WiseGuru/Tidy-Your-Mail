@@ -3,9 +3,11 @@
 
 pub mod analyze;
 mod automated;
+mod companies;
 pub mod gmail;
 pub mod google;
 pub mod jmap;
+pub mod known_senders;
 pub mod phishing;
 pub mod sample;
 pub mod urlscan;
@@ -14,7 +16,9 @@ mod web;
 use chrono::{DateTime, Utc};
 use phishing::{Auth, Body};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Write;
+use std::path::Path;
 
 /// One message, reduced to what the suggestions need. Its text is read only when
 /// `phishing::to_read` picks it, and then only `Body` is kept.
@@ -34,6 +38,8 @@ pub struct Message {
     pub answered: bool,
     /// Has a List-Unsubscribe or List-Id header, so it was sent to a list.
     pub bulk: bool,
+    /// Has a List-Unsubscribe header, as real bulk senders are expected to.
+    pub can_unsubscribe: bool,
     /// The preview was padded with invisible characters, as advertising often is.
     pub padded: bool,
     /// In Trash now, so she (or a rule) deleted it.
@@ -56,11 +62,17 @@ pub struct Message {
 pub struct People {
     pub contacts: HashSet<String>,
     pub written_to: HashSet<String>,
+    /// Senders she marked as known in the app.
+    pub marked: BTreeSet<String>,
 }
 
 impl People {
     pub(crate) fn know(&self, email: &str) -> bool {
-        self.contacts.contains(email) || self.written_to.contains(email)
+        self.contacts.contains(email) || self.written_to.contains(email) || self.marked.contains(email)
+    }
+    /// Known for no other reason than her mark.
+    pub(crate) fn only_marked(&self, email: &str) -> bool {
+        self.marked.contains(email) && !self.contacts.contains(email) && !self.written_to.contains(email)
     }
 }
 
@@ -105,7 +117,11 @@ pub struct Report {
     /// Mail in Spam that looks genuine.
     pub spam_rescues: Vec<ReadItem>,
     pub delete_groups: Vec<DeleteGroup>,
+    /// Unwanted bulk mail that isn't a likely scam.
+    pub likely_spam: Vec<ReadItem>,
     pub rules: Vec<RuleIdea>,
+    /// Addresses she marked as known, so the window can offer to remove one.
+    pub marked_known: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -121,6 +137,10 @@ pub struct ReadItem {
     pub preview: String,
     pub received_at: DateTime<Utc>,
     pub reasons: Vec<String>,
+    /// The mail service confirmed the sender's address. Not a promise that it's safe.
+    pub confirmed: bool,
+    /// The person may mark this sender as known.
+    pub can_mark: bool,
     /// Other messages from this sender that this entry stands for.
     pub more: Vec<Sample>,
     /// Sites it links to that nothing here could vouch for. Offered to URLScan.
@@ -191,6 +211,21 @@ pub(crate) fn clean_address(raw: &str) -> String {
         Some((user, domain)) if ok(user, "._+-=&'/") && !user.starts_with('-') && ok(domain, ".-") => e,
         _ => String::new(),
     }
+}
+
+/// Replaces a file that only the person's own account can read. An interrupted
+/// write leaves the old one in place.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&temp)?.write_all(bytes)?;
+    std::fs::rename(temp, path)
 }
 
 pub(crate) const MAX_NAME: usize = 200;

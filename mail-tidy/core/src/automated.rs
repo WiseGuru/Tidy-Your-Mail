@@ -5,7 +5,7 @@
 //! Google's sorting, so these are the app's own signs, the same for every
 //! service. This is a guess: the phishing rules use `Message::bulk` instead.
 
-use crate::phishing::{registered, SHARED_SITES};
+use crate::phishing::{domain_of, registered, PERSONAL_PROVIDERS};
 use crate::*;
 
 /// One sign alone is common in personal mail: people write often, and a small
@@ -18,6 +18,8 @@ const ROLES: &[&str] = &[
     "promotions", "notification", "notifications", "notify", "alert", "alerts", "update", "updates", "hello", "team",
     "mailer", "email", "mail", "store", "shop", "sales", "rewards", "digest",
 ];
+/// Looked for anywhere in the address, ignoring punctuation.
+const MACHINE_NAMES: &[&str] = &["noreply", "donotreply", "autoreply", "automated"];
 /// First part of the host names that mailing services send from.
 const MAILING_HOSTS: &[&str] = &[
     "e", "em", "email", "mail", "mailer", "news", "newsletter", "info", "marketing", "m", "t", "click", "go", "send", "sg",
@@ -44,7 +46,7 @@ impl<'a> Senders<'a> {
             sent.all += 1;
             sent.marked += m.bulk as usize;
             if m.bulk {
-                senders.list_domains.extend(m.from_email.rsplit('@').next().and_then(registered));
+                senders.list_domains.extend(domain_of(&m.from_email));
             }
         }
         senders
@@ -56,7 +58,7 @@ impl<'a> Senders<'a> {
         }
         let Some((user, host)) = m.from_email.rsplit_once('@') else { return false };
         let Some(domain) = registered(host) else { return false };
-        if SHARED_SITES.contains(&domain) {
+        if PERSONAL_PROVIDERS.contains(&domain) {
             return false;
         }
         let sent = self.by_address.get(m.from_email.as_str());
@@ -78,7 +80,7 @@ impl<'a> Senders<'a> {
 
 fn is_role(user: &str) -> bool {
     let joined: String = user.chars().filter(char::is_ascii_alphanumeric).collect();
-    joined.contains("noreply") || joined.contains("donotreply") || user.split(['.', '_', '+', '-']).any(|word| ROLES.contains(&without_number(word)))
+    MACHINE_NAMES.iter().any(|name| joined.contains(name)) || user.split(['.', '_', '+', '-']).any(|word| ROLES.contains(&without_number(word)))
 }
 
 fn without_number(word: &str) -> &str {
@@ -118,6 +120,18 @@ mod tests {
     #[test]
     fn personal_providers_are_never_automated() {
         assert!(!automated(&vec![Message { padded: true, ..from("info@gmail.com") }; 5]));
+    }
+
+    #[test]
+    fn a_company_that_hosts_other_peoples_pages_still_sends_automated_mail() {
+        assert!(automated(&vec![from("no-reply@accounts.google.com"); 3]));
+        assert!(!automated(&[from("maria@google.com")]));
+    }
+
+    #[test]
+    fn an_automatic_reply_address_is_a_role() {
+        assert!(automated(&vec![from("auto-reply@post.example"); 3]));
+        assert!(!automated(&[from("auto-reply@post.example")]), "one sign isn't enough");
     }
 
     #[test]

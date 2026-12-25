@@ -3,11 +3,11 @@ window.SAMPLE_REPORT = {
   "provider": "fastmail",
   "account": "Practice mailbox",
   "sample": true,
-  "generated_at": "2026-12-24T21:51:22.383074603Z",
-  "scanned": 294,
-  "total": 294,
+  "generated_at": "2026-12-25T00:32:08.321925267Z",
+  "scanned": 297,
+  "total": 297,
   "notices": [],
-  "habits_since": "2026-11-13T15:41:22.383074603Z",
+  "habits_since": "2026-11-13T18:22:08.321925267Z",
   "read_known": [
     {
       "id": null,
@@ -15,10 +15,12 @@ window.SAMPLE_REPORT = {
       "from_email": "nora@whitfield.example",
       "subject": "Christmas dinner plans",
       "preview": "We're thinking 4 o'clock at our place. Could you bring the rolls again? The kids are asking.",
-      "received_at": "2026-12-23T21:51:22.383074603Z",
+      "received_at": "2026-12-24T00:32:08.321925267Z",
       "reasons": [
         "In your contacts"
       ],
+      "confirmed": true,
+      "can_mark": false,
       "more": [],
       "sites": []
     },
@@ -28,10 +30,12 @@ window.SAMPLE_REPORT = {
       "from_email": "june.abernathy@neighbors.example",
       "subject": "Spare key",
       "preview": "Found your spare key in my coat pocket! I'll drop it by tomorrow if you're home.",
-      "received_at": "2026-12-20T20:51:22.383074603Z",
+      "received_at": "2026-12-20T23:32:08.321925267Z",
       "reasons": [
         "You've written to this address before"
       ],
+      "confirmed": true,
+      "can_mark": false,
       "more": [],
       "sites": []
     },
@@ -41,10 +45,12 @@ window.SAMPLE_REPORT = {
       "from_email": "theo@whitfield.example",
       "subject": "Photos from the recital",
       "preview": "Here are the ones that came out best. The third one is my favorite.",
-      "received_at": "2026-12-15T19:51:22.383074603Z",
+      "received_at": "2026-12-15T22:32:08.321925267Z",
       "reasons": [
         "In your contacts"
       ],
+      "confirmed": true,
+      "can_mark": false,
       "more": [],
       "sites": []
     }
@@ -56,10 +62,12 @@ window.SAMPLE_REPORT = {
       "from_email": "martin.oduya@example.net",
       "subject": "Question about the piano",
       "preview": "Hello, I saw your notice at the library. Is the piano still available?",
-      "received_at": "2026-12-19T11:51:22.383074603Z",
+      "received_at": "2026-12-19T11:32:08.321925267Z",
       "reasons": [
         "Doesn't look like a mailing list"
       ],
+      "confirmed": true,
+      "can_mark": true,
       "more": [],
       "sites": []
     },
@@ -69,14 +77,16 @@ window.SAMPLE_REPORT = {
       "from_email": "frontdesk@larkspurdental.example",
       "subject": "Please confirm your appointment",
       "preview": "You have a cleaning on Tuesday, January 5 at 10:20 am. Reply or call to confirm.",
-      "received_at": "2026-12-21T18:51:22.383074603Z",
+      "received_at": "2026-12-21T21:32:08.321925267Z",
       "reasons": [
         "May be about health or an appointment"
       ],
+      "confirmed": true,
+      "can_mark": true,
       "more": [
         {
           "subject": "Your appointment is booked",
-          "received_at": "2026-12-11T17:51:22.383074603Z"
+          "received_at": "2026-12-11T20:32:08.321925267Z"
         }
       ],
       "sites": []
@@ -87,10 +97,12 @@ window.SAMPLE_REPORT = {
       "from_email": "statements@cedarvalleycu.example",
       "subject": "Your statement is ready",
       "preview": "Your December statement is available. Sign in from our website or app to view it.",
-      "received_at": "2026-12-18T16:51:22.383074603Z",
+      "received_at": "2026-12-18T19:32:08.321925267Z",
       "reasons": [
         "May be about a bill, payment or bank account"
       ],
+      "confirmed": true,
+      "can_mark": true,
       "more": [],
       "sites": []
     }
@@ -98,15 +110,32 @@ window.SAMPLE_REPORT = {
   "read_suspicious": [
     {
       "id": null,
+      "from_name": "June Abernathy",
+      "from_email": "june.abernathy@neighbors.example",
+      "subject": "Can you help me?",
+      "preview": "I need some gift cards for my niece today. I'm in a meeting, so please don't call.",
+      "received_at": "2026-12-23T14:32:08.321925267Z",
+      "reasons": [
+        "Asks for money in a way scammers often do. Phone them before you do anything, because someone may have broken into their account"
+      ],
+      "confirmed": true,
+      "can_mark": false,
+      "more": [],
+      "sites": []
+    },
+    {
+      "id": null,
       "from_name": "Cedar Valley Security",
       "from_email": "alert@cedar-valley-verify.example",
       "subject": "Unusual activity: act within 24 hours",
       "preview": "Your account will be closed unless you confirm your details using the link below.",
-      "received_at": "2026-12-22T15:51:22.383074603Z",
+      "received_at": "2026-12-22T18:32:08.321925267Z",
       "reasons": [
         "The check that it's really from this address failed",
         "Urgent wording about an account"
       ],
+      "confirmed": false,
+      "can_mark": false,
       "more": [],
       "sites": []
     },
@@ -116,10 +145,28 @@ window.SAMPLE_REPORT = {
       "from_email": "theo.whitfield@quick-mail.example",
       "subject": "Quick favor",
       "preview": "Are you free? I need some gift cards today and can't talk. I'll pay you back.",
-      "received_at": "2026-12-22T14:51:22.383074603Z",
+      "received_at": "2026-12-22T17:32:08.321925267Z",
       "reasons": [
-        "Uses the name of someone you know, but not an address you know"
+        "Uses the name of someone you know, but not an address you know",
+        "Asks for money in a way scammers often do"
       ],
+      "confirmed": true,
+      "can_mark": false,
+      "more": [],
+      "sites": []
+    },
+    {
+      "id": null,
+      "from_name": "Social Security Administration",
+      "from_email": "benefits@ssa-gov-notice.example",
+      "subject": "Problem with your benefits",
+      "preview": "Your payments will stop on Friday. Open the attached form to keep them.",
+      "received_at": "2026-12-21T15:32:08.321925267Z",
+      "reasons": [
+        "Uses the name of a well-known company or agency, but not its usual address"
+      ],
+      "confirmed": true,
+      "can_mark": false,
       "more": [],
       "sites": []
     }
@@ -131,10 +178,12 @@ window.SAMPLE_REPORT = {
       "from_email": "theo@whitfield.example",
       "subject": "New phone number",
       "preview": "Got a new phone, so here's my new number. The old one stops working on Friday.",
-      "received_at": "2026-12-16T13:51:22.383074603Z",
+      "received_at": "2026-12-16T16:32:08.321925267Z",
       "reasons": [
         "In your contacts"
       ],
+      "confirmed": true,
+      "can_mark": false,
       "more": [],
       "sites": []
     }
@@ -146,8 +195,8 @@ window.SAMPLE_REPORT = {
       "count": 100,
       "deleted": 38,
       "arrived": 42,
-      "oldest": "2026-08-05T14:54:22.383074603Z",
-      "newest": "2026-12-05T20:08:22.383074603Z",
+      "oldest": "2026-08-05T17:35:08.321925267Z",
+      "newest": "2026-12-05T22:49:08.321925267Z",
       "basis": "usually",
       "held_back": 1,
       "held_reasons": [
@@ -156,27 +205,27 @@ window.SAMPLE_REPORT = {
       "samples": [
         {
           "subject": "Flash sale starts NOW",
-          "received_at": "2026-12-05T20:08:22.383074603Z"
+          "received_at": "2026-12-05T22:49:08.321925267Z"
         },
         {
           "subject": "Last chance! Doors close at midnight",
-          "received_at": "2026-11-25T13:58:22.383074603Z"
+          "received_at": "2026-11-25T16:39:08.321925267Z"
         },
         {
           "subject": "Flash sale starts NOW",
-          "received_at": "2026-11-15T17:48:22.383074603Z"
+          "received_at": "2026-11-15T20:29:08.321925267Z"
         },
         {
           "subject": "Last chance! Doors close at midnight",
-          "received_at": "2026-11-09T14:06:22.383074603Z"
+          "received_at": "2026-11-09T16:47:08.321925267Z"
         },
         {
           "subject": "We saved this deal for you",
-          "received_at": "2026-11-08T13:29:22.383074603Z"
+          "received_at": "2026-11-08T16:10:08.321925267Z"
         },
         {
           "subject": "Flash sale starts NOW",
-          "received_at": "2026-11-07T12:52:22.383074603Z"
+          "received_at": "2026-11-07T15:33:08.321925267Z"
         }
       ]
     },
@@ -186,35 +235,35 @@ window.SAMPLE_REPORT = {
       "count": 52,
       "deleted": 10,
       "arrived": 13,
-      "oldest": "2026-06-16T13:00:22.383074603Z",
-      "newest": "2026-12-01T17:32:22.383074603Z",
+      "oldest": "2026-06-16T15:41:08.321925267Z",
+      "newest": "2026-12-01T20:13:08.321925267Z",
       "basis": "usually",
       "held_back": 0,
       "held_reasons": [],
       "samples": [
         {
           "subject": "Extra 20% off sale styles",
-          "received_at": "2026-12-01T17:32:22.383074603Z"
+          "received_at": "2026-12-01T20:13:08.321925267Z"
         },
         {
           "subject": "New arrivals for winter",
-          "received_at": "2026-11-28T16:55:22.383074603Z"
+          "received_at": "2026-11-28T19:36:08.321925267Z"
         },
         {
           "subject": "Boots are back in stock",
-          "received_at": "2026-11-25T16:18:22.383074603Z"
+          "received_at": "2026-11-25T18:59:08.321925267Z"
         },
         {
           "subject": "Extra 20% off sale styles",
-          "received_at": "2026-11-07T12:36:22.383074603Z"
+          "received_at": "2026-11-07T15:17:08.321925267Z"
         },
         {
           "subject": "New arrivals for winter",
-          "received_at": "2026-11-04T11:59:22.383074603Z"
+          "received_at": "2026-11-04T14:40:08.321925267Z"
         },
         {
           "subject": "Boots are back in stock",
-          "received_at": "2026-11-01T21:22:22.383074603Z"
+          "received_at": "2026-11-02T00:03:08.321925267Z"
         }
       ]
     },
@@ -224,8 +273,8 @@ window.SAMPLE_REPORT = {
       "count": 24,
       "deleted": 9,
       "arrived": 11,
-      "oldest": "2026-07-16T17:11:22.383074603Z",
-      "newest": "2026-11-21T16:55:22.383074603Z",
+      "oldest": "2026-07-16T19:52:08.321925267Z",
+      "newest": "2026-11-21T19:36:08.321925267Z",
       "basis": "usually",
       "held_back": 7,
       "held_reasons": [
@@ -234,27 +283,27 @@ window.SAMPLE_REPORT = {
       "samples": [
         {
           "subject": "Treats worth begging for",
-          "received_at": "2026-11-21T16:55:22.383074603Z"
+          "received_at": "2026-11-21T19:36:08.321925267Z"
         },
         {
           "subject": "Stock up and save on kibble",
-          "received_at": "2026-11-17T16:18:22.383074603Z"
+          "received_at": "2026-11-17T18:59:08.321925267Z"
         },
         {
           "subject": "Treats worth begging for",
-          "received_at": "2026-11-05T14:27:22.383074603Z"
+          "received_at": "2026-11-05T17:08:08.321925267Z"
         },
         {
           "subject": "Stock up and save on kibble",
-          "received_at": "2026-11-01T13:50:22.383074603Z"
+          "received_at": "2026-11-01T16:31:08.321925267Z"
         },
         {
           "subject": "Meet our pet of the month",
-          "received_at": "2026-10-28T13:13:22.383074603Z"
+          "received_at": "2026-10-28T15:54:08.321925267Z"
         },
         {
           "subject": "Treats worth begging for",
-          "received_at": "2026-10-20T11:59:22.383074603Z"
+          "received_at": "2026-10-20T14:40:08.321925267Z"
         }
       ]
     },
@@ -264,35 +313,35 @@ window.SAMPLE_REPORT = {
       "count": 23,
       "deleted": 4,
       "arrived": 7,
-      "oldest": "2026-07-16T15:49:22.383074603Z",
-      "newest": "2026-11-25T19:23:22.383074603Z",
+      "oldest": "2026-07-16T18:30:08.321925267Z",
+      "newest": "2026-11-25T22:04:08.321925267Z",
       "basis": "sometimes",
       "held_back": 0,
       "held_reasons": [],
       "samples": [
         {
           "subject": "Escape the cold",
-          "received_at": "2026-11-25T19:23:22.383074603Z"
+          "received_at": "2026-11-25T22:04:08.321925267Z"
         },
         {
           "subject": "Beach getaways under $500",
-          "received_at": "2026-11-19T18:46:22.383074603Z"
+          "received_at": "2026-11-19T21:27:08.321925267Z"
         },
         {
           "subject": "Cruises from $399",
-          "received_at": "2026-11-13T18:09:22.383074603Z"
+          "received_at": "2026-11-13T20:50:08.321925267Z"
         },
         {
           "subject": "Escape the cold",
-          "received_at": "2026-11-07T17:32:22.383074603Z"
+          "received_at": "2026-11-07T20:13:08.321925267Z"
         },
         {
           "subject": "Beach getaways under $500",
-          "received_at": "2026-11-01T16:55:22.383074603Z"
+          "received_at": "2026-11-01T19:36:08.321925267Z"
         },
         {
           "subject": "Cruises from $399",
-          "received_at": "2026-10-26T16:18:22.383074603Z"
+          "received_at": "2026-10-26T18:59:08.321925267Z"
         }
       ]
     },
@@ -302,8 +351,8 @@ window.SAMPLE_REPORT = {
       "count": 36,
       "deleted": 0,
       "arrived": 6,
-      "oldest": "2026-04-06T19:02:22.383074603Z",
-      "newest": "2026-12-07T20:37:22.383074603Z",
+      "oldest": "2026-04-06T21:43:08.321925267Z",
+      "newest": "2026-12-07T23:18:08.321925267Z",
       "basis": "volume",
       "held_back": 2,
       "held_reasons": [
@@ -312,27 +361,27 @@ window.SAMPLE_REPORT = {
       "samples": [
         {
           "subject": "Weeknight dinners in 30 minutes",
-          "received_at": "2026-12-07T20:37:22.383074603Z"
+          "received_at": "2026-12-07T23:18:08.321925267Z"
         },
         {
           "subject": "Five soups for a cold week",
-          "received_at": "2026-11-30T20:00:22.383074603Z"
+          "received_at": "2026-11-30T22:41:08.321925267Z"
         },
         {
           "subject": "The lemon cake everyone asks about",
-          "received_at": "2026-11-23T19:23:22.383074603Z"
+          "received_at": "2026-11-23T22:04:08.321925267Z"
         },
         {
           "subject": "Weeknight dinners in 30 minutes",
-          "received_at": "2026-11-16T18:46:22.383074603Z"
+          "received_at": "2026-11-16T21:27:08.321925267Z"
         },
         {
           "subject": "Five soups for a cold week",
-          "received_at": "2026-11-09T18:09:22.383074603Z"
+          "received_at": "2026-11-09T20:50:08.321925267Z"
         },
         {
           "subject": "The lemon cake everyone asks about",
-          "received_at": "2026-11-02T17:32:22.383074603Z"
+          "received_at": "2026-11-02T20:13:08.321925267Z"
         }
       ]
     },
@@ -342,37 +391,56 @@ window.SAMPLE_REPORT = {
       "count": 22,
       "deleted": 0,
       "arrived": 0,
-      "oldest": "2025-12-22T18:54:22.383074603Z",
-      "newest": "2026-05-18T21:51:22.383074603Z",
+      "oldest": "2025-12-22T21:35:08.321925267Z",
+      "newest": "2026-05-19T00:32:08.321925267Z",
       "basis": "volume",
       "held_back": 0,
       "held_reasons": [],
       "samples": [
         {
           "subject": "Your week in steps",
-          "received_at": "2026-05-18T21:51:22.383074603Z"
+          "received_at": "2026-05-19T00:32:08.321925267Z"
         },
         {
           "subject": "You missed your goal",
-          "received_at": "2026-05-11T21:14:22.383074603Z"
+          "received_at": "2026-05-11T23:55:08.321925267Z"
         },
         {
           "subject": "A new badge is waiting",
-          "received_at": "2026-05-04T20:37:22.383074603Z"
+          "received_at": "2026-05-04T23:18:08.321925267Z"
         },
         {
           "subject": "Your week in steps",
-          "received_at": "2026-04-27T20:00:22.383074603Z"
+          "received_at": "2026-04-27T22:41:08.321925267Z"
         },
         {
           "subject": "You missed your goal",
-          "received_at": "2026-04-20T19:23:22.383074603Z"
+          "received_at": "2026-04-20T22:04:08.321925267Z"
         },
         {
           "subject": "A new badge is waiting",
-          "received_at": "2026-04-13T18:46:22.383074603Z"
+          "received_at": "2026-04-13T21:27:08.321925267Z"
         }
       ]
+    }
+  ],
+  "likely_spam": [
+    {
+      "id": null,
+      "from_name": "Joint Comfort Offers",
+      "from_email": "news@joint-comfort.example",
+      "subject": "You have been selected",
+      "preview": "Try our new cream free for 30 days.",
+      "received_at": "2026-12-20T13:32:08.321925267Z",
+      "reasons": [
+        "It's a mailing list with no standard way to unsubscribe",
+        "The first mail from this sender came in the last month",
+        "Offers a prize or something too good to be true"
+      ],
+      "confirmed": true,
+      "can_mark": true,
+      "more": [],
+      "sites": []
     }
   ],
   "rules": [
@@ -421,5 +489,6 @@ window.SAMPLE_REPORT = {
       "basis": "volume",
       "reason": "There's a lot of it, so move it out of the inbox instead of deleting it."
     }
-  ]
+  ],
+  "marked_known": []
 };

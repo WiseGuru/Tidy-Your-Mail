@@ -5,7 +5,8 @@
 //!
 //! Prints counts only, never senders, subjects or addresses, so the output is
 //! safe to share. Saves nothing: no sign-in and no mail details.
-use mail_tidy_core::{analyze::analyze, gmail, google, jmap, phishing::Auth, Mailbox};
+use mail_tidy_core::{analyze::analyze, gmail, google, jmap, phishing::Auth, Mailbox, ReadItem};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
@@ -82,6 +83,21 @@ fn without_ids(address: &str) -> String {
     out
 }
 
+/// How often each reason was given in a list, most frequent first. The reasons
+/// are the app's own sentences, so they say nothing about the mail.
+fn print_reasons(list: &str, items: &[ReadItem]) {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for reason in items.iter().flat_map(|i| &i.reasons) {
+        *counts.entry(reason).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("Reasons in \"{list}\", for {} listed:", items.len());
+    for (reason, n) in counts {
+        println!("  {n:>4}  {reason}");
+    }
+}
+
 fn print_counts(mailbox: &Mailbox) {
     let count = |f: fn(&&mail_tidy_core::Message) -> bool| mailbox.messages.iter().filter(f).count();
     println!("Kept messages read:   {} of {}", count(|m| !m.trashed && !m.spam), mailbox.total);
@@ -103,9 +119,13 @@ fn print_counts(mailbox: &Mailbox) {
     println!("To read, to check:    {}, {}", report.read_known.len(), report.read_check.len());
     println!("Possible scams:       {} listed, {} texts read", report.read_suspicious.len(), count(|m| m.body.is_some()));
     println!("Real mail in Spam:    {}", report.spam_rescues.len());
+    println!("Looks like spam:      {}", report.likely_spam.len());
     let address = [&report.read_known, &report.read_check, &report.spam_rescues].into_iter().flatten().find_map(|i| i.web_address.as_deref());
     println!("Web address shape:    {}", address.map_or("nothing listed to open".into(), without_ids));
     println!("Could go, rules:      {}, {}", report.delete_groups.len(), report.rules.len());
+    print_reasons("Look at these carefully", &report.read_check);
+    print_reasons("Possible scams", &report.read_suspicious);
+    print_reasons("Looks like spam", &report.likely_spam);
     for notice in &report.notices {
         println!("Notice: {}", printable(notice));
     }

@@ -19,6 +19,8 @@ const MAX_SENT: usize = 5_000;
 const MAX_TRASH: usize = 5_000;
 const MAX_SPAM: usize = 500;
 const MAX_CONTACTS: usize = 10_000;
+/// Texts are large, so few are asked for at once.
+const BODIES_PER_CALL: usize = 25;
 
 const READ_METHODS: &[&str] = &["Mailbox/get", "Email/query", "Email/get", "ContactCard/query", "ContactCard/get"];
 
@@ -296,9 +298,7 @@ impl Client {
         }
         let (ids, more) = phishing::to_read(&messages, &people, &self.username, Utc::now());
         if !ids.is_empty() {
-            progress("Checking suspicious messages", 0, 0);
-            // The headers still count without this, so a failure doesn't stop the scan.
-            let bodies = self.bodies(&ids).unwrap_or_default();
+            let bodies = self.bodies(&ids, &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
         }
         Ok(Mailbox {
@@ -312,15 +312,19 @@ impl Client {
         })
     }
 
-    /// Reads the text of these messages and keeps only what `Body` holds.
-    fn bodies(&self, ids: &[String]) -> Result<HashMap<String, phishing::Body>, String> {
+    /// Reads the text and attachment names of these messages, and keeps only what
+    /// `Body` holds. A failure ends the reading but not the scan, since the headers
+    /// still count: `add_bodies` says how many are missing.
+    fn bodies(&self, ids: &[String], progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
         let mut found = HashMap::new();
-        for ids in ids.chunks(self.page) {
-            let results = self.call(json!([["Email/get", {
-                "accountId": self.mail_account, "ids": ids,
-                "properties": ["id", "htmlBody", "bodyValues"], "bodyProperties": ["partId", "type"],
+        for some in ids.chunks(self.page.min(BODIES_PER_CALL)) {
+            progress("Checking for scams", found.len(), ids.len());
+            let answer = self.call(json!([["Email/get", {
+                "accountId": self.mail_account, "ids": some,
+                "properties": ["id", "htmlBody", "bodyValues", "attachments"], "bodyProperties": ["partId", "type", "name"],
                 "fetchHTMLBodyValues": true, "maxBodyValueBytes": phishing::MAX_BODY_BYTES,
-            }, "b"]]))?;
+            }, "b"]]));
+            let Ok(results) = answer else { break };
             for m in results[0]["list"].as_array().into_iter().flatten() {
                 // Fastmail lists plain text here too when a message has no HTML.
                 let (mut html, mut plain) = (String::new(), String::new());
@@ -332,12 +336,13 @@ impl Client {
                         _ => {}
                     }
                 }
+                let attachments = m["attachments"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str());
                 if let Some(id) = m["id"].as_str() {
-                    found.insert(id.to_string(), phishing::read_body(&html, &plain));
+                    found.insert(id.to_string(), phishing::read_body(&html, &plain, attachments));
                 }
             }
         }
-        Ok(found)
+        phishing::Bodies { downloaded: found.len(), found }
     }
 }
 
@@ -346,9 +351,10 @@ fn message(v: &Value) -> Option<Message> {
     let text = |v: &Value, max| clean_text(v.as_str().unwrap_or(""), max);
     let from = &v["from"][0];
     let from_email = from["email"].as_str().unwrap_or("").trim().to_lowercase();
-    // Asked for with ":all", because without it Fastmail returns the last copy,
-    // which the sender may have written.
-    let topmost = v["header:Authentication-Results:asRaw:all"][0].as_str();
+    // Fastmail adds several, each with some of its results. Asked for with
+    // ":all", because without it only the last copy comes back, which the sender
+    // may have written.
+    let checks = v["header:Authentication-Results:asRaw:all"].as_array().into_iter().flatten().filter_map(Value::as_str);
     Some(Message {
         id: v["id"].as_str()?.to_string(),
         thread_id: v["threadId"].as_str().unwrap_or("").to_string(),
@@ -361,7 +367,8 @@ fn message(v: &Value) -> Option<Message> {
         answered: keyword("$answered"),
         padded: v["preview"].as_str().is_some_and(has_padding),
         bulk: v["header:List-Unsubscribe:asRaw"].is_string() || v["header:List-Id:asRaw"].is_string(),
-        auth: phishing::read_auth(topmost, Provider::Fastmail, &from_email),
+        can_unsubscribe: v["header:List-Unsubscribe:asRaw"].is_string(),
+        auth: phishing::read_auth(checks, Provider::Fastmail, &from_email),
         reply_to: clean_address(v["replyTo"][0]["email"].as_str().unwrap_or("")),
         hidden_text: [&from["name"], &v["subject"]].iter().any(|t| t.as_str().is_some_and(has_hidden_text)),
         from_email,
@@ -437,10 +444,10 @@ mod tests {
         }
         let args = &calls[0][1];
         if name == "Email/get" {
-            // Only suspicious messages may have their text read, and m2 is the only one.
+            // Only recent unread mail may have its text read, and m2 is the only one.
             assert_eq!(args["ids"], json!(["m2"]));
             return json!({ "methodResponses": [["Email/get", { "list": [{
-                "id": "m2", "htmlBody": [{ "partId": "1", "type": "text/html" }],
+                "id": "m2", "attachments": [{ "partId": "2", "type": "image/svg+xml", "name": "Private name.svg" }], "htmlBody": [{ "partId": "1", "type": "text/html" }],
                 "bodyValues": { "1": { "value": "Private words <a href='https://evil.example/token'>https://bank.example</a>" } }
             }]}, "b"]] });
         }
@@ -462,7 +469,9 @@ mod tests {
                 "id": "m2", "threadId": "T2", "from": [{ "name": "Bank\u{202e}", "email": "a@stranger.example" }], "subject": "Hello\r\nthere",
                 "replyTo": [{ "email": "B@Elsewhere.example" }],
                 "preview": "", "receivedAt": Utc::now().to_rfc3339(), "keywords": {}, "mailboxIds": { "in": true },
-                "header:Authentication-Results:asRaw:all": [" mx2.messagingengine.com;\r\n dmarc=fail", " mx2.messagingengine.com; dmarc=pass"]
+                "header:Authentication-Results:asRaw:all": [" mx2.messagingengine.com;\r\n x-csa=none; x-ptr=pass smtp.helo=a.example",
+                    " mx2.messagingengine.com; bimi=skipped (DMARC did not pass)", " mx2.messagingengine.com; arc=none (no signatures found)",
+                    " mx2.messagingengine.com;\r\n dkim=none; dmarc=fail; spf=none", " mx2.messagingengine.com; dmarc=pass"]
             }) } else { json!({
                 "id": format!("m{i}"), "from": [{ "name": "Shop", "email": "News@Shop.example" }], "subject": "Sale",
                 "preview": "Hi", "receivedAt": "2026-10-01T10:00:00Z", "keywords": {},
@@ -509,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn a_suspicious_message_is_read_but_its_text_is_not_kept() {
+    fn an_unread_message_is_read_but_its_text_is_not_kept() {
         let (url, _) = fake_fastmail(true, 200);
         let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(10_000, |_, _, _| {}).unwrap();
         let m = mb.messages.iter().find(|m| m.id == "m2").unwrap();
@@ -517,11 +526,12 @@ mod tests {
         assert_eq!(m.auth, phishing::Auth::Fail, "the sender's own copy below must not count");
         assert!(m.hidden_text);
         let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
-        assert_eq!(m.body.as_ref().unwrap().links, [link]);
+        let body = m.body.as_ref().unwrap();
+        assert!(body.links == [link] && body.page_or_macro_attached, "{body:?}");
         assert_eq!(mb.messages.iter().filter(|m| m.body.is_some()).count(), 1);
-        assert!(!format!("{mb:?}").contains("Private words") && !format!("{mb:?}").contains("token"));
+        assert!(!format!("{mb:?}").contains("Private") && !format!("{mb:?}").contains("token"));
         assert_eq!(mb.notices.len(), 1);
-        assert!(mb.notices[0].contains("read the text of 1 suspicious message."), "{}", mb.notices[0]);
+        assert!(mb.notices[0].contains("read the text of 1 message."), "{}", mb.notices[0]);
     }
 
     #[test]

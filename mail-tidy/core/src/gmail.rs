@@ -6,7 +6,8 @@
 //! Gmail limits how fast one person's mail can be read, and reading a message's
 //! headers costs far more than listing ids. So headers, which never change, are
 //! read once and cached, while everything that can change (unread, starred,
-//! labels, Trash) comes from id lists on every scan.
+//! labels, Trash) comes from id lists on every scan. Who she has written to is
+//! cached too, and checked against new mail in Sent.
 
 use crate::google::{self, Access, Credentials};
 use crate::phishing::{self, Auth, Body};
@@ -19,7 +20,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,12 +28,19 @@ use std::time::{Duration, Instant};
 const UNITS_PER_MINUTE: f64 = 5_000.0;
 const LIST: f64 = 5.0;
 const GET: f64 = 20.0;
+/// Reading a message with its text.
+const GET_FULL: f64 = 60.0;
 const PAGE: usize = 500;
 const MAX_TRASH: usize = 2_000;
 /// Gmail empties Spam after 30 days, and each message costs time to read.
 const MAX_SPAM: usize = 200;
 const MAX_CONTACT_PAGES: usize = 20;
 const SAVE_EVERY: usize = 100;
+/// How much of Sent is remembered, to notice new mail there. One page, so one request.
+const RECENT_SENT: usize = PAGE;
+/// Raise this when `Body` or the rules that fill it change, so that saved
+/// findings are made again. Headers are kept.
+const FINDINGS_VERSION: u32 = 1;
 
 struct Endpoints {
     token: String,
@@ -82,16 +89,35 @@ struct Headers {
     preview: String,
     received_at: DateTime<Utc>,
     bulk: bool,
+    /// Older caches didn't record this. Yes is the answer that raises no doubt.
+    #[serde(default = "yes")]
+    can_unsubscribe: bool,
     padded: bool,
     auth: Auth,
     reply_to: String,
     hidden_text: bool,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct CacheFile {
     address: String,
     messages: HashMap<String, Headers>,
+    /// What was found in each text that was read. Never the text.
+    #[serde(default)]
+    bodies: HashMap<String, Body>,
+    /// The `FINDINGS_VERSION` that filled `bodies`. Zero in caches from before it existed.
+    #[serde(default)]
+    findings_version: u32,
+    /// Whether she has ever written to each sender asked about.
+    #[serde(default)]
+    written_to: HashMap<String, bool>,
+    /// The newest ids in Sent when `written_to` was last brought up to date.
+    #[serde(default)]
+    sent: Vec<String>,
 }
 
 struct Cache {
@@ -100,14 +126,21 @@ struct Cache {
 }
 
 impl Cache {
-    /// A missing, damaged or other person's cache is simply not used. Nor is one
-    /// from before `Headers` gained a field, so its messages are read again once.
+    /// A missing, damaged or other person's cache is simply not used.
     fn open(path: &Path, address: &str) -> Self {
-        let file = fs::read(path)
+        let mut file = fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice::<CacheFile>(&b).ok())
             .filter(|f| f.address == address)
             .unwrap_or_else(|| CacheFile { address: address.into(), ..Default::default() });
+        if file.findings_version == 0 {
+            // Saved before signatures counted, which can settle an unclear check.
+            file.messages.retain(|_, h| h.auth != Auth::Unclear);
+        }
+        if file.findings_version != FINDINGS_VERSION {
+            file.bodies.clear();
+            file.findings_version = FINDINGS_VERSION;
+        }
         Cache { path: path.into(), file }
     }
 
@@ -117,16 +150,7 @@ impl Cache {
     }
 
     fn try_save(&self) -> std::io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let temp = self.path.with_extension("tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&temp)?.write_all(&serde_json::to_vec(&self.file)?)?;
-        fs::rename(temp, &self.path)
+        write_private(&self.path, &serde_json::to_vec(&self.file)?)
     }
 }
 
@@ -297,6 +321,7 @@ impl Client {
                     pinned: starred.contains(*id),
                     answered: false, // Gmail has no such mark; written_to covers it
                     bulk: h.bulk,
+                    can_unsubscribe: h.can_unsubscribe,
                     padded: h.padded,
                     trashed: trash.contains(*id),
                     filed: filed.contains(*id),
@@ -312,8 +337,7 @@ impl Client {
 
         let (ids, more) = phishing::to_read(&messages, &people, &self.address, Utc::now());
         if !ids.is_empty() {
-            progress("Checking suspicious messages", 0, 0);
-            let bodies = self.bodies(&ids);
+            let bodies = self.bodies(&ids, &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
         }
 
@@ -329,25 +353,39 @@ impl Client {
         })
     }
 
-    /// Reads the text of these messages and keeps only what `Body` holds, never
-    /// in the cache. The headers still count without a message that can't be
-    /// read, so a failure doesn't stop the scan.
-    fn bodies(&mut self, ids: &[String]) -> HashMap<String, Body> {
-        let mut found = HashMap::new();
-        for id in ids {
-            let answer = self.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET);
-            if let Ok(Some(v)) = answer {
-                let (mut html, mut plain) = (String::new(), String::new());
-                body_text(&v["payload"], &mut html, &mut plain);
-                found.insert(id.clone(), phishing::read_body(&html, &plain));
+    /// Reads the text and attachment names of these messages, and keeps only what
+    /// `Body` holds. That never changes, so it is cached. A failure ends the
+    /// reading but not the scan, since the headers still count: `add_bodies` says
+    /// how many are missing.
+    fn bodies(&mut self, ids: &[String], progress: &impl Fn(&str, usize, usize)) -> phishing::Bodies {
+        let missing: Vec<&String> = ids.iter().filter(|id| !self.cache.file.bodies.contains_key(*id)).collect();
+        let mut downloaded = 0;
+        for (i, id) in missing.iter().enumerate() {
+            progress("Checking for scams", i, missing.len());
+            let answer = self.gmail(&format!("/messages/{id}"), &[("format", "full"), ("fields", "payload")], GET_FULL);
+            let Ok(answer) = answer else { break };
+            if let Some(v) = answer {
+                let mut parts = Parts::default();
+                parts.read(&v["payload"]);
+                let body = phishing::read_body(&parts.html, &parts.plain, parts.attachments.iter().map(String::as_str));
+                self.cache.file.bodies.insert(id.to_string(), body);
+                downloaded += 1;
+            }
+            if i % SAVE_EVERY == SAVE_EVERY - 1 {
+                self.cache.save();
             }
         }
-        found
+        if downloaded > 0 {
+            self.cache.save();
+        }
+        let found = ids.iter().filter_map(|id| Some((id.clone(), self.cache.file.bodies.get(id)?.clone()))).collect();
+        phishing::Bodies { found, downloaded }
     }
 
     fn read_headers(&mut self, all: &[&String], progress: &impl Fn(&str, usize, usize)) -> Result<(), String> {
         let wanted: HashSet<&str> = all.iter().map(|s| s.as_str()).collect();
         self.cache.file.messages.retain(|id, _| wanted.contains(id.as_str()));
+        self.cache.file.bodies.retain(|id, _| wanted.contains(id.as_str()));
         let missing: Vec<&&String> = all.iter().filter(|id| !self.cache.file.messages.contains_key(**id)).collect();
         let query = [
             ("format", "metadata"),
@@ -390,8 +428,8 @@ impl Client {
 
     /// Asks Gmail, for each sender that could appear in a suggestion, whether
     /// she has ever written to them. Cheaper and more complete than reading
-    /// Sent. Any failure stops the scan: guessing here could suggest deleting
-    /// mail from someone she knows.
+    /// Sent. Answers are kept for the next scan. Any failure stops the scan:
+    /// guessing here could suggest deleting mail from someone she knows.
     fn find_written_to(&mut self, messages: &[Message], people: &mut People, progress: &impl Fn(&str, usize, usize)) -> Result<(), String> {
         let recent = Utc::now() - Days::days(90);
         let mut senders: HashMap<&str, (usize, bool)> = HashMap::new();
@@ -401,19 +439,63 @@ impl Client {
             // Mail in Spam that failed its check is never suggested, so it isn't worth asking about.
             s.1 |= if m.spam { m.auth == Auth::Pass } else { m.unread && !m.trashed && m.received_at > recent };
         }
+        self.cache.file.written_to.retain(|email, _| senders.contains_key(email.as_str()));
+        self.drop_outdated_answers()?;
         let mut ask: Vec<&str> = senders
             .iter()
             .filter(|(e, (count, unread))| (*count >= 3 || *unread) && !people.contacts.contains(**e))
             .map(|(e, _)| *e)
+            .filter(|e| !self.cache.file.written_to.contains_key(*e))
             .collect();
         ask.sort();
         for (i, email) in ask.iter().enumerate() {
             progress("Checking who you write to", i, ask.len());
             let q = format!("in:sent {{to:{email} cc:{email} bcc:{email}}}");
-            if !self.ids(&[("q", &q)], 1)?.0.is_empty() {
-                people.written_to.insert(email.to_string());
+            let found = match self.ids(&[("q", &q)], 1) {
+                Ok((ids, _)) => !ids.is_empty(),
+                Err(e) => {
+                    self.cache.save();
+                    return Err(e);
+                }
+            };
+            self.cache.file.written_to.insert(email.to_string(), found);
+            if i % SAVE_EVERY == SAVE_EVERY - 1 {
+                self.cache.save();
             }
         }
+        self.cache.save();
+        people.written_to.extend(self.cache.file.written_to.iter().filter(|(_, yes)| **yes).map(|(email, _)| email.clone()));
+        Ok(())
+    }
+
+    /// A saved yes stays true, but mail sent since can turn a no into a yes.
+    /// Drops each no that new mail in Sent could have changed, so it is asked again.
+    fn drop_outdated_answers(&mut self) -> Result<(), String> {
+        let (sent, more) = self.ids(&[("q", "in:sent")], RECENT_SENT)?;
+        let new: Vec<&String> = sent.iter().filter(|id| !self.cache.file.sent.contains(id)).collect();
+        let noes = self.cache.file.written_to.values().filter(|yes| !**yes).count();
+        // With nothing familiar on the page, there may be more new mail beyond it.
+        let may_miss_some = more && new.len() == sent.len();
+        let asking_is_cheaper = new.len() as f64 * GET >= noes as f64 * LIST;
+        if may_miss_some || asking_is_cheaper && !new.is_empty() {
+            self.cache.file.written_to.retain(|_, yes| *yes);
+        } else {
+            let query = [
+                ("format", "metadata"),
+                ("metadataHeaders", "To"),
+                ("metadataHeaders", "Cc"),
+                ("metadataHeaders", "Bcc"),
+                ("fields", "payload/headers"),
+            ];
+            for id in new {
+                let Some(v) = self.gmail(&format!("/messages/{id}"), &query, GET)? else { continue };
+                let recipients = recipients(&v);
+                // Matching the whole domain errs towards asking again, and covers other spellings of an address.
+                self.cache.file.written_to.retain(|email, yes| *yes || !email.rfind('@').is_some_and(|at| recipients.contains(&email[at..])));
+            }
+        }
+        // Only now: after a failure above, the same mail has to count as new again.
+        self.cache.file.sent = sent;
         Ok(())
     }
 }
@@ -453,24 +535,40 @@ fn unescape(s: &str) -> String {
     s.replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-/// Collects a message's text from its nested parts, up to the reading limit.
-fn body_text(part: &Value, html: &mut String, plain: &mut String) {
-    let text = match part["mimeType"].as_str() {
-        Some("text/html") => &mut *html,
-        Some("text/plain") => &mut *plain,
-        _ => {
-            for inner in part["parts"].as_array().into_iter().flatten() {
-                body_text(inner, html, plain);
+/// A message's text, up to the reading limit, and the names of its attachments.
+#[derive(Default)]
+struct Parts {
+    html: String,
+    plain: String,
+    attachments: Vec<String>,
+}
+
+impl Parts {
+    /// Collects from this part and those nested in it. Attachments themselves
+    /// aren't in Gmail's answer, and are never asked for.
+    fn read(&mut self, part: &Value) {
+        self.attachments.extend(part["filename"].as_str().filter(|name| !name.is_empty()).map(str::to_string));
+        let text = match part["mimeType"].as_str() {
+            Some("text/html") => &mut self.html,
+            Some("text/plain") => &mut self.plain,
+            _ => {
+                part["parts"].as_array().into_iter().flatten().for_each(|inner| self.read(inner));
+                return;
             }
-            return;
+        };
+        let data = part["body"]["data"].as_str().unwrap_or("").trim_end_matches('=').as_bytes();
+        // Four characters hold three bytes, so a cut has to fall between groups of four.
+        let room = phishing::MAX_BODY_BYTES.saturating_sub(text.len()) / 3 * 4;
+        if let Ok(bytes) = URL_SAFE_NO_PAD.decode(&data[..data.len().min(room)]) {
+            text.push_str(&String::from_utf8_lossy(&bytes));
         }
-    };
-    let data = part["body"]["data"].as_str().unwrap_or("").trim_end_matches('=').as_bytes();
-    // Four characters hold three bytes, so a cut has to fall between groups of four.
-    let room = phishing::MAX_BODY_BYTES.saturating_sub(text.len()) / 3 * 4;
-    if let Ok(bytes) = URL_SAFE_NO_PAD.decode(&data[..data.len().min(room)]) {
-        text.push_str(&String::from_utf8_lossy(&bytes));
     }
+}
+
+/// Everyone a sent message was addressed to, as lowercased header text.
+fn recipients(v: &Value) -> String {
+    let values = v["payload"]["headers"].as_array().into_iter().flatten().filter_map(|h| h["value"].as_str());
+    values.collect::<Vec<_>>().join("\n").to_lowercase()
 }
 
 fn headers(v: &Value) -> Option<Headers> {
@@ -484,7 +582,8 @@ fn headers(v: &Value) -> Option<Headers> {
     let subject = header("Subject").unwrap_or("");
     let snippet = unescape(v["snippet"].as_str().unwrap_or(""));
     Some(Headers {
-        // The first one found is the topmost, which is the one Gmail added.
+        // Only the topmost, which is the one Gmail added. It can lack a DMARC
+        // result, and a forged header below it must not fill that gap.
         auth: phishing::read_auth(header("Authentication-Results"), Provider::Gmail, &from_email),
         reply_to: split_from(header("Reply-To").unwrap_or("")).1,
         hidden_text: has_hidden_text(&from_name) || has_hidden_text(subject),
@@ -494,6 +593,7 @@ fn headers(v: &Value) -> Option<Headers> {
         preview: clean_text(&snippet, MAX_PREVIEW),
         padded: has_padding(&snippet),
         received_at: DateTime::from_timestamp_millis(millis)?,
+        can_unsubscribe: header("List-Unsubscribe").is_some(),
         bulk: header("List-Unsubscribe").is_some() || header("List-Id").is_some(),
     })
 }
@@ -508,8 +608,13 @@ mod tests {
 
     type Log = Arc<Mutex<Vec<String>>>;
 
-    /// A small stand-in for Google: 620 kept messages, 40 in Trash.
-    fn fake_google(contacts: bool) -> (Endpoints, Log) {
+    const FRIEND: &str = "friend@x.example";
+    const READ_IN_FULL: [&str; 5] = ["j0", "j1", "j2", "k0", "k1"];
+
+    /// A small stand-in for Google: 620 kept messages, 40 in Trash, and one in
+    /// Sent to each of `sent_to`, oldest first.
+    fn fake_google(contacts: bool, sent_to: &[&str]) -> (Endpoints, Log) {
+        let sent_to: Vec<String> = sent_to.iter().map(|s| s.to_string()).collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let log: Log = Default::default();
@@ -538,7 +643,7 @@ mod tests {
                 let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
                 seen.lock().unwrap().push(format!("{method} {} {}", url.path(), q("q")));
                 // The third header read is told to slow down once.
-                let (mut status, mut answer) = respond(url.path(), &q, contacts);
+                let (mut status, mut answer) = respond(url.path(), &q, contacts, &sent_to);
                 if url.path() == "/g/messages/k2" && stumbles == 0 {
                     stumbles += 1;
                     (status, answer) = (403, json!({ "error": { "errors": [{ "reason": "userRateLimitExceeded" }] } }));
@@ -550,7 +655,7 @@ mod tests {
         (Endpoints { token: format!("{base}/token"), gmail: format!("{base}/g"), people: format!("{base}/p") }, log)
     }
 
-    fn respond(path: &str, q: &dyn Fn(&str) -> String, contacts: bool) -> (u16, Value) {
+    fn respond(path: &str, q: &dyn Fn(&str) -> String, contacts: bool, sent_to: &[String]) -> (u16, Value) {
         let list = |ids: Vec<String>| {
             let start: usize = q("pageToken").parse().unwrap_or(0);
             let size: usize = q("maxResults").parse().unwrap();
@@ -570,7 +675,10 @@ mod tests {
             "/p/connections" => (403, json!({ "error": { "message": "people.googleapis.com", "details": [{ "reason": "SERVICE_DISABLED" }] } })),
             "/g/messages" if q("labelIds") == "TRASH" => list(named("t", 40)),
             "/g/messages" if q("labelIds") == "SPAM" => list(named("j", 3)),
-            "/g/messages" if search.starts_with("in:sent") => list(if search.contains("to:friend@x.example") { named("s", 1) } else { vec![] }),
+            "/g/messages" if search.starts_with("in:sent") => {
+                let matches = |to: &String| search == "in:sent" || search.contains(&format!("{{to:{to} "));
+                list((0..sent_to.len()).rev().filter(|i| matches(&sent_to[*i])).map(|i| format!("s{i}")).collect())
+            }
             "/g/messages" if search.contains("is:unread") => list(named("k", 2)),
             "/g/messages" if search.contains("is:starred") => list(vec!["k3".into()]),
             "/g/messages" if search.contains("has:userlabels") => list(vec!["k4".into()]),
@@ -580,14 +688,18 @@ mod tests {
                 if id == "k9" {
                     return (404, json!({}));
                 }
+                if let Some(i) = id.strip_prefix('s') {
+                    let to = format!("Someone <{}>", sent_to[i.parse::<usize>().unwrap()].to_uppercase());
+                    return (200, json!({ "payload": { "headers": [{ "name": "To", "value": to }] } }));
+                }
                 if q("format") == "full" {
-                    // Only suspicious messages may have their text read, and k1 is the only one.
-                    assert_eq!(id, "k1");
+                    // Unread mail, and mail in Spam from senders she kept mail from or knows.
+                    assert!(READ_IN_FULL.contains(&id), "{id}");
                     let part = |kind: &str, text: &str| json!({ "mimeType": kind, "body": { "data": base64::engine::general_purpose::URL_SAFE.encode(text) } });
                     return (200, json!({ "payload": { "mimeType": "multipart/mixed", "parts": [
                         { "mimeType": "multipart/alternative", "parts": [
                             part("text/plain", "Private words"), part("text/html", "Private words <a href='https://evil.example/token'>https://bank.example</a>")
-                        ] }, part("application/pdf", "x")
+                        ] }, { "mimeType": "application/pdf", "filename": "Private name.pdf.exe", "body": { "attachmentId": "a1" } }
                     ] } }));
                 }
                 let from = match id {
@@ -616,7 +728,7 @@ mod tests {
     #[test]
     fn scans_reads_only_and_remembers_headers() {
         let path = temp("scan");
-        let (e, log) = fake_google(true);
+        let (e, log) = fake_google(true, &[FRIEND]);
         let mut c = connect(e, &path);
         let mb = c.scan(10_000, |_, _, _| {}).unwrap();
         let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
@@ -629,33 +741,114 @@ mod tests {
         assert_eq!((m.from_name.as_str(), m.from_email.as_str(), m.preview.as_str()), ("Shop, Inc", "news@shop.example", "It's here &lt;"));
         assert!(m.bulk);
 
-        // k1 failed its check, so its text was read. Only its link is kept.
-        let read: Vec<_> = mb.messages.iter().filter(|m| m.body.is_some()).collect();
-        assert_eq!((read.len(), read[0].id.as_str(), read[0].auth), (1, "k1", Auth::Fail));
+        // Only findings are kept from the texts and attachment names.
+        let mut read: Vec<_> = mb.messages.iter().filter(|m| m.body.is_some()).collect();
+        read.sort_by_key(|m| &m.id);
+        assert_eq!(read.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), READ_IN_FULL);
         let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
-        assert_eq!(read[0].body.as_ref().unwrap().links, [link]);
-        assert!(mb.notices.len() == 1 && mb.notices[0].contains("text of 1 suspicious message."), "{:?}", mb.notices);
+        let body = read[4].body.as_ref().unwrap();
+        assert!(body.links == [link] && body.program_attached, "{body:?}");
+        assert!(mb.notices.len() == 1 && mb.notices[0].contains("text of 5 messages."), "{:?}", mb.notices);
         for kept in [format!("{mb:?}"), fs::read_to_string(&path).unwrap()] {
-            assert!(!kept.contains("Private words") && !kept.contains("token"));
+            assert!(!kept.contains("Private") && !kept.contains("token"));
         }
+        assert!(!log.lock().unwrap().iter().any(|l| l.contains("attachments")), "attachments are never asked for");
         // Reading is all it ever does; the only POST is for a sign-in token.
         assert!(log.lock().unwrap().iter().all(|l| l.starts_with("GET ") || l.starts_with("POST /token")));
 
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
 
-        // A second scan by a new client reads no headers again, bar the missing one.
-        let (e, log) = fake_google(true);
-        assert_eq!(connect(e, &path).scan(10_000, |_, _, _| {}).unwrap().messages.len(), 662);
-        assert_eq!(log.lock().unwrap().iter().filter(|l| l.starts_with("GET /g/messages/")).count(), 2); // k9, and k1's text
+        // A second scan by a new client reads nothing again, bar the missing one,
+        // and still knows what it found.
+        let (e, log) = fake_google(true, &[FRIEND]);
+        let again = connect(e, &path).scan(10_000, |_, _, _| {}).unwrap();
+        assert_eq!((again.messages.len(), again.messages.iter().filter(|m| m.body.is_some()).count()), (662, 5));
+        assert!(again.notices.is_empty(), "no text was read this time: {:?}", again.notices);
+        assert_eq!(log.lock().unwrap().iter().filter(|l| l.starts_with("GET /g/messages/")).count(), 1); // k9
+    }
+
+    #[test]
+    fn who_was_written_to_is_remembered_until_new_mail_is_sent() {
+        let path = temp("written");
+        let scan = |sent_to: &[&str]| {
+            let (e, log) = fake_google(true, sent_to);
+            let people = connect(e, &path).scan(10_000, |_, _, _| {}).unwrap().people;
+            let searches = log.lock().unwrap().iter().filter(|l| l.contains("in:sent {")).count();
+            (people.written_to, searches)
+        };
+        let (known, searches) = scan(&[FRIEND]);
+        assert!(known.contains(FRIEND) && !known.contains("news@shop.example"));
+        assert_eq!(searches, 3);
+
+        assert_eq!(scan(&[FRIEND]), (known, 0));
+
+        let (known, searches) = scan(&[FRIEND, "news@shop.example"]);
+        assert!(known.contains(FRIEND) && known.contains("news@shop.example"));
+        assert_eq!(searches, 2); // the yes isn't asked about again
+    }
+
+    #[test]
+    fn new_sent_mail_only_reopens_the_answers_it_could_change() {
+        let noes = ["a@one.example", "b@two.example", "c@three.example", "d@four.example", "e@five.example", "f@new.example"];
+        let after = |name: &str, sent_to: &[&str]| {
+            let mut c = connect(fake_google(true, sent_to).0, &temp(name));
+            c.cache.file.written_to = noes.iter().map(|e| (e.to_string(), false)).chain([(FRIEND.to_string(), true)]).collect();
+            c.cache.file.sent = vec!["s0".into()];
+            c.drop_outdated_answers().unwrap();
+            let mut left: Vec<String> = c.cache.file.written_to.into_keys().collect();
+            left.sort();
+            (left, c.cache.file.sent)
+        };
+        let (left, sent) = after("reopen-one", &[FRIEND, "other@new.example"]);
+        assert_eq!(left, ["a@one.example", "b@two.example", "c@three.example", "d@four.example", "e@five.example", FRIEND]);
+        assert_eq!(sent, ["s1", "s0"]);
+
+        // So much new mail that the last known message is off the page.
+        let (left, _) = after("reopen-all", &vec!["other@new.example"; RECENT_SENT + 1]);
+        assert_eq!(left, [FRIEND]);
+    }
+
+    #[test]
+    fn an_older_cache_is_kept_except_for_what_newer_rules_could_change() {
+        let path = temp("older");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let message = |auth| json!({ "from_name": "", "from_email": "", "subject": "", "preview": "", "received_at": Utc::now(), "bulk": true,
+            "padded": false, "auth": auth, "reply_to": "", "hidden_text": false });
+        let open = |file: Value| {
+            fs::write(&path, file.to_string()).unwrap();
+            Cache::open(&path, "a@x.example").file
+        };
+        let messages = json!({ "1": message(Auth::Pass), "2": message(Auth::Unclear) });
+        let file = open(json!({ "address": "a@x.example", "messages": messages }));
+        assert_eq!(file.messages.keys().collect::<Vec<_>>(), ["1"], "a signature may settle the unclear one");
+        assert!(file.messages["1"].can_unsubscribe, "not recorded, so it raises no doubt");
+
+        let saved = |version: u32| json!({ "address": "a@x.example", "messages": messages, "bodies": { "1": Body::default() }, "findings_version": version });
+        let current = open(saved(FINDINGS_VERSION));
+        assert_eq!((current.messages.len(), current.bodies.len()), (2, 1));
+        let outdated = open(saved(FINDINGS_VERSION + 1));
+        assert_eq!((outdated.messages.len(), outdated.bodies.len()), (2, 0));
     }
 
     #[test]
     fn limit_and_missing_contacts_are_reported() {
-        let (e, _) = fake_google(false);
+        let (e, _) = fake_google(false, &[FRIEND]);
         let mb = connect(e, &temp("limit")).scan(100, |_, _, _| {}).unwrap();
         assert_eq!(mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), 99);
         assert!(mb.notices[0].contains("newest 100") && mb.notices[1].contains("People API isn't turned on"), "{:?}", mb.notices);
+    }
+
+    #[test]
+    fn a_forged_check_below_gmails_own_is_not_read() {
+        let check = |value: &str| json!({ "name": "Authentication-Results", "value": value });
+        let auth = |checks: Vec<Value>| {
+            let all: Vec<Value> = checks.into_iter().chain([json!({ "name": "From", "value": "a@bank.example" })]).collect();
+            headers(&json!({ "internalDate": "0", "payload": { "headers": all } })).unwrap().auth
+        };
+        let forged = check("mx.google.com; dmarc=pass header.from=bank.example");
+        assert_eq!(auth(vec![check("mx.google.com; spf=none"), forged.clone()]), Auth::Unclear);
+        assert_eq!(auth(vec![check("mx.google.com; dkim=pass header.i=@bank.example header.s=s1; spf=pass"), forged]), Auth::Pass);
     }
 
     #[test]
@@ -678,7 +871,7 @@ mod tests {
     fn another_accounts_cache_is_not_used() {
         let path = temp("other");
         let mut cache = Cache::open(&path, "a@x.example");
-        cache.file.messages.insert("1".into(), Headers { from_name: String::new(), from_email: String::new(), subject: String::new(), preview: String::new(), received_at: Utc::now(), bulk: false, padded: false, auth: Auth::Pass, reply_to: String::new(), hidden_text: false });
+        cache.file.messages.insert("1".into(), Headers { from_name: String::new(), from_email: String::new(), subject: String::new(), preview: String::new(), received_at: Utc::now(), bulk: false, can_unsubscribe: false, padded: false, auth: Auth::Pass, reply_to: String::new(), hidden_text: false });
         cache.try_save().unwrap();
         assert_eq!(Cache::open(&path, "a@x.example").file.messages.len(), 1);
         assert!(Cache::open(&path, "b@x.example").file.messages.is_empty());
