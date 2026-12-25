@@ -91,7 +91,7 @@ Current version: **0.3.0**.
 | FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-13 | [One screen for all real mail](#fr-13-one-screen-for-all-real-mail) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-14 | [Make more room for mail](#fr-14-make-more-room-for-mail) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | In progress |
+| FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | Built; waits for a check in the app |
 | FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
 | FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Not started; the setup file is ready to build, sync needs a decision |
 
@@ -382,7 +382,7 @@ Limits that keep it a helper:
 - **Mail with instructions for an AI is always flagged**, even from a real or known sender, because it shows that the sender can't be trusted. The rules and the model each look for it, and the app then drops the rest of the model's answer.
 - **It is told what the app knows about the sender** (`Evidence` in `lib.rs`): the sender check, how the person knows them, whose domain it is, earlier mail and where answers go. Without that, a model can only judge wording, and so can a test.
 
-**Left to do:** have the owner judge summaries of real mail, then recommend a model in the README and add the judging to [AI_BENCHMARK.md](AI_BENCHMARK.md). AI setup also has to be tried in the real app.
+**Built**, with a [recommended model](AI_BENCHMARK.md#what-the-results-say) for each way of running it. **Left to do:** try AI setup in the real app, once with each of the three choices.
 
 **Declined for now: Perplexity.** The reason to add it was that people may already pay for it, but [a subscription doesn't include API use](https://docs.perplexity.ai/docs/getting-started/projects): that takes a separate account with prepaid credits, so it saves no setup. It offers GLM 5.3 Flash and Claude at the same prices as their other services, says not to assume that requests aren't kept without a written agreement, and needs code of its own (`/v1/agent`).
 

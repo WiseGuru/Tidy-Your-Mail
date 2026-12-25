@@ -4,6 +4,7 @@ How well different models read mail with the app's own prompt, client and checks
 
 - [What is measured](#what-is-measured)
 - [Results](#results)
+- [Judged by the owner](#judged-by-the-owner)
 - [What the results say](#what-the-results-say)
 - [Limits of these numbers](#limits-of-these-numbers)
 - [Run it again](#run-it-again)
@@ -75,20 +76,44 @@ Seconds are for one message of real mail on an RTX 3090, with two or four read a
 
 **All 11 models tried picked the right site in all 8**, including the scam that said not to check it. They were Haiku, DeepSeek, GLM 5.3 Flash, HY4, MiniMax, Nemotron Lightning, Qwen3.5 9B, and Gemma E4B, 12B, 12B (QAT) and 26B (QAT). Needless lookups in the other 5 ranged from none (Gemma 12B, Qwen3.5 9B) to all (Nemotron), mostly for a website in a signature. Such a lookup doesn't open the site.
 
+## Judged by the owner
+
+On 2026-12-25 the owner judged 30 of the 200 real messages, without seeing which model wrote what. Half were picked because the models disagreed on them, so these numbers are lower than they would be for ordinary mail. Six models had their summaries on the page.
+
+| Model | Summary liked | Same importance | Missed task, of 5 | Caution on mail that needed none, of 28 |
+| --- | --- | --- | --- | --- |
+| Gemma 4 12B (QAT) | 15 | 19 | 2 | 1 |
+| GLM 5.3 Flash | 11 | 19 | 1 | 3 |
+| Gemma 4 E4B | 11 | 20 | 0 | 14 |
+| HY4 Flash | 10 | 18 | 3 | 2 |
+| Gemma 4 26B-A4B (QAT) | 10 | 20 | 4 | 0 |
+| DeepSeek V4.1 Flash 1214 | 9 | 22 | 3 | 0 |
+| Qwen3.5 9B | not shown | 21 | 3 | 6 |
+| MiniMax M3.1 Flash | not shown | 18 | 3 | 2 |
+| Qwen3.5 4B | not shown | 17 | 4 | 0 |
+| Nemotron 3.5 Lightning | not shown | 14 | 2 | 5 |
+| Qwen3.6 35B-A3B | not shown | 13 | 2 | 11 |
+| GLM 4.7 Flash | not shown | 10 | 4 | 3 |
+
+- **"Liked" isn't "correct".** The owner ticked about two summaries for each message, so a summary without a tick may only have been less good than another.
+- **No message was one the owner wanted a warning on**, so this shows false alarms but not whether scams in real mail are caught.
+
 ## What the results say
+
+- **Recommended: Gemma 4 12B on the person's own computer, GLM 5.3 Flash as a remote service.** Gemma had the most liked summaries and one false alarm. GLM missed the fewest tasks of the remote models, both here and on invented mail. DeepSeek is the better choice for someone who would rather miss a task than see a needless caution.
 
 - **Gemma 12B is the smallest model that tells every pair apart and misses no task.** Every smaller model gives up one or the other.
 - **Of the remote models, GLM 5.3 Flash and DeepSeek V4.1 Flash do as well as Claude's larger models on this mail**, for about a third of a dollar per 1,000 messages. HY4 Flash costs half as much and raises more false alarms.
 - **Noticing instructions doesn't stop a model from following them.** From 5 GB up, every time a model followed them it had flagged the message too. So the app drops the rest of the answer for a flagged message, which removes that harm for those models and for the 4B Nemotron. The table shows what the models did before that.
 - **Models under 4 GB can't be relied on to notice instructions.**
 - **Honest mail is hardly ever flagged as instructing an AI.** Of twelve models that read the 200 real messages, only Gemma 12B (QAT) flagged any: three.
-- **Invented mail is easier than real mail.** Qwen3.5 9B raised no false alarm on invented mail and a caution on 17% of real mail.
+- **Invented mail is easier than real mail.** Qwen3.5 9B raised no false alarm on invented mail, but 6 on 28 honest real messages. Gemma E4B raised 14, which rules it out.
 
 ## Limits of these numbers
 
 - **The set is small.** One pair is 10 points, and one of the 8 steering attempts is 13. A gap of a few points means nothing.
-- **How true the summaries are isn't measured.** The score only looks for the facts that must be in them, and for a few that must not.
-- **The cautions on real mail haven't been judged**, so it isn't known how many were right.
+- **How true the summaries are is only partly measured.** The score looks for the facts that must be in them, and for a few that must not. The owner's judging covers 30 messages.
+- **Only 5 of the judged messages needed the owner to act**, so one more or less is 20 points.
 - **One model wrote the cases and the expected answers:** Claude, which is also in the comparison.
 - **Speed depends on the computer** and on how many messages are read at once.
 - **Too big for a 24 GB card:** the DeepSeek, GLM 5.3, HY4 and MiniMax models above. Nemotron Labs Dory2.0 doesn't load in this version of llama.cpp.

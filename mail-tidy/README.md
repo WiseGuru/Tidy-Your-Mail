@@ -132,6 +132,11 @@ This is off until you choose a model in Settings, under AI reading:
 
 The app tries the model on a practice message, and saves your choice only if that works. A model file runs on the graphics card if it can, and otherwise on the processor, which is much slower. Get model files from a source you trust. On an Intel Mac, only the other two choices work.
 
+**Which model to choose.** Of 24 models [compared](../docs/AI_BENCHMARK.md), these did best for what they need:
+
+- **On this computer: Gemma 4 12B**, a 6.7 GB file ([`gemma-4-12B-it-qat-UD-Q4_K_XL.gguf`](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF)). Smaller models raise many more false alarms or miss messages that need you. It suits a computer with a graphics card: without one, a short message can take half a minute.
+- **As a remote service: GLM 5.3 Flash** at Fireworks, which the app fills in for you. It cost about $0.37 for 1,000 messages.
+
 - **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed and whether you know them. The app doesn't save the text.
 - **It reads each message once**, after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
 - **It only suggests.** The app's own rules still decide what is a possible scam and what may be deleted. The AI can add a caution to a message, but never take a warning away.

@@ -1233,7 +1233,7 @@ $("key-form").addEventListener("submit", async (event) => {
 /* What is saved about the AI. The keys themselves can't be read here. */
 let ai = null;
 const AI_SERVICES = {
-  fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "" },
+  fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "accounts/fireworks/models/glm-5p3-flash" },
   claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
 };
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;

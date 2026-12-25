@@ -1,4 +1,97 @@
-# Google's client file: never commit one
-client_secret*.json
-.code-audit/
-/mail-tidy.zip
+# Opt-in: git ignores everything except what is listed here. A new kind of file,
+# or a file in a new folder, needs a line below before git sees it.
+#
+# Name .json, .jsonl and .txt files one by one, never with a wildcard: exported
+# answers, saved mail and Google's client file have those types too.
+*
+
+# Repo
+!/.gitignore
+!/CLAUDE.md
+!/Brand Email Rules for an Older-Adult Scam Warning App_ Sending Domains, Never-Do Statements and Scam Patterns.md
+!/Spam, Phishing and Junk Detection for Mail Tidy_ What Exists, What to Build, and What to Avoid.md
+!/docs/
+!/docs/*.md
+!/docs/closed/
+!/docs/closed/*.md
+
+# App
+!/mail-tidy/
+!/mail-tidy/README.md
+!/mail-tidy/package.json
+!/mail-tidy/package-lock.json
+!/mail-tidy/scripts/
+!/mail-tidy/scripts/*.mjs
+!/mail-tidy/ui/
+!/mail-tidy/ui/*.js
+!/mail-tidy/ui/*.css
+!/mail-tidy/ui/index.html
+!/mail-tidy/ui/logo.png
+
+# Benchmark: invented mail only
+!/mail-tidy/bench/
+!/mail-tidy/bench/*.mjs
+!/mail-tidy/bench/cases/
+!/mail-tidy/bench/cases/final.jsonl
+!/mail-tidy/bench/cases/sites.jsonl
+!/mail-tidy/bench/cases/tune.jsonl
+
+# Core
+!/mail-tidy/core/
+!/mail-tidy/core/Cargo.toml
+!/mail-tidy/core/Cargo.lock
+!/mail-tidy/core/examples/
+!/mail-tidy/core/examples/*.rs
+!/mail-tidy/core/src/
+!/mail-tidy/core/src/**/
+!/mail-tidy/core/src/**/*.rs
+!/mail-tidy/core/src/ai/prompt.txt
+!/mail-tidy/core/src/ai/sites.txt
+
+# Desktop shell
+!/mail-tidy/src-tauri/
+!/mail-tidy/src-tauri/Cargo.toml
+!/mail-tidy/src-tauri/Cargo.lock
+!/mail-tidy/src-tauri/build.rs
+!/mail-tidy/src-tauri/tauri.conf.json
+!/mail-tidy/src-tauri/capabilities/
+!/mail-tidy/src-tauri/capabilities/default.json
+!/mail-tidy/src-tauri/engine/
+!/mail-tidy/src-tauri/engine/ABOUT.txt
+!/mail-tidy/src-tauri/icons/
+!/mail-tidy/src-tauri/icons/*.png
+!/mail-tidy/src-tauri/icons/icon.icns
+!/mail-tidy/src-tauri/icons/icon.ico
+!/mail-tidy/src-tauri/src/
+!/mail-tidy/src-tauri/src/**/
+!/mail-tidy/src-tauri/src/**/*.rs
+
+# Private, whatever is allowed above. Keep this last: the last match wins.
+# Sign-ins and keys
+client_secret*
+credentials*.json
+token*.json
+.env*
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+# Real mail, and what was said about it
+answers*.json
+real*.jsonl
+*.eml
+*.mbox
+# The app's own data folder
+accounts.json
+ai.json
+ai-*.json
+cache.json
+filing.json
+gmail-*.json
+known-senders.json
+mailbox-*.json
+not-scam-*.json
+not-spam-*.json
+reviewed-messages.json
+sites-*.json
