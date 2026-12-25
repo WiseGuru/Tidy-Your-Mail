@@ -4,13 +4,19 @@
 //! This only ever raises suspicion. Coming from a listed domain earns no trust,
 //! because these are the names scams imitate.
 //!
-//! A domain missing here makes real mail look like a scam. So a company is listed
-//! only when its own pages, or several independent ones, say where its mail comes
-//! from. Google, Walmart, McAfee, Citi and Capital One were left out because no
-//! such list was found.
+//! A domain missing here makes real mail look like a scam, and one the company has
+//! let go lets a scam through. So each domain is on the company's own pages or in
+//! Sublime Security's open rules (github.com/sublime-security/sublime-rules, MIT),
+//! and its DNS records pointed to the company when it was added (2026-12-24).
+//! Ones found to be given up are in `ABANDONED`. Senders a company shares with others, such as survey services, are
+//! left out as well.
 
 use crate::analyze::normalized;
-use crate::phishing::{label, nearly_equal, registered};
+use crate::phishing::{label, nearly_equal, registered, skeleton, PERSONAL_PROVIDERS};
+
+const MIN_MISREAD: usize = 5;
+/// Amazon's site under somebody else's `com.be`, so it can't be told by its registered domain.
+const AMAZON_BELGIUM: &str = "amazon.com.be";
 
 struct Company {
     /// Counts wherever it appears in a sender's name.
@@ -24,10 +30,10 @@ struct Company {
 
 /// Words that scammers put beside a company's name, and companies do too.
 const HELPERS: &[&str] = &[
-    "accounts", "account", "administration", "agent", "alerts", "alert", "benefits", "benefit", "billing", "card", "care", "center", "claim", "com", "customer", "delivery", "department",
+    "accounts", "account", "administration", "agent", "alerts", "alert", "antivirus", "benefits", "benefit", "billing", "card", "care", "center", "claim", "com", "customer", "delivery", "department",
     "gov", "help", "helpdesk", "id", "inc", "info", "invoice", "login", "mail", "my", "notice", "notifications", "notification", "office", "officer", "official",
-    "online", "orders", "order", "package", "parcel", "payments", "payment", "pay", "post", "prize", "redelivery", "refund", "rewards",
-    "reward", "safety", "secure", "security", "services", "service", "shipping", "signin", "sign", "in", "statement", "support", "team", "tracking",
+    "online", "orders", "order", "package", "parcel", "payments", "payment", "pay", "post", "prize", "protection", "redelivery", "refund", "renewal", "rewards",
+    "reward", "safety", "secure", "security", "services", "service", "shipping", "signin", "sign", "in", "statement", "subscription", "support", "team", "tracking",
     "track", "updates", "update", "us", "usa", "verification", "verify", "web",
 ];
 
@@ -46,27 +52,102 @@ const AGENCIES: Company = Company {
 
 const COMPANIES: &[Company] = &[
     AGENCIES,
-    Company { names: &["paypal"], common_names: &[], domains: &["paypal.com"] },
-    Company { names: &["venmo"], common_names: &[], domains: &["venmo.com"] },
-    Company { names: &["netflix"], common_names: &[], domains: &["netflix.com", "netflixpreviewclub.com"] },
+    Company { names: &["paypal"], common_names: &[], domains: &["paypal.com", "paypalcorp.com", "paypal-brandsfeedback.com", "paypal-creditsurvey.com", "paypal-customerfeedback.com", "paypal-experience.com", "paypal-prepaid.com", "xoom.com"] },
+    Company { names: &["venmo"], common_names: &[], domains: &["venmo.com", "venmo-experience.com"] },
+    Company { names: &["netflix"], common_names: &[], domains: &["netflix.com", "netflix.net", "netflix.shop", "netflixpreviewclub.com"] },
     Company { names: &["coinbase"], common_names: &[], domains: &["coinbase.com"] },
+    Company { names: &["metamask"], common_names: &[], domains: &["metamask.io"] },
+    Company { names: &["ledger wallet", "ledger live", "ledger support"], common_names: &[], domains: &["ledger.com"] },
+    Company { names: &[], common_names: &["binance"], domains: &["binance.com", "binance.us"] },
+    Company { names: &[], common_names: &["robinhood"], domains: &["robinhood.com"] },
     Company { names: &["docusign"], common_names: &[], domains: &["docusign.com", "docusign.net"] },
-    Company { names: &["facebook"], common_names: &["meta", "instagram"], domains: &["facebook.com", "facebookmail.com", "meta.com", "metamail.com", "instagram.com", "fb.com"] },
+    Company { names: &["facebook"], common_names: &["meta", "instagram", "whatsapp"], domains: &["facebook.com", "facebookmail.com", "fbworkmail.com", "messenger.com", "meta.com", "metamail.com", "instagram.com", "threads.net", "whatsapp.com", "fb.com"] },
+    Company { names: &[], common_names: &["google", "gmail", "youtube"], domains: &["google.com", "withgoogle.com", "youtube.com"] },
+    Company { names: &[], common_names: &["linkedin"], domains: &["linkedin.com"] },
+    Company { names: &[], common_names: &["dropbox"], domains: &["dropbox.com", "dropboxsign.com"] },
+    Company { names: &[], common_names: &["spotify"], domains: &["spotify.com", "byspotify.com", "fromspotify.com"] },
+    Company { names: &[], common_names: &["hulu"], domains: &["hulu.com", "hulumail.com"] },
+    Company { names: &[], common_names: &["disney", "disney plus"], domains: &["disney.com", "disneyplus.com", "disneyaccount.com", "disneyonline.com", "disneydestinations.com", "disneystore.com", "disneyrewards.com"] },
+    Company { names: &["booking com"], common_names: &[], domains: &["booking.com"] },
     Company { names: &["usps", "u s postal service", "united states postal service"], common_names: &[], domains: &["usps.com", "usps.gov"] },
-    Company { names: &["fedex"], common_names: &[], domains: &["fedex.com"] },
-    Company { names: &["bank of america"], common_names: &[], domains: &["bankofamerica.com", "bofa.com"] },
-    Company { names: &["wells fargo"], common_names: &[], domains: &["wellsfargo.com"] },
-    Company { names: &["american express"], common_names: &["amex"], domains: &["americanexpress.com", "aexp.com"] },
-    Company { names: &["chase bank", "jpmorgan chase"], common_names: &[], domains: &["chase.com"] },
-    Company { names: &["geek squad"], common_names: &["best buy"], domains: &["bestbuy.com", "geeksquad.com"] },
-    Company { names: &[], common_names: &["amazon"], domains: &["amazon.com"] },
-    Company { names: &[], common_names: &["apple", "itunes"], domains: &["apple.com", "itunes.com"] },
-    Company { names: &[], common_names: &["microsoft"], domains: &["microsoft.com", "microsoftsupport.com", "onedrive.com"] },
-    Company { names: &[], common_names: &["norton", "lifelock"], domains: &["norton.com", "securenorton.com", "lifelock.com", "nortonlifelock.com"] },
+    Company { names: &["fedex"], common_names: &[], domains: &["fedex.com", "fedexfreight.com"] },
     Company { names: &[], common_names: &["ups"], domains: &["ups.com", "upsemail.com"] },
-    Company { names: &[], common_names: &["dhl"], domains: &["dhl.com", "dpdhl.com", "dhl-news.com"] },
+    Company { names: &[], common_names: &["dhl"], domains: &["dhl.com", "dpdhl.com", "dhl-news.com", "dhlecs.com", "dhlecommerce.co.uk", "dhlparcel.co.uk", "deutschepost.de"] },
+    Company { names: &["bank of america"], common_names: &[], domains: &["bankofamerica.com", "bofa.com", "bofamerchantservices.com"] },
+    Company { names: &["wells fargo"], common_names: &[], domains: &["wellsfargo.com", "wellsfargoadvisors.com", "wellsfargoemail.com", "wellsfargorewards.com", "wfadvisors.com"] },
+    Company { names: &["chase bank", "jpmorgan chase"], common_names: &[], domains: &["chase.com", "jpmorganchase.com", "chasetravel.com", "chaseoffers.com", "shopping-chase.com"] },
+    Company { names: &[], common_names: &["citi", "citibank", "citi cards"], domains: &["citi.com", "citibank.com", "citibankonline.com", "accountonline.com"] },
+    Company { names: &["capital one bank"], common_names: &["capital one"], domains: &["capitalone.com", "capitaloneshopping.com", "capitalonetravel.com", "capitalonebooking.com", "capitalonesoftware.com", "capitalonetradecredit.com"] },
+    Company { names: &["american express"], common_names: &["amex"], domains: &["americanexpress.com", "aexp.com", "aexpfeedback.com", "amexnetwork.com", "amexgiftcard.com"] },
+    Company { names: &["pnc bank"], common_names: &["pnc"], domains: &["pnc.com", "pncbank.com"] },
+    Company { names: &["charles schwab"], common_names: &["schwab"], domains: &["schwab.com", "aboutschwab.com"] },
+    Company { names: &[], common_names: &["vanguard"], domains: &["vanguard.com", "vanguardretirement.com", "vanguardretirement-mail.com", "e-vanguard.com", "m-vanguard.com"] },
+    Company { names: &["turbotax"], common_names: &["intuit", "quickbooks"], domains: &["intuit.com", "turbotax.com", "quickbooks.com", "quickbooksonline.com"] },
+    Company { names: &[], common_names: &["square"], domains: &["square.com", "squareup.com", "block.com"] },
+    Company { names: &[], common_names: &["aarp"], domains: &["aarp.org"] },
+    Company { names: &[], common_names: &["state farm"], domains: &["statefarm.com", "statefarmbank.com", "statefarmclaims.com", "statefarmfeedback.com", "statefarmservice.com"] },
+    Company { names: &["geek squad"], common_names: &["best buy"], domains: &["bestbuy.com", "geeksquad.com"] },
+    Company { names: &[], common_names: &["amazon"], domains: &["amazon.com", "amazonpay.com", "amazonmusic.com", "amazonsellerservices.com", "amazon.jobs", "amazon.work"] },
+    Company { names: &[], common_names: &["walmart"], domains: &["walmart.com"] },
     Company { names: &[], common_names: &["costco"], domains: &["costco.com"] },
+    Company { names: &[], common_names: &["apple", "itunes"], domains: &["apple.com", "itunes.com", "appleid.com"] },
+    Company { names: &[], common_names: &["microsoft"], domains: &["microsoft.com", "microsoftonline.com", "microsoftstoreemail.com", "microsoftsupport.com", "microsoftadvertising.com", "microsoftrewards.com", "office.com", "office365.com", "onedrive.com", "sharepointonline.com", "skype.com", "xbox.com"] },
+    Company { names: &["norton antivirus", "norton lifelock", "norton 360"], common_names: &["norton", "lifelock"], domains: &["norton.com", "lifelock.com", "nortonlifelock.com"] },
+    Company { names: &["mcafee antivirus", "mcafee total protection"], common_names: &["mcafee"], domains: &["mcafee.com", "mcafeemobilesecurity.com"] },
 ];
+
+/// Still named as a company's own on its pages or in Sublime's rules, but given up
+/// by 2026-12-24, so anyone could buy one and pose as the company.
+const ABANDONED: &[&str] = &[
+    "securenorton.com", // on Norton's list of its senders; parked, and refuses mail
+    "dropbox.net",      // parked with a company that sells domains
+    "dhltariff.co.uk",  // not registered
+    "paypal.co.br",     // doesn't exist
+];
+
+/// Whether a site is, or is part of, one that a company has given up.
+pub(crate) fn is_abandoned(host: &str) -> bool {
+    ABANDONED.iter().any(|d| host.strip_suffix(d).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
+/// A company's own short links, and the sites they normally lead to.
+///
+/// They are no reason for trust: some lead to what the company's users put there,
+/// and scams have been sent through Google's own notices with `c.gle` links. Ones
+/// that open any site at all, such as `lnkd.in` and `t.co`, are ordinary
+/// shorteners instead. `apple.news` is left out, since it opens other publishers.
+struct ShortLinks {
+    hosts: &'static [&'static str],
+    sites: &'static [&'static str],
+}
+
+const SHORT_LINKS: &[ShortLinks] = &[
+    ShortLinks { hosts: &["c.gle", "g.co", "youtu.be"], sites: &["google.com", "youtube.com", "gmail.com"] },
+    ShortLinks { hosts: &["aka.ms", "1drv.ms"], sites: &["microsoft.com", "office.com", "onedrive.com", "live.com", "xbox.com"] },
+    ShortLinks { hosts: &["amzn.to", "a.co", "amzn.com", "amzn.eu"], sites: &["amazon.com"] },
+    ShortLinks {
+        hosts: &["fb.me", "m.me", "fb.watch", "ig.me", "wa.me"],
+        sites: &["facebook.com", "facebookmail.com", "messenger.com", "instagram.com", "whatsapp.com", "meta.com"],
+    },
+    ShortLinks { hosts: &["apple.co"], sites: &["apple.com", "itunes.com"] },
+];
+
+/// Whether a link through `host`, a company's short link, belongs with one of its
+/// sites, given as a registered domain.
+pub(crate) fn shortens(host: &str, site: &str) -> bool {
+    SHORT_LINKS.iter().any(|s| s.hosts.contains(&host) && s.sites.iter().any(|listed| is_or_national(listed, site)))
+}
+
+pub(crate) fn is_short_link(host: &str) -> bool {
+    SHORT_LINKS.iter().any(|s| s.hosts.contains(&host))
+}
+
+/// Whether a domain is the listed one, or the same name under a country's ending.
+fn is_or_national(listed: &str, domain: &str) -> bool {
+    // Countries have two-letter endings, as in dhl.de.
+    let national = domain.rsplit('.').next().is_some_and(|ending| ending.len() == 2);
+    listed == domain || national && label(listed) == label(domain)
+}
 
 /// Whether a sender uses the name of a listed company without being it. `host`
 /// is the part of the address after the `@`.
@@ -76,12 +157,20 @@ pub(crate) fn is_imitated_by(name: &str, host: &str) -> bool {
         return false;
     }
     let name = normalized(name);
-    COMPANIES.iter().any(|c| c.is_named_in(&name) || c.is_copied_by(host, label(domain)))
+    // `googlemail.com` is no imitation, but anyone there can use Google's name.
+    let personal = PERSONAL_PROVIDERS.contains(&domain);
+    COMPANIES.iter().any(|c| c.is_named_in(&name) || !personal && c.is_copied_by(host, label(domain)))
+}
+
+/// Whether a site's own name imitates a listed company's.
+pub(crate) fn is_imitation(host: &str) -> bool {
+    is_imitated_by("", host)
 }
 
 /// Whether an address belongs to a listed company or to a government.
 pub(crate) fn is_theirs(host: &str) -> bool {
-    is_government(host) || registered(host).is_some_and(|domain| COMPANIES.iter().any(|c| c.owns(domain)))
+    let amazon_belgium = host == AMAZON_BELGIUM || host.strip_suffix(AMAZON_BELGIUM).is_some_and(|rest| rest.ends_with('.'));
+    amazon_belgium || is_government(host) || registered(host).is_some_and(|domain| COMPANIES.iter().any(|c| c.owns(domain)))
 }
 
 /// Only governments can register these names, such as `ssa.gov` and `x.gov.uk`.
@@ -91,9 +180,7 @@ fn is_government(host: &str) -> bool {
 
 impl Company {
     fn owns(&self, domain: &str) -> bool {
-        // Countries have two-letter endings, as in dhl.de.
-        let national = domain.rsplit('.').next().is_some_and(|ending| ending.len() == 2);
-        self.domains.iter().any(|d| *d == domain || national && label(d) == label(domain))
+        self.domains.iter().any(|d| is_or_national(d, domain))
     }
 
     fn is_named_in(&self, normalized: &str) -> bool {
@@ -111,6 +198,7 @@ impl Company {
         let distinctive = |d: &&&str| self.names.contains(&label(d));
         let letters = label_used.replace(|c: char| !c.is_ascii_alphabetic(), "");
         self.domains.iter().filter(distinctive).any(|d| nearly_equal(label_used, label(d)))
+            || self.domains.iter().any(|d| reads_the_same(label_used, label(d)))
             || self.domains.iter().any(|d| format!(".{host}").contains(&format!(".{d}.")))
             || self.names.iter().chain(self.common_names).any(|n| {
                 letters.split_once(&n.replace(' ', "")).is_some_and(|(before, after)| {
@@ -120,6 +208,13 @@ impl Company {
                 })
             })
     }
+}
+
+/// Whether a name was made to be misread as another, as `capital0ne` is. A hyphen
+/// alone doesn't count, and short names are alike by chance.
+fn reads_the_same(label_used: &str, real: &str) -> bool {
+    let joined = |l: &str| l.replace('-', "");
+    real.len() >= MIN_MISREAD && joined(label_used) != joined(real) && skeleton(label_used) == skeleton(real)
 }
 
 fn made_of_helpers(letters: &str) -> bool {
@@ -139,6 +234,8 @@ mod tests {
             ("", "paypal.com.signin.example"), ("Social Security Administration", "gmail.com"),
             ("Social Security Benefits", "alerts.example"), ("SSA", "notices.example"), ("", "ssa-gov.example"),
             ("", "ssa.gov.statement.example"), ("Medicare Card Department", "health.example"), ("US Government", "grants.example"), ("Netflix", "netflix.top"),
+            ("McAfee Renewal", "gmail.com"), ("Citi Alerts", "notices.example"), ("Capital One", "secure.example"), ("Google Support", "help.example"),
+            ("", "capital0ne.example"), ("", "wa1mart.example"), ("Google Support", "googlemail.com"), ("Norton Subscription", "securenorton.com"),
         ] {
             assert!(is_imitated_by(name, host), "{name} {host}");
         }
@@ -156,8 +253,32 @@ mod tests {
             ("Amazon River Tours", "rivertours.example"), ("Medicare Plans by Cedar Health", "cedarhealth.example"),
             // Addresses that only look related.
             ("", "groups.com.example"), ("", "morton.example"), ("", "backups.example"), ("", "applepie.example"), ("Ann", "gmail.com"),
+            ("John McAfee", "gmail.com"), ("Citizens Bank", "citizensbank.example"), ("City Bank", "citybank.example"), ("Capital One Arena", "arena.example"),
+            ("The Ledger", "news.example"), ("State Farm Classic", "tickets.example"), ("Disney Planning by Ann", "trips.example"), ("", "wal-mart.com"),
+            ("Citi Cards", "info6.citi.com"), ("PayPal", "paypal-experience.com"), ("Walmart", "walmart.ca"),
+            // Apple's relay for hidden addresses passes on anyone's mail, so nothing can be told from it.
+            ("PayPal", "privaterelay.appleid.com"), ("Amazon", "mail.amazon.com.be"), ("Pat", "googlemail.com"),
         ] {
             assert!(!is_imitated_by(name, host), "{name} {host}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_domain_is_nobodys() {
+        for host in ["securenorton.com", "mail.dropbox.net", "paypal.co.br"] {
+            assert!(is_abandoned(host) && !is_theirs(host), "{host}");
+        }
+        assert!(ABANDONED.iter().all(|d| COMPANIES.iter().all(|c| !c.domains.contains(d))));
+        assert!(!is_abandoned("notdropbox.net") && !is_abandoned("dropbox.com"));
+    }
+
+    #[test]
+    fn short_links_belong_only_with_their_own_companys_sites() {
+        for (host, site) in [("c.gle", "google.com"), ("aka.ms", "microsoft.com"), ("amzn.to", "amazon.co.uk"), ("fb.me", "facebook.com"), ("apple.co", "apple.com")] {
+            assert!(shortens(host, site) && is_short_link(host), "{host} {site}");
+        }
+        for (host, site) in [("aka.ms", "google.com"), ("amzn.to", "amazon-refund.example"), ("lnkd.in", "linkedin.com"), ("microsoft.com", "microsoft.com")] {
+            assert!(!shortens(host, site), "{host} {site}");
         }
     }
 }

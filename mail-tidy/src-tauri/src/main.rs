@@ -2,14 +2,16 @@
 
 mod accounts;
 
-use accounts::Account;
+use accounts::SignIn;
 use chrono::Utc;
-use mail_tidy_core::{analyze::analyze, gmail, google, jmap, known_senders, sample, urlscan, Report};
+use mail_tidy_core::accounts::{Account, Store};
+use mail_tidy_core::overview::{self, Overview};
+use mail_tidy_core::{gmail, google, jmap, marks::Mark, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 static CANCEL_SIGN_IN: AtomicBool = AtomicBool::new(false);
@@ -21,35 +23,83 @@ struct Progress {
     of: usize,
 }
 
-/// What the window may ask about, all of it from the last report. The window
+/// Checking, connecting and disconnecting change the same files, so only one
+/// may happen at a time.
+#[derive(Default)]
+struct Busy(Mutex<()>);
+
+impl Busy {
+    fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
+        match self.0.try_lock() {
+            Ok(guard) => Ok(guard),
+            // It guards no data that a panic could have left half changed.
+            Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+            Err(TryLockError::WouldBlock) => Err("Mail is being checked. Wait until that finishes, then try again.".into()),
+        }
+    }
+}
+
+/// What the window may ask about, all of it from the last overview. The window
 /// only ever names a message or a site found here, so mail text that tricked it
 /// still couldn't choose what gets opened or checked.
 #[derive(Default)]
-struct Listed(Mutex<HashMap<String, ListedMessage>>);
+struct Listed(Mutex<HashMap<MessageKey, ListedMessage>>);
+
+/// The account's id, then the message's. Two accounts can use the same message id.
+type MessageKey = (String, String);
 
 struct ListedMessage {
     web_address: String,
-    /// The sender, if the person may mark them as known.
-    can_mark: Option<String>,
+    sender: String,
+    /// What the person may say about it.
+    can_mark: bool,
+    can_clear: bool,
+    clears_sender: bool,
+    cleared: bool,
+    can_say_not_spam: bool,
     /// Each site that may be checked, with the person's own scan of it, if any.
     sites: HashMap<String, Option<String>>,
 }
 
 impl Listed {
     /// Nothing panics while holding this, so a poisoned lock still holds good data.
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, ListedMessage>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<MessageKey, ListedMessage>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn replace(&self, report: Option<&Report>) {
-        let items = report.into_iter().flat_map(|r| [&r.read_known, &r.read_check, &r.read_suspicious, &r.spam_rescues, &r.likely_spam]).flatten();
-        *self.lock() = items
+    fn replace(&self, all: Option<&Overview>) {
+        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.likely_spam]).flatten();
+        let mut listed = self.lock();
+        let before = std::mem::take(&mut *listed);
+        *listed = items
             .filter_map(|item| {
-                let sites = item.sites.iter().map(|s| (s.clone(), None)).collect();
-                let can_mark = item.can_mark.then(|| item.from_email.clone());
-                Some((item.id.clone()?, ListedMessage { web_address: item.web_address.clone()?, can_mark, sites }))
+                let key = (item.account.clone(), item.id.clone()?);
+                // Kept, so the person can still ask for their scan to be removed.
+                let scan = |site: &String| before.get(&key).and_then(|m| m.sites.get(site).cloned().flatten());
+                let sites = item.sites.iter().map(|s| (s.clone(), scan(s))).collect();
+                let message = ListedMessage {
+                    web_address: item.web_address.clone()?,
+                    sender: item.from_email.clone(),
+                    can_mark: item.can_mark,
+                    can_clear: item.can_clear,
+                    clears_sender: item.clears_sender,
+                    cleared: item.cleared,
+                    can_say_not_spam: item.can_say_not_spam,
+                    sites,
+                };
+                Some((key, message))
             })
             .collect();
+    }
+}
+
+impl Listed {
+    /// The sender of a listed message, and whether clearing it covers them too, if
+    /// the window offered what is being asked for.
+    fn sender_if(&self, account: &str, id: &str, offered: impl Fn(&ListedMessage) -> bool) -> Result<(String, bool), String> {
+        let listed = self.lock();
+        let message = listed.get(&(account.to_string(), id.to_string())).filter(|m| offered(m)).ok_or(NOT_LISTED)?;
+        Ok((message.sender.clone(), message.clears_sender))
     }
 }
 
@@ -62,52 +112,101 @@ async fn background<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> 
         .map_err(|_| "Something went wrong inside the app. Try again.".to_string())?
 }
 
-/// Senders, subjects and previews already read from Gmail, and which senders were written to.
-fn gmail_cache(app: &AppHandle) -> Result<PathBuf, String> {
-    data_file(app, "gmail-cache.json")
-}
-
-/// Addresses the person marked as known.
-fn known_senders_file(app: &AppHandle) -> Result<PathBuf, String> {
-    data_file(app, "known-senders.json")
-}
-
-fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    let dir = app.path().app_local_data_dir().map_err(|e| format!("Couldn't find a place for saved data: {e}"))?;
-    Ok(dir.join(name))
+fn store(app: &AppHandle) -> Result<Store, String> {
+    app.path().app_local_data_dir().map(Store::new).map_err(|e| format!("Couldn't find a place for saved data: {e}"))
 }
 
 #[tauri::command]
-fn sample_report() -> Report {
-    let now = Utc::now();
-    analyze(&sample::mailbox(now), now, true)
+fn practice() -> Overview {
+    overview::practice(Utc::now())
 }
 
-/// Checks the token with Fastmail first, so a bad one is never saved. Returns
-/// whether Fastmail calls the token read-only, if it says.
+/// What the last checks found, without contacting any mail service. None means
+/// no account is connected yet.
 #[tauri::command]
-async fn connect_fastmail(token: String) -> Result<Option<bool>, String> {
+async fn overview(app: AppHandle) -> Result<Option<Overview>, String> {
     background(move || {
-        let client = jmap::Client::connect(&token)?;
-        accounts::save(&Account::Fastmail(token.trim().to_string()))?;
-        Ok(client.read_only)
+        let all = overview::overview(&store(&app)?, Utc::now())?;
+        app.state::<Listed>().replace(all.as_ref());
+        Ok(all)
+    })
+    .await
+}
+
+/// Asks the mail service whose sign-in this is, which also proves that it works.
+fn whose(store: &Store, sign_in: &SignIn) -> Result<(Account, Option<bool>), String> {
+    match sign_in {
+        SignIn::Fastmail(token) => {
+            let client = jmap::Client::connect(token)?;
+            Ok((Account::new(Provider::Fastmail, &client.username), client.read_only))
+        }
+        SignIn::Google(credentials) => {
+            let account = |address: &str| Account::new(Provider::Gmail, address);
+            let client = gmail::Client::connect(credentials.clone(), |address| store.gmail_cache(&account(address)))?;
+            Ok((account(&client.address), None))
+        }
+    }
+}
+
+/// Saves a sign-in that works, in place of any older one for the same account.
+fn connect(store: &Store, sign_in: &SignIn) -> Result<Connected, String> {
+    let (account, read_only) = whose(store, sign_in)?;
+    accounts::save(&account, sign_in)?;
+    if account.provider == Provider::Gmail {
+        store.take_over_old_gmail_cache(&account)?;
+    }
+    store.add(&account)?;
+    accounts::forget_old(account.provider)?;
+    Ok(Connected { account: account.id(), read_only })
+}
+
+#[derive(Serialize)]
+struct Connected {
+    account: String,
+    /// Whether the mail service calls the sign-in read-only, if it says.
+    read_only: Option<bool>,
+}
+
+/// Adds the sign-in saved by a version that could only keep one.
+#[tauri::command]
+async fn carry_over(app: AppHandle) -> Result<(), String> {
+    background(move || {
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        for provider in [Provider::Gmail, Provider::Fastmail] {
+            if let Some(old) = accounts::load_old(provider)? {
+                connect(&store(&app)?, &old)?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn connect_fastmail(app: AppHandle, token: String) -> Result<Connected, String> {
+    background(move || {
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        connect(&store(&app)?, &SignIn::Fastmail(token.trim().to_string()))
     })
     .await
 }
 
 /// Opens Google's sign-in in the browser and waits for the answer.
 #[tauri::command]
-async fn connect_gmail(app: AppHandle, client_file: String) -> Result<(), String> {
+async fn connect_gmail(app: AppHandle, client_file: String) -> Result<Connected, String> {
     CANCEL_SIGN_IN.store(false, Ordering::SeqCst);
     background(move || {
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
         let show = |url: &str| {
             // The dashboard offers the link too, in case no browser opens.
             let _ = app.emit("sign-in-link", url);
             let _ = open::that_detached(url);
         };
         let credentials = google::sign_in(&client_file, show, || CANCEL_SIGN_IN.load(Ordering::SeqCst))?;
-        gmail::Client::connect(credentials.clone(), &gmail_cache(&app)?)?;
-        accounts::save(&Account::Google(credentials))
+        connect(&store(&app)?, &SignIn::Google(credentials))
     })
     .await
 }
@@ -119,25 +218,54 @@ fn cancel_sign_in() {
 
 /// Opens a listed message in Fastmail or Gmail, in the browser.
 #[tauri::command]
-fn open_message(listed: State<Listed>, id: String) -> Result<(), String> {
-    let address = listed.lock().get(&id).map(|m| m.web_address.clone()).ok_or(NOT_LISTED)?;
+fn open_message(listed: State<Listed>, account: String, id: String) -> Result<(), String> {
+    let address = listed.lock().get(&(account, id)).map(|m| m.web_address.clone()).ok_or(NOT_LISTED)?;
     open_page(&address)
 }
 
-/// Marks the sender of a listed message as known, from the next scan on.
+/// Marks the sender of a listed message as known.
 #[tauri::command]
-async fn mark_known(app: AppHandle, id: String) -> Result<(), String> {
+async fn mark_known(app: AppHandle, account: String, id: String) -> Result<(), String> {
     background(move || {
-        let sender = app.state::<Listed>().lock().get(&id).and_then(|m| m.can_mark.clone()).ok_or(NOT_LISTED)?;
-        known_senders::mark(&known_senders_file(&app)?, &sender)
+        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_mark)?;
+        store(&app)?.mark_sender(Mark::Known, &sender)
+    })
+    .await
+}
+
+/// Never lists this sender as spam again.
+#[tauri::command]
+async fn mark_not_spam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+    background(move || {
+        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_say_not_spam)?;
+        store(&app)?.mark_sender(Mark::NotSpam, &sender)
+    })
+    .await
+}
+
+/// Takes a message off the possible scams, and its sender too where that is safe.
+#[tauri::command]
+async fn mark_not_scam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+    background(move || {
+        let (sender, clears_sender) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_clear)?;
+        store(&app)?.mark_not_scam(&account, &id, clears_sender.then_some(sender.as_str()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn unmark_not_scam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+    background(move || {
+        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.cleared)?;
+        store(&app)?.unmark_not_scam(&account, &id, &sender)
     })
     .await
 }
 
 /// Takes an address from the window, since it can only remove a mark.
 #[tauri::command]
-async fn unmark_known(app: AppHandle, email: String) -> Result<(), String> {
-    background(move || known_senders::unmark(&known_senders_file(&app)?, &email)).await
+async fn unmark_sender(app: AppHandle, mark: Mark, email: String) -> Result<(), String> {
+    background(move || store(&app)?.unmark_sender(mark, &email)).await
 }
 
 fn open_page(address: &str) -> Result<(), String> {
@@ -159,6 +287,11 @@ async fn save_urlscan_key(key: String) -> Result<(), String> {
     .await
 }
 
+#[tauri::command]
+async fn remove_urlscan_key() -> Result<(), String> {
+    background(accounts::remove_urlscan_key).await
+}
+
 #[derive(Serialize)]
 struct SiteCheck {
     finding: Option<urlscan::Finding>,
@@ -170,16 +303,17 @@ struct SiteCheck {
 /// Asks URLScan about a site that a listed message links to. The window asks the
 /// person first, every time.
 #[tauri::command]
-async fn check_site(app: AppHandle, id: String, site: String) -> Result<SiteCheck, String> {
+async fn check_site(app: AppHandle, account: String, id: String, site: String) -> Result<SiteCheck, String> {
     background(move || {
+        let key = (account, id);
         let listed = app.state::<Listed>();
-        if !listed.lock().get(&id).is_some_and(|m| m.sites.contains_key(&site)) {
+        if !listed.lock().get(&key).is_some_and(|m| m.sites.contains_key(&site)) {
             return Err(NOT_LISTED.into());
         }
-        let key = accounts::urlscan_key()?.ok_or("Add a URLScan API key first.")?;
-        let checked = urlscan::Client::new(&key)?.check(&site);
+        let api_key = accounts::urlscan_key()?.ok_or("Add a URLScan API key first.")?;
+        let checked = urlscan::Client::new(&api_key)?.check(&site);
         let own_scan = checked.own_scan.is_some();
-        if let Some(scan) = listed.lock().get_mut(&id).and_then(|m| m.sites.get_mut(&site)) {
+        if let Some(scan) = listed.lock().get_mut(&key).and_then(|m| m.sites.get_mut(&site)) {
             *scan = checked.own_scan;
         }
         let (finding, problem) = match checked.finding {
@@ -193,46 +327,47 @@ async fn check_site(app: AppHandle, id: String, site: String) -> Result<SiteChec
 
 /// Opens the person's scan at URLScan, where they can ask for it to be removed.
 #[tauri::command]
-fn open_scan(listed: State<Listed>, id: String, site: String) -> Result<(), String> {
-    let scan = listed.lock().get(&id).and_then(|m| m.sites.get(&site).cloned().flatten()).ok_or(NOT_LISTED)?;
+fn open_scan(listed: State<Listed>, account: String, id: String, site: String) -> Result<(), String> {
+    let scan = listed.lock().get(&(account, id)).and_then(|m| m.sites.get(&site).cloned().flatten()).ok_or(NOT_LISTED)?;
     open_page(&urlscan::scan_page(&scan))
 }
 
-/// Removes the sign-ins and everything saved from the mailbox.
+/// Removes an account's sign-in and everything saved from it. With the last one
+/// go the URLScan key and the senders marked as known.
 #[tauri::command]
-async fn disconnect(app: AppHandle) -> Result<(), String> {
+async fn disconnect(app: AppHandle, account: String) -> Result<(), String> {
     background(move || {
-        app.state::<Listed>().replace(None);
-        for file in [gmail_cache(&app)?, known_senders_file(&app)?] {
-            if file.exists() {
-                std::fs::remove_file(&file).map_err(|e| format!("Couldn't delete the saved mail details: {e}"))?;
-            }
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        accounts::forget(&account)?;
+        if store.list()?.len() == 1 {
+            accounts::remove_urlscan_key()?;
         }
-        accounts::forget()
+        store.remove(&account)
     })
     .await
 }
 
-/// None means no account is connected yet.
+/// Reads the account's mail and saves what was found, for `overview`.
 #[tauri::command]
-async fn scan(app: AppHandle, limit: usize) -> Result<Option<Report>, String> {
+async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<(), String> {
     background(move || {
-        let Some(account) = accounts::load()? else { return Ok(None) };
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        let others = store.people_elsewhere(&account)?;
         let limit = limit.clamp(100, 50_000);
         let progress = |label: &str, done, of| {
             let _ = app.emit("scan-progress", Progress { label: label.into(), done, of });
         };
-        let mut mailbox = match account {
-            Account::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, progress)?,
-            Account::Google(c) => gmail::Client::connect(c, &gmail_cache(&app)?)?.scan(limit, progress)?,
+        let mailbox = match accounts::load(&account)? {
+            SignIn::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, &others, progress)?,
+            SignIn::Google(c) => gmail::Client::connect(c, |_| store.gmail_cache(&account))?.scan(limit, &others, progress)?,
         };
-        match known_senders::load(&known_senders_file(&app)?) {
-            Ok(marked) => mailbox.people.marked = marked,
-            Err(why) => mailbox.notices.push(why),
-        }
-        let report = analyze(&mailbox, Utc::now(), false);
-        app.state::<Listed>().replace(Some(&report));
-        Ok(Some(report))
+        store.save_mailbox(&account, mailbox, Utc::now())
     })
     .await
 }
@@ -240,20 +375,33 @@ async fn scan(app: AppHandle, limit: usize) -> Result<Option<Report>, String> {
 fn main() {
     tauri::Builder::default()
         .manage(Listed::default())
+        .manage(Busy::default())
+        // An empty window is white, which would flash before a dark page.
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            sample_report,
+            practice,
+            overview,
+            carry_over,
             connect_fastmail,
             connect_gmail,
             cancel_sign_in,
             open_message,
             mark_known,
-            unmark_known,
+            mark_not_spam,
+            mark_not_scam,
+            unmark_not_scam,
+            unmark_sender,
             has_urlscan_key,
             save_urlscan_key,
+            remove_urlscan_key,
             check_site,
             open_scan,
             disconnect,
-            scan
+            check_account
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mail Tidy");

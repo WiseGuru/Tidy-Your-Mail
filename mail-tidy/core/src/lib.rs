@@ -1,13 +1,15 @@
 //! Mail logic with no UI and no way to change mail. `jmap` reads Fastmail and
 //! `gmail` reads Gmail; both produce a `Mailbox`, and everything after is shared.
 
+pub mod accounts;
 pub mod analyze;
 mod automated;
 mod companies;
 pub mod gmail;
 pub mod google;
 pub mod jmap;
-pub mod known_senders;
+pub mod marks;
+pub mod overview;
 pub mod phishing;
 pub mod sample;
 pub mod urlscan;
@@ -22,7 +24,7 @@ use std::path::Path;
 
 /// One message, reduced to what the suggestions need. Its text is read only when
 /// `phishing::to_read` picks it, and then only `Body` is kept.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     /// Fastmail's web address needs it. Empty for Gmail.
@@ -55,18 +57,42 @@ pub struct Message {
     pub hidden_text: bool,
     /// None unless the message's text was read.
     pub body: Option<Body>,
+    /// She said this message isn't a scam. Filled in from her marks.
+    #[serde(skip)]
+    pub cleared: bool,
 }
 
 /// People whose mail must never be suggested for deletion. Lowercased.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct People {
     pub contacts: HashSet<String>,
     pub written_to: HashSet<String>,
+    /// Her own addresses, one for each account.
+    pub own: BTreeSet<String>,
     /// Senders she marked as known in the app.
     pub marked: BTreeSet<String>,
+    /// Senders she said aren't scams, and ones she said aren't spam. Never saved
+    /// with the mailbox, so that taking a mark back works.
+    #[serde(skip)]
+    pub not_scam: BTreeSet<String>,
+    #[serde(skip)]
+    pub not_spam: BTreeSet<String>,
 }
 
 impl People {
+    pub(crate) fn add(&mut self, others: &People) {
+        self.contacts.extend(others.contacts.iter().cloned());
+        self.written_to.extend(others.written_to.iter().cloned());
+        self.own.extend(others.own.iter().cloned());
+        self.marked.extend(others.marked.iter().cloned());
+        self.not_scam.extend(others.not_scam.iter().cloned());
+        self.not_spam.extend(others.not_spam.iter().cloned());
+    }
+    pub(crate) fn with(&self, others: &People) -> People {
+        let mut all = self.clone();
+        all.add(others);
+        all
+    }
     pub(crate) fn know(&self, email: &str) -> bool {
         self.contacts.contains(email) || self.written_to.contains(email) || self.marked.contains(email)
     }
@@ -84,7 +110,7 @@ pub enum Provider {
     Gmail,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Mailbox {
     pub provider: Provider,
     pub account: String,
@@ -99,14 +125,10 @@ pub struct Mailbox {
     pub notices: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// The suggestions for one account. `overview` combines them for the window.
+#[derive(Clone, Debug)]
 pub struct Report {
-    pub provider: Provider,
-    pub account: String,
-    pub sample: bool,
-    pub generated_at: DateTime<Utc>,
     pub scanned: usize,
-    pub total: usize,
     pub notices: Vec<String>,
     /// Deleting habits are measured from this date. None: too little in Trash.
     pub habits_since: Option<DateTime<Utc>>,
@@ -120,13 +142,13 @@ pub struct Report {
     /// Unwanted bulk mail that isn't a likely scam.
     pub likely_spam: Vec<ReadItem>,
     pub rules: Vec<RuleIdea>,
-    /// Addresses she marked as known, so the window can offer to remove one.
-    pub marked_known: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ReadItem {
-    /// Names the message when the window asks to open it. None if it can't be opened.
+    /// The account it is in. Empty until `overview` combines the accounts.
+    pub account: String,
+    /// Names the message, within its account, when the window asks to open it. None if it can't be opened.
     pub id: Option<String>,
     /// Never sent to the window, which may only ask for an address by `id`.
     #[serde(skip)]
@@ -141,6 +163,18 @@ pub struct ReadItem {
     pub confirmed: bool,
     /// The person may mark this sender as known.
     pub can_mark: bool,
+    /// Listed as a possible scam, which the person may say it isn't.
+    pub can_clear: bool,
+    /// Saying so covers the sender too: the address is confirmed, and not already known.
+    #[serde(skip)]
+    pub clears_sender: bool,
+    /// She said this message isn't a scam, and may take that back.
+    pub cleared: bool,
+    /// Listed as spam, which the person may say it isn't.
+    pub can_say_not_spam: bool,
+    /// May be from a person, so it goes above automated mail.
+    #[serde(skip)]
+    pub personal: bool,
     /// Other messages from this sender that this entry stands for.
     pub more: Vec<Sample>,
     /// Sites it links to that nothing here could vouch for. Offered to URLScan.

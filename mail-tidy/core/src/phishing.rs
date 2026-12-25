@@ -23,6 +23,9 @@ const OBVIOUS: u32 = 4;
 /// four minutes the first time.
 pub(crate) const MAX_BODIES: usize = 300;
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
+/// Raise this when `Body` or the rules that fill it change, so that findings
+/// saved on this computer are made again.
+pub(crate) const FINDINGS_VERSION: u32 = 2;
 const MAX_LINKS: usize = 200;
 const MAX_SITES: usize = 3;
 /// Shorter names are often one letter apart by chance, as gmail and ymail are.
@@ -44,10 +47,11 @@ pub(crate) const PERSONAL_PROVIDERS: &[&str] = &[
 /// here is the company's own.
 const PAGE_HOSTS: &[&str] = &["google.com", "office.com", "sharepoint.com", "dropbox.com", "box.com"];
 
-/// These hide where a link goes.
+/// Anyone can make one of these to any site, so they hide where a link goes. For
+/// the short links of one company, see `companies.rs`.
 const SHORTENERS: &[&str] = &[
     "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "rb.gy", "tiny.cc", "t.ly",
-    "shorturl.at", "s.id", "qrco.de",
+    "shorturl.at", "s.id", "qrco.de", "lnkd.in",
 ];
 
 /// Work mail systems rewrite every link to pass through these, so a friend's
@@ -82,8 +86,10 @@ const WANTS_PAYMENT: &[&str] = &[
 /// and a phone number.
 const CHARGED: &[&str] = &[
     "has been charged", "have been charged", "will be charged", "has been debited", "will be debited", "has been renewed",
-    "have been renewed", "will be renewed", "auto renewal", "automatic renewal",
+    "have been renewed", "will be renewed", "auto renewal", "automatic renewal", "set to renew", "will be billed", "ll be billing",
 ];
+/// Names used in most fake renewals. None of these companies bills from a personal address.
+const FAKE_RENEWALS: &[&str] = &["mcafee", "norton", "lifelock", "geek squad", "best buy", "microsoft"];
 const CALL: &[&str] = &[
     "call us", "call our", "call this number", "call the number", "call now", "call immediately", "please call", "to cancel call",
     "toll free", "contact us at", "contact our support",
@@ -234,6 +240,8 @@ pub struct Body {
     pub wants_payment: bool,
     /// Says something was charged, and asks for a phone call about it.
     pub charge_to_call_about: bool,
+    /// Names a company from `FAKE_RENEWALS`.
+    pub names_a_renewer: bool,
     pub password_box: bool,
     pub program_attached: bool,
     pub page_or_macro_attached: bool,
@@ -371,6 +379,7 @@ impl Found {
             urgent: has_any(&words, URGENT),
             wants_payment: has_any(&words, WANTS_PAYMENT),
             charge_to_call_about: has_any(&words, CHARGED) && has_any(&words, CALL) && has_phone_number(&text),
+            names_a_renewer: has_any(&words, FAKE_RENEWALS),
             password_box: self.password_box,
             ..Default::default()
         }
@@ -431,6 +440,10 @@ pub(crate) enum Sign {
     Company,
     ForgedCompany,
     Lookalike,
+    ImitatingLink,
+    Abandoned,
+    FakeRenewal,
+    GoogleNoticePage,
     WantsPayment,
     KnownWantsPayment,
     PasswordBox,
@@ -451,7 +464,8 @@ pub(crate) enum Sign {
 impl Sign {
     fn weight(self) -> u32 {
         match self {
-            Sign::ForgedKnown | Sign::KnownName | Sign::Company | Sign::ForgedCompany | Sign::Lookalike | Sign::WantsPayment | Sign::KnownWantsPayment
+            Sign::ForgedKnown | Sign::KnownName | Sign::Company | Sign::ForgedCompany | Sign::Lookalike | Sign::ImitatingLink | Sign::Abandoned | Sign::FakeRenewal
+            | Sign::GoogleNoticePage | Sign::WantsPayment | Sign::KnownWantsPayment
             | Sign::PasswordBox | Sign::ProgramAttached | Sign::MismatchedLink => 2,
             Sign::RewrittenLink | Sign::Unconfirmed | Sign::ReplyElsewhere | Sign::Urgent | Sign::ChargeToCallAbout
             | Sign::PageOrMacroAttached | Sign::ShortLink | Sign::AimedAtAi | Sign::OddAddress => 1,
@@ -464,6 +478,10 @@ impl Sign {
             Sign::Company => "Uses the name of a well-known company or agency, but not its usual address",
             Sign::ForgedCompany => "Uses the address of a well-known company or agency, but the check that it's really from them failed",
             Sign::Lookalike => "The sender's address is almost the same as one you know",
+            Sign::ImitatingLink => "Links to a site whose name imitates a well-known company or agency",
+            Sign::Abandoned => "Uses a web address that a well-known company has given up, so it could be anyone's now",
+            Sign::FakeRenewal => "Says a well-known company charged you, but comes from a personal address",
+            Sign::GoogleNoticePage => "Looks like a Google security notice, but links to a page that anyone could have made",
             Sign::WantsPayment => "Asks for money in a way scammers often do",
             Sign::KnownWantsPayment => "Asks for money in a way scammers often do. Phone them before you do anything, because someone may have broken into their account",
             Sign::PasswordBox => "Asks you to type a password inside the message",
@@ -496,12 +514,11 @@ pub(crate) struct Known<'a> {
 }
 
 impl<'a> Known<'a> {
-    pub(crate) fn new(messages: &'a [Message], people: &'a People, account: &str, now: DateTime<Utc>) -> Self {
+    pub(crate) fn new(messages: &'a [Message], people: &'a People, now: DateTime<Utc>) -> Self {
         // One word is too common to be a person's name: "Support", "Mom".
         // Her own name is left out, so mail from her other addresses isn't suspicious.
-        let account = account.to_lowercase();
         let mut names: HashMap<String, HashSet<&str>> = HashMap::new();
-        for m in messages.iter().filter(|m| people.know(&m.from_email) && m.from_email != account && !m.spam && m.auth != Auth::Fail) {
+        for m in messages.iter().filter(|m| people.know(&m.from_email) && !people.own.contains(&m.from_email) && !m.spam && m.auth != Auth::Fail) {
             let name = normalized(&m.from_name);
             if name.split_whitespace().count() >= 2 {
                 names.entry(name).or_default().extend(domain_of(&m.from_email));
@@ -538,7 +555,10 @@ impl<'a> Known<'a> {
     }
 
     pub(crate) fn signs(&self, m: &Message) -> Vec<Sign> {
-        let known = self.people.know(&m.from_email);
+        let friend = self.people.know(&m.from_email);
+        // Said not to be a scam. Only confirmed mail counts, or a forger could use the name.
+        let cleared = m.auth == Auth::Pass && self.people.not_scam.contains(&m.from_email);
+        let known = friend || cleared;
         // Real companies sometimes hurry people and answer from another address.
         let trusted = known || self.has_history(m);
         let host = m.from_email.rsplit('@').next().unwrap_or("");
@@ -560,20 +580,31 @@ impl<'a> Known<'a> {
         let forged_company = failed && !known && companies::is_theirs(host);
         add(forged_company, Sign::ForgedCompany);
         add(!known && self.looks_like_one(host), Sign::Lookalike);
-        add(wants_payment && !known, Sign::WantsPayment);
-        add(wants_payment && known, Sign::KnownWantsPayment);
+        // A friend's account may be sending it, so only a cleared sender or a history counts.
+        let vouched = cleared || self.has_history(m);
+        add(!vouched && body.links.iter().any(|l| companies::is_imitation(&l.host)), Sign::ImitatingLink);
+        add(companies::is_abandoned(host) || body.links.iter().any(|l| companies::is_abandoned(&l.host)), Sign::Abandoned);
+        let personal = domain_of(&m.from_email).is_some_and(|d| PERSONAL_PROVIDERS.contains(&d));
+        let fake_renewal = !known && personal && body.charge_to_call_about && body.names_a_renewer;
+        add(fake_renewal, Sign::FakeRenewal);
+        // Scammers have had Google send its own notices with their words in them, so
+        // these pass every check. Real ones link to Google's account and help pages.
+        let google_page = host == "accounts.google.com" && body.links.iter().any(|l| l.host == "sites.google.com");
+        add(google_page, Sign::GoogleNoticePage);
+        add(wants_payment && !friend, Sign::WantsPayment);
+        add(wants_payment && friend, Sign::KnownWantsPayment);
         add(body.password_box, Sign::PasswordBox);
         add(body.program_attached, Sign::ProgramAttached);
         let mismatch = mismatched_link(m, &body.links, trusted);
         add(mismatch.is_some(), mismatch.unwrap_or(Sign::MismatchedLink));
         add(failed && !known && !forged_company, Sign::Unconfirmed);
         add(
-            !m.bulk && !m.reply_to.is_empty() && registered(reply_host) != registered(host) && !self.people.know(&m.reply_to) && !self.has_history(m),
+            !m.bulk && !m.reply_to.is_empty() && registered(reply_host) != registered(host) && !self.people.know(&m.reply_to) && !cleared && !self.has_history(m),
             Sign::ReplyElsewhere,
         );
         // Newsletters say "final notice" and the like in passing, so only their first lines count.
         add(!trusted && (has_any(&text, URGENT) || body.urgent && !confirmed_list), Sign::Urgent);
-        add(!known && body.charge_to_call_about, Sign::ChargeToCallAbout);
+        add(!known && body.charge_to_call_about && !fake_renewal, Sign::ChargeToCallAbout);
         add(!known && body.page_or_macro_attached, Sign::PageOrMacroAttached);
         add(!trusted && !m.bulk && body.links.iter().any(|l| registered(&l.host).is_some_and(|d| SHORTENERS.contains(&d))), Sign::ShortLink);
         add(m.hidden_text || has_any(&text, AIMED_AT_AI) || body.aimed_at_ai, Sign::AimedAtAi);
@@ -588,7 +619,8 @@ impl<'a> Known<'a> {
             return Vec::new();
         }
         let hosts: BTreeSet<&str> = m.body.iter().flat_map(|b| &b.links).map(|l| l.host.as_str()).collect();
-        hosts.into_iter().filter(|h| is_public_name(h) && !self.vouches_for(h)).take(MAX_SITES).map(String::from).collect()
+        // The front page of a short link says nothing about where the link leads.
+        hosts.into_iter().filter(|h| is_public_name(h) && !companies::is_short_link(h) && !self.vouches_for(h)).take(MAX_SITES).map(String::from).collect()
     }
 }
 
@@ -619,11 +651,14 @@ fn mismatched_link(m: &Message, links: &[Link], trusted: bool) -> Option<Sign> {
             let shown = registered(l.shown.as_deref()?);
             // Newsletters show their own site but count clicks through another.
             let own_site = confirmed && shown.is_some() && shown == domain_of(&m.from_email);
-            if shown == registered(&l.host) || own_site {
+            let companys_own = shown.is_some_and(|site| companies::shortens(&l.host, site));
+            if shown == registered(&l.host) || own_site || companys_own {
                 return None;
             }
+            // Such as a notice from Google about somebody's website.
+            let from_the_company = confirmed && domain_of(&m.from_email).is_some_and(|sender| companies::shortens(&l.host, sender));
             let checked = LINK_CHECKERS.iter().any(|c| l.host.strip_suffix(c).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')));
-            Some(if checked || confirmed && (m.bulk || trusted) { Sign::RewrittenLink } else { Sign::MismatchedLink })
+            Some(if checked || from_the_company || confirmed && (m.bulk || trusted) { Sign::RewrittenLink } else { Sign::MismatchedLink })
         })
         .min()
 }
@@ -635,8 +670,8 @@ fn in_doubt(signs: &[Sign]) -> bool {
 /// The messages whose text is worth reading, and how many more there were beyond
 /// the limit. Doubtful ones come first, then the newest. People she knows are
 /// included, since their accounts can be broken into.
-pub(crate) fn to_read(messages: &[Message], people: &People, account: &str, now: DateTime<Utc>) -> (Vec<String>, usize) {
-    let known = Known::new(messages, people, account, now);
+pub(crate) fn to_read(messages: &[Message], people: &People, now: DateTime<Utc>) -> (Vec<String>, usize) {
+    let known = Known::new(messages, people, now);
     let wanted = analyze::Wanted::new(messages, people);
     let mut worth_reading: Vec<(bool, &Message)> = messages
         .iter()
@@ -696,7 +731,7 @@ pub(crate) fn label(domain: &str) -> &str {
 }
 
 /// Letters that pass for others at a glance, made the same.
-fn skeleton(label: &str) -> String {
+pub(crate) fn skeleton(label: &str) -> String {
     label.replace("rn", "m").replace("vv", "w").replace('0', "o").replace(['1', 'i'], "l").replace('5', "s").replace('-', "")
 }
 
@@ -735,7 +770,7 @@ mod tests {
     fn signs(m: &Message) -> Vec<Sign> {
         let people = People { contacts: HashSet::from([FRIEND.into(), "x@cedarvalleycu.example".into(), "y@gmail.com".into()]), ..Default::default() };
         let friend = Message { from_name: "Nora Whitfield".into(), ..message(FRIEND) };
-        Known::new(&[friend], &people, "me@fastmail.com", Utc::now()).signs(m)
+        Known::new(&[friend], &people, Utc::now()).signs(m)
     }
 
     #[test]
@@ -827,6 +862,43 @@ mod tests {
     }
 
     #[test]
+    fn a_renewal_from_a_personal_address_is_a_scam() {
+        let renewal = "Your McAfee plan is set to renew for $399. To cancel, call us at (888) 555-0142.";
+        let personal = |m: &mut Message| m.from_email = "a@gmail.com".into();
+        assert_eq!(signs_in(renewal, personal), [Sign::FakeRenewal]);
+        assert_eq!(signs_in(renewal, |_| ()), [Sign::ChargeToCallAbout], "a shop that resells it");
+        let plumber = "Your card will be charged $90 on Friday. Please call (888) 555-0142 with questions.";
+        assert_eq!(signs_in(plumber, personal), [Sign::ChargeToCallAbout]);
+        assert_eq!(signs_in("I called Norton at (888) 555-0142, call us tonight", personal), []);
+    }
+
+    #[test]
+    fn links_to_imitations_of_companies_are_noticed() {
+        let link = "<a href='https://www.paypal-secure.example/x'>Sign in</a>";
+        assert_eq!(signs_in(link, |_| ()), [Sign::ImitatingLink]);
+        assert_eq!(signs_in(link, |m| m.from_email = FRIEND.into()), [Sign::ImitatingLink], "a friend's account can be broken into");
+        for real in ["www.paypal.com", "ssa.gov", "click.mailer.example", "applepie.example"] {
+            assert_eq!(signs_in(&format!("<a href='https://{real}/x'>Sign in</a>"), |_| ()), [], "{real}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_company_address_is_a_strong_sign_even_when_confirmed() {
+        assert_eq!(signs(&message("news@dropbox.net")), [Sign::Abandoned]);
+        assert_eq!(signs_in("<a href='https://www.dropbox.net/x'>File</a>", |_| ()), [Sign::Abandoned]);
+        assert_eq!(signs_in("<a href='https://www.dropbox.com/x'>File</a>", |_| ()), []);
+    }
+
+    #[test]
+    fn a_google_notice_linking_to_a_page_anyone_can_make_is_a_scam() {
+        let google = |m: &mut Message| m.from_email = "no-reply@accounts.google.com".into();
+        let page = "<a href='https://sites.google.com/x'>View case</a>";
+        assert_eq!(signs_in(page, google), [Sign::GoogleNoticePage]);
+        assert_eq!(signs_in(page, |_| ()), [], "a club sharing its own page");
+        assert_eq!(signs_in("<a href='https://myaccount.google.com/x'>Check activity</a>", google), []);
+    }
+
+    #[test]
     fn password_boxes_and_short_links_are_noticed() {
         assert_eq!(signs_in("<form><input TYPE=' Password '></form>", |_| ()), [Sign::PasswordBox]);
         assert_eq!(signs_in("<form><input type=text name=password></form>", |_| ()), []);
@@ -868,6 +940,27 @@ mod tests {
     }
 
     #[test]
+    fn a_companys_short_links_are_normal_but_earn_no_trust() {
+        let google = |m: &mut Message| m.from_email = "no-reply@accounts.google.com".into();
+        let forged = |m: &mut Message| (m.from_email, m.auth) = ("no-reply@accounts.google.com".into(), Auth::Unclear);
+        assert_eq!(signs_in("<a href='https://c.gle/x'>Check activity</a>", |_| ()), [], "not a doubtful shortener");
+        assert_eq!(signs_in("<a href='https://c.gle/x'>myaccount.google.com</a>", |_| ()), []);
+        let other = "<a href='https://c.gle/x'>www.bank.example</a>";
+        assert_eq!(signs_in(other, google), [Sign::RewrittenLink], "a notice about someone's site");
+        assert_eq!(signs_in(other, forged), [Sign::MismatchedLink]);
+        assert_eq!(signs_in(other, |_| ()), [Sign::MismatchedLink]);
+        assert_eq!(signs_in("<a href='https://amzn.to/x'>www.amazon.co.uk</a>", |_| ()), []);
+        assert_eq!(signs_in("<a href='https://aka.ms/x'>amazon.com</a>", |_| ()), [Sign::MismatchedLink], "another company's");
+        assert_eq!(signs_in("<a href='https://lnkd.in/x'>here</a>", |_| ()), [Sign::ShortLink], "opens any site");
+        assert_eq!(signs_in("<a href='https://c.gle.evil.example/x'>google.com</a>", |_| ()), [Sign::MismatchedLink]);
+        assert_eq!(signs_in("<a href='https://c.gle/x'>Please verify your identity</a>", |_| ()), [Sign::Urgent], "other signs still count");
+
+        let people = People::default();
+        let m = Message { body: Some(read_html("<a href='https://c.gle/x'>a</a><a href='https://b.example'>b</a>")), ..message("a@stranger.example") };
+        assert_eq!(Known::new(&[], &people, Utc::now()).sites_to_check(&m, &[Sign::Urgent]), ["b.example"]);
+    }
+
+    #[test]
     fn a_company_with_a_history_is_not_doubted_for_ordinary_things() {
         let from = "service@partner.example";
         let days_ago = |d| Utc::now() - Duration::days(d);
@@ -876,7 +969,7 @@ mod tests {
             from_name: "PayPal".into(), reply_to: "x@elsewhere.example".into(), subject: "Verify your account".into(),
             body: Some(read_html("<a href='https://bit.ly/x'>here</a>")), ..message(from)
         };
-        let after = |past: &[Message], m: &Message| Known::new(past, &People::default(), "", Utc::now()).signs(m);
+        let after = |past: &[Message], m: &Message| Known::new(past, &People::default(), Utc::now()).signs(m);
         let doubts = vec![Sign::Company, Sign::ReplyElsewhere, Sign::Urgent, Sign::ShortLink];
         let past = [earlier(5), earlier(20), earlier(40)];
         assert_eq!(after(&past, &new), []);
@@ -899,6 +992,22 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_said_not_to_be_a_scam_is_still_checked_for_the_worst() {
+        let from = "service@partner.example";
+        let people = People { not_scam: BTreeSet::from([from.into()]), ..Default::default() };
+        let after = |m: &Message| Known::new(&[], &people, Utc::now()).signs(m);
+        let doubted = Message {
+            from_name: "PayPal".into(), reply_to: "x@elsewhere.example".into(), subject: "Verify your account".into(),
+            body: Some(read_html("<a href='https://bit.ly/x'>here</a>")), ..message(from)
+        };
+        assert_eq!(after(&doubted), []);
+        assert!(score(&after(&Message { auth: Auth::Unclear, ..doubted.clone() })) >= LIST_AS_SCAM, "not confirmed");
+        assert!(score(&after(&Message { from_email: "other@partner.example".into(), ..doubted })) >= LIST_AS_SCAM, "another address");
+        let bad = read_body("<input type=password> I need some gift cards", "", ["a.exe"]);
+        assert_eq!(after(&Message { body: Some(bad), ..message(from) }), [Sign::WantsPayment, Sign::PasswordBox, Sign::ProgramAttached]);
+    }
+
+    #[test]
     fn urgent_wording_counts_in_the_text_except_in_confirmed_lists() {
         assert_eq!(signs_in("<p>Please verify your identity</p>", |_| ()), [Sign::Urgent]);
         assert_eq!(signs_in("<p>Please verify your identity</p>", list), []);
@@ -909,8 +1018,8 @@ mod tests {
         let people = People { contacts: HashSet::from([FRIEND.into()]), ..Default::default() };
         let spam = |from: &str, auth| Message { spam: true, auth, ..message(from) };
         let all = [spam(FRIEND, Auth::Pass), spam("a@stranger.example", Auth::Pass)];
-        assert_eq!(to_read(&all, &people, "", Utc::now()).0, [FRIEND]);
-        assert!(to_read(&[spam(FRIEND, Auth::Fail)], &people, "", Utc::now()).0.is_empty());
+        assert_eq!(to_read(&all, &people, Utc::now()).0, [FRIEND]);
+        assert!(to_read(&[spam(FRIEND, Auth::Fail)], &people, Utc::now()).0.is_empty());
     }
 
     #[test]
@@ -928,7 +1037,7 @@ mod tests {
         let signs_for = |known: &str, m: Message| {
             let people = People { marked: BTreeSet::from([known.into()]), ..Default::default() };
             let earlier = [Message { from_name: "Parcel Post".into(), ..message(known) }];
-            Known::new(&earlier, &people, "me@fastmail.com", Utc::now()).signs(&Message { from_name: "Parcel Post".into(), ..m })
+            Known::new(&earlier, &people, Utc::now()).signs(&Message { from_name: "Parcel Post".into(), ..m })
         };
         let known = "notices@post.example";
         assert_eq!(signs_for(known, message("tracking@mail.post.example")), []);
@@ -1014,7 +1123,7 @@ mod tests {
     #[test]
     fn only_unknown_public_sites_of_doubtful_messages_are_offered() {
         let people = People { contacts: HashSet::from([FRIEND.into(), "y@gmail.com".into()]), ..Default::default() };
-        let known = Known::new(&[], &people, "", Utc::now());
+        let known = Known::new(&[], &people, Utc::now());
         let html: String = ["whitfield.example", "forms.gmail.com", "b.example", "203.0.113.9", "router", "c.example", "d.example"]
             .map(|h| format!("<a href='https://{h}/secret'>x</a>")).concat();
         let m = Message { body: Some(read_html(&html)), ..message("a@stranger.example") };
@@ -1035,9 +1144,9 @@ mod tests {
         all.push(Message {
             auth: Auth::Fail, hidden_text: true, reply_to: "x@b.example".into(), ..doubtful("obvious@a.example")
         });
-        assert_eq!(to_read(&all, &people, "", Utc::now()), (vec!["yes@a.example".to_string(), "fine@a.example".into()], 0));
+        assert_eq!(to_read(&all, &people, Utc::now()), (vec!["yes@a.example".to_string(), "fine@a.example".into()], 0));
         let many: Vec<_> = (0..MAX_BODIES + 5).map(|i| doubtful(&format!("{i}@a.example"))).collect();
-        let (ids, more) = to_read(&many, &people, "", Utc::now());
+        let (ids, more) = to_read(&many, &people, Utc::now());
         assert_eq!((ids.len(), more), (MAX_BODIES, 5));
     }
 }

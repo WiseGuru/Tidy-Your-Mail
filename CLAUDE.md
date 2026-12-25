@@ -1,6 +1,6 @@
 # Tidy-Your-Mail
 
-Mail Tidy is a read-only desktop app (Tauri 2) that looks at a Fastmail or Gmail account and suggests what to read, delete or file, and points out possible scams and real mail in Spam. The app is in `mail-tidy/`. It is at version 0.3.0 and is having its first tests with real accounts on Linux.
+Mail Tidy is a read-only desktop app (Tauri 2) that looks at Fastmail and Gmail accounts and suggests what to read, delete or file, and points out possible scams and real mail in Spam. The app is in `mail-tidy/`. It is at version 0.3.0 and is having its first tests with real accounts on Linux.
 
 ## Commands
 
@@ -13,7 +13,7 @@ Run from `mail-tidy/`, with `~/.cargo/bin` on PATH. Without `npm`, use `corepack
 | Build to test by hand | `npm run build -- --debug --no-bundle` |
 | Check a real account | see [mail-tidy/README.md](mail-tidy/README.md#check-a-real-account-from-the-terminal) |
 
-**The ignored keyring test erases saved sign-ins and the URLScan key.** Read [docs/TESTING.md](docs/TESTING.md) before running it.
+**Opening the built app reads the owner's real mail** if a sign-in is saved. To try it without, see [docs/TESTING.md](docs/TESTING.md#the-app-without-a-real-account).
 
 ## Where things are
 

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mail Tidy</title>
+<script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,7 +15,7 @@
   </div>
   <div class="top-actions">
     <button id="rescan" class="quiet" hidden>Check mail again</button>
-    <button id="disconnect" class="quiet" hidden>Disconnect</button>
+    <button id="open-settings" class="quiet">Settings</button>
     <button id="open-connect" class="main" hidden>Connect your mail</button>
   </div>
 </header>
@@ -26,6 +27,7 @@
     <button data-view="rules"><span>Keep it tidy</span><b id="n-rules"></b></button>
   </nav>
   <main id="main" tabindex="-1">
+    <div id="progress"></div>
     <div id="notices"></div>
     <div id="view"></div>
   </main>
@@ -94,6 +96,44 @@
       <button type="submit" id="check-go" class="main">Check site</button>
     </div>
   </form>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <section>
+    <h3>Accounts</h3>
+    <p id="settings-busy">Mail is being checked. You can add, disconnect or sign in again when that finishes.</p>
+    <div id="settings-accounts"></div>
+    <p id="limit-hint">If you choose fewer messages for Gmail, the app forgets the details it saved about the rest. Choosing more later reads them again, which takes time.</p>
+    <button type="button" id="add-account" class="quiet">Add an account</button>
+  </section>
+  <section>
+    <h3>Appearance</h3>
+    <fieldset class="pick">
+      <legend>Colors</legend>
+      <label><input type="radio" name="theme" value="auto"> Match the computer</label>
+      <label><input type="radio" name="theme" value="light"> Light</label>
+      <label><input type="radio" name="theme" value="dark"> Dark</label>
+    </fieldset>
+  </section>
+  <section>
+    <h3>URLScan key</h3>
+    <p>Used only when you ask to check a site. Now: <b id="key-state"></b></p>
+    <form id="key-form">
+      <label class="field" for="new-key">New key</label>
+      <input id="new-key" type="password" autocomplete="off" spellcheck="false" required>
+      <div class="choose"><button type="submit" id="key-save">Add key</button></div>
+    </form>
+    <div id="key-remove"></div>
+  </section>
+  <section>
+    <h3>Trash and Keep marks</h3>
+    <p>These are the marks you made under Could go. Clearing them doesn't change any mail.</p>
+    <div id="clear-marks"></div>
+  </section>
+  <div class="settings-foot">
+    <p id="settings-status" role="status"></p>
+    <button type="button" id="settings-close" class="main">Done</button>
+  </div>
 </dialog>
 <div id="toast" role="status"></div>
 <script src="sample-report.js"></script>

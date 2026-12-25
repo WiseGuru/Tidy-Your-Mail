@@ -3,10 +3,24 @@
 
 const tauri = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
+const invoke = (command, args) => (tauri ? tauri.core.invoke(command, args) : Promise.reject("This works in the app, not in a browser."));
+/* What the last checks found. Null only when it couldn't be read: then `failure` says why. */
 let report = null;
+let failure = "";
 let view = "read";
-let connected = false;
-let busy = false;
+/* The account being checked and how far that is, or null. */
+let checking = null;
+/* Why each account's last check failed, by account id. */
+const problems = new Map();
+/* Accounts whose sign-in could change mail. */
+const canChangeMail = new Set();
+
+const isConnected = () => Boolean(report) && !report.sample;
+const hasResults = () => Boolean(report) && report.accounts.some((a) => a.checked_at);
+const hasSeveral = () => report.accounts.length > 1;
+const accountOf = (item) => report.accounts.find((a) => a.id === item.account);
+const mailName = (account) => (account.provider === "gmail" ? "Gmail" : "Fastmail");
+const mailNames = () => [...new Set(report.accounts.map(mailName))].join(" or ");
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -24,18 +38,28 @@ const day = (iso) => {
   const year = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year });
 };
+const moment = (iso) => `${day(iso)} at ${new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 
 /* Choices are notes for testing the suggestions. They never touch mail. */
-const choicesKey = () => `choices:${report.account}`;
-function choices() {
-  try { return JSON.parse(localStorage.getItem(choicesKey())) || {}; } catch { return {}; }
+const choicesKey = (account) => `choices:${account.address}`;
+function choices(account) {
+  try { return JSON.parse(localStorage.getItem(choicesKey(account))) || {}; } catch { return {}; }
 }
-/* Returns whether it was saved. A null value clears the choice. */
-function mark(emails, value) {
-  const all = choices();
-  for (const email of emails) { if (value === null) delete all[email]; else all[email] = value; }
-  try { localStorage.setItem(choicesKey(), JSON.stringify(all)); return true; }
-  catch { toast("Couldn't save that choice"); return false; }
+/* `senders` come from goItem. Returns whether it was saved. A null value clears the choice. */
+function mark(senders, value) {
+  try {
+    for (const account of new Set(senders.map((s) => s.account))) {
+      const all = choices(account);
+      for (const { group } of senders.filter((s) => s.account === account)) {
+        if (value === null) delete all[group.from_email]; else all[group.from_email] = value;
+      }
+      localStorage.setItem(choicesKey(account), JSON.stringify(all));
+    }
+    return true;
+  } catch { toast("Couldn't save that choice"); return false; }
+}
+function forgetSaved(isWanted) {
+  try { Object.keys(localStorage).filter(isWanted).forEach((key) => localStorage.removeItem(key)); } catch { /* none saved */ }
 }
 
 let toastTimer;
@@ -58,50 +82,59 @@ const days = (iso) => Math.floor((Date.now() - new Date(iso)) / 86400000);
 
 function openButton(item) {
   if (!item.id) return null;
-  return el("button", { "aria-label": `Open in ${mailName()}: ${item.subject || "(no subject)"}`, onclick: async () => {
-    try { await tauri.core.invoke("open_message", { id: item.id }); } catch (e) { toast(String(e)); }
-  } }, `Open in ${mailName()}`);
+  const label = `Open in ${mailName(accountOf(item))}`;
+  return el("button", { "aria-label": `${label}: ${item.subject || "(no subject)"}`, onclick: async () => {
+    try { await invoke("open_message", { account: item.account, id: item.id }); } catch (e) { toast(String(e)); }
+  } }, label);
 }
 
-/* Saves or removes a mark. `report` is updated so the page shows it, but the lists
-   themselves only change at the next check. */
-async function changeKnown(command, args, email, marked) {
-  try { await tauri.core.invoke(command, args); } catch (e) { return toast(String(e)); }
-  report.marked_known = report.marked_known.filter((known) => known !== email).concat(marked ? email : []).sort();
-  render();
+/* Saves or removes a mark, then draws the lists again with it. */
+async function changeMark(command, args, done) {
+  try { await invoke(command, args); } catch (e) { return toast(String(e)); }
+  await refresh();
   $("main").focus({ preventScroll: true }); // The button that was pressed is gone.
-  toast(`${email} ${marked ? "will count as known" : "won't count as known"} the next time mail is checked`);
+  toast(done);
 }
-function markButton(item) {
-  if (!item.id || !item.can_mark) return null;
-  if (report.marked_known.includes(item.from_email)) return el("span", {}, "Marked as known from the next check");
-  return el("button", { "aria-label": `Mark as known: ${item.from_email}`,
-    onclick: () => changeKnown("mark_known", { id: item.id }, item.from_email, true) }, "Mark as known");
-}
-function markedSenders() {
-  if (!report.marked_known.length) return [];
+/* What the person can say about a message or its sender. */
+function markButtons(item) {
+  if (!item.id) return [];
+  const which = { account: item.account, id: item.id };
+  const about = item.subject || "(no subject)";
+  const button = (label, name, command, done) =>
+    el("button", { "aria-label": `${label}: ${name}`, onclick: () => changeMark(command, which, done) }, label);
   return [
-    el("h3", { class: "sub" }, "Senders you marked as known"),
-    el("p", { class: "lede" }, "Their mail is listed with people you know, and is never suggested for deletion."),
-    ...report.marked_known.map((email) => el("div", { class: "choose" }, el("span", { class: "search" }, email),
-      el("button", { "aria-label": `Remove ${email}`, onclick: () => changeKnown("unmark_known", { email }, email, false) }, "Remove"))),
+    item.can_clear ? button("Not a scam", about, "mark_not_scam", "Moved out of Possible scams") : null,
+    item.cleared ? button("Undo Not a scam", about, "unmark_not_scam", "The app will judge it again") : null,
+    item.can_say_not_spam ? button("Not spam", item.from_email, "mark_not_spam", `${item.from_email} won't be listed as spam`) : null,
+    item.can_mark ? button("Mark as known", item.from_email, "mark_known", `${item.from_email} now counts as known`) : null,
+  ];
+}
+function markedSenders(title, lede, emails, mark) {
+  if (!emails.length) return [];
+  return [
+    el("h3", { class: "sub" }, title),
+    el("p", { class: "lede" }, lede),
+    ...emails.map((email) => el("div", { class: "choose" }, el("span", { class: "search" }, email),
+      el("button", { "aria-label": `Remove ${email}`,
+        onclick: () => changeMark("unmark_sender", { mark, email }, `${email} was removed from the list`) }, "Remove"))),
   ];
 }
 
-/* What URLScan said about a site, kept until mail is checked again. */
+/* What URLScan said about each site of a message, and how to show it on the page. */
 const siteChecks = new Map();
+const showSiteCheck = new Map();
 const FINDINGS = {
   malicious: "URLScan calls this site malicious. Don't use it.",
   nothing: "URLScan found nothing wrong. That doesn't mean it's safe.",
 };
 
 function siteCheck(item, site) {
-  const key = `${item.id} ${site}`;
+  const key = `${item.account} ${item.id} ${site}`;
   const button = el("button", { onclick: () => askToCheck(site, run) }, `Check ${site}`);
   const status = el("p", { role: "status" });
   const remove = el("button", { onclick: async () => {
     try {
-      await tauri.core.invoke("open_scan", { id: item.id, site });
+      await invoke("open_scan", { account: item.account, id: item.id, site });
       status.textContent = "The scan is open in your browser. Click Report there and ask URLScan to remove it. This app can't remove it for you.";
     } catch (e) { toast(String(e)); }
   } }, "Not phishing, remove scan");
@@ -112,13 +145,16 @@ function siteCheck(item, site) {
     status.className = finding === "malicious" ? "error" : "";
     status.textContent = checking ? "Checking. This can take a minute or two." : problem || FINDINGS[finding] || "";
   };
+  // The page may be drawn again meanwhile, so the newest copy is the one to update.
+  const showNewest = () => showSiteCheck.get(key)();
   async function run() {
     siteChecks.set(key, { checking: true });
-    show();
-    try { siteChecks.set(key, await tauri.core.invoke("check_site", { id: item.id, site })); }
+    showNewest();
+    try { siteChecks.set(key, await invoke("check_site", { account: item.account, id: item.id, site })); }
     catch (e) { siteChecks.set(key, { problem: String(e) }); }
-    show();
+    showNewest();
   }
+  showSiteCheck.set(key, show);
   show();
   return el("div", { class: "site" }, el("div", { class: "choose" }, button, remove), status);
 }
@@ -146,11 +182,12 @@ const CHOSEN_TONES = { go: { tone: "trash", label: "Trash" }, keep: { tone: "kee
 function readItem(item, kind) {
   const { tone, label } = TONES[kind];
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
-  const actions = [openButton(item), markButton(item)].filter(Boolean);
+  const actions = [openButton(item), ...markButtons(item)].filter(Boolean);
   const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item tone-${tone}` },
     el("div", { class: "head" }, el("span", { class: "badge" }, label), el("span", { class: "when" }, when)),
     ...sender(item.from_name, item.from_email),
+    hasSeveral() ? el("p", { class: "addr" }, `In your account ${accountOf(item).address}`) : null,
     el("p", { class: "subject" }, item.subject || "(no subject)"),
     el("p", { class: "preview" }, item.preview),
     ...item.reasons.map((reason) => el("p", { class: "why" }, reason)),
@@ -165,12 +202,12 @@ function readView() {
   const { read_known: known, read_check: check, read_suspicious: suspicious, spam_rescues: rescues } = report;
   const out = [
     el("h2", {}, known.length ? `${plural(known.length, "unread message")} from people you know` : "Nothing waiting from people you know"),
-    el("p", { class: "lede" }, `To read or answer one, open it in ${mailName()}. That usually marks it as read.`),
+    el("p", { class: "lede" }, `To read or answer one, open it in ${mailNames()}. That usually marks it as read.`),
     ...known.map((i) => readItem(i, "known")),
   ];
   if (rescues.length) out.push(
     el("h3", { class: "sub" }, "Found in Spam"),
-    el("p", { class: "lede" }, `These look genuine. To rescue one, open it in ${mailName()} and choose Not spam.${report.provider === "gmail" ? " Gmail deletes spam after 30 days." : ""}`),
+    el("p", { class: "lede" }, `These look genuine. To rescue one, open it in ${mailNames()} and choose Not spam.${rescues.some((i) => accountOf(i).provider === "gmail") ? " Gmail deletes spam after 30 days." : ""}`),
     ...rescues.map((i) => readItem(i, "rescue")));
   if (check.length) out.push(
     el("h3", { class: "sub" }, "Look at these carefully"),
@@ -178,9 +215,11 @@ function readView() {
     ...check.map((i) => readItem(i, "check")));
   if (suspicious.length) out.push(
     el("h3", { class: "sub" }, "Possible scams"),
-    el("p", { class: "lede" }, "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have."),
+    el("p", { class: "lede" }, "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."),
     ...suspicious.map((i) => readItem(i, "scam")));
-  out.push(...markedSenders());
+  out.push(
+    ...markedSenders("Senders you marked as known", "Their mail is listed with people you know, and is never suggested for deletion.", report.marked_known, "known"),
+    ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"));
   return out;
 }
 
@@ -193,14 +232,19 @@ function strip(arrived, deleted) {
   return box;
 }
 
+/* Senders ticked under "Could go", kept while the page is drawn again. */
+let tickedSenders = new Set();
+const senderKey = ({ account, group }) => `${account.id} ${group.from_email}`;
+
 /* One sender. `changed` runs after a tick or a choice; `show` redraws the choice. */
-function goItem(group, changed) {
+function goItem(account, group, changed) {
   const email = group.from_email;
   const name = group.from_name || email;
   const box = el("input", { type: "checkbox", "aria-label": `Select ${name}`, onchange: changed });
+  box.checked = tickedSenders.has(senderKey({ account, group }));
   const badge = el("span", { class: "badge" });
   const button = (value, label) => el("button", { class: `mark-${CHOSEN_TONES[value].tone}`, "aria-label": `${label}: ${name}`, onclick: () => {
-    mark([email], choices()[email] === value ? null : value);
+    mark([{ account, group }], choices(account)[email] === value ? null : value);
     changed();
   } }, label);
   const buttons = { go: button("go", "Trash"), keep: button("keep", "Keep") };
@@ -209,7 +253,7 @@ function goItem(group, changed) {
       el("span", { class: "when" }, plural(group.count, "email"))),
     ...sender(group.from_name, email),
     group.basis === "volume" ? null : strip(group.arrived, group.deleted),
-    el("p", {}, (group.basis === "volume" ? "" : `Since ${day(report.habits_since)}, you deleted ${group.deleted} of ${group.arrived}. `)
+    el("p", {}, (group.basis === "volume" ? "" : `Since ${day(account.habits_since)}, you deleted ${group.deleted} of ${group.arrived}. `)
       + `The ${group.count} still in your mailbox run from ${day(group.oldest)} to ${day(group.newest)}.`),
     group.held_back
       ? el("p", { class: "held" }, `Not counted: ${group.held_back} more from this sender that ${group.held_reasons.join(", or ")}.`) : null,
@@ -222,7 +266,7 @@ function goItem(group, changed) {
     badge.textContent = label;
     for (const [value, b] of Object.entries(buttons)) b.setAttribute("aria-pressed", String(value === choice));
   };
-  return { group, node, box, show };
+  return { account, group, node, box, show };
 }
 
 /* Marks every ticked sender at once. `items` come from goItem. */
@@ -235,7 +279,7 @@ function bulkBar(items, changed) {
   const count = el("span", { class: "count", role: "status" });
   const button = (value, label) => el("button", { class: `mark-${CHOSEN_TONES[value].tone}`, "aria-label": `${label} selected`, onclick: () => {
     const chosen = ticked();
-    if (!mark(chosen.map((i) => i.group.from_email), value)) return;
+    if (!mark(chosen, value)) return;
     chosen.forEach((i) => { i.box.checked = false; });
     changed();
     all.focus(); // This button is now disabled, which would drop the focus.
@@ -256,8 +300,7 @@ function bulkBar(items, changed) {
 }
 
 function tally() {
-  const c = choices();
-  const pick = (v) => report.delete_groups.filter((g) => c[g.from_email] === v);
+  const pick = (value) => report.accounts.flatMap((a) => a.delete_groups.filter((g) => choices(a)[g.from_email] === value));
   return { go: pick("go"), keep: pick("keep") };
 }
 function updateFoot() {
@@ -276,115 +319,232 @@ function copyChoices() {
 }
 
 function goView() {
-  return [...groupsView(report.delete_groups), ...spamView(report.likely_spam)];
+  return [...groupsView(), ...spamView(report.likely_spam),
+    ...markedSenders("Senders you said aren't spam", "Their mail is never listed as spam. The app still checks it for scams.", report.marked_not_spam, "not-spam")];
 }
 
 function spamView(items) {
   if (!items.length) return [];
   return [
     el("h3", { class: "sub" }, "Looks like spam"),
-    el("p", { class: "lede" }, `You have no history with these senders. If you don't want one, open it in ${mailName()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
+    el("p", { class: "lede" }, `You have no history with these senders. If you don't want one, open it in ${mailNames()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
     ...items.map((i) => readItem(i, "spam")),
   ];
 }
 
-function groupsView(groups) {
-  if (!groups.length) return [el("h2", {}, "No mailing lists to suggest"),
-    el("p", { class: "empty" }, "None stood out, either because you delete it often or because there's a lot of it.")];
+function groupsView() {
   const changed = () => {
-    const chosen = choices();
-    items.forEach((i) => i.show(chosen[i.group.from_email]));
+    items.forEach((i) => i.show(choices(i.account)[i.group.from_email]));
+    tickedSenders = new Set(items.filter((i) => i.box.checked).map(senderKey));
     bar.show();
     updateFoot();
-    $("n-rules").textContent = wantedRules().length;
+    showCounts();
   };
-  const items = groups.map((g) => goItem(g, changed));
+  const items = report.accounts.flatMap((a) => a.delete_groups.map((g) => goItem(a, g, changed)));
+  if (!items.length) return [el("h2", {}, "No mailing lists to suggest"),
+    el("p", { class: "empty" }, "None stood out, either because you delete it often or because there's a lot of it.")];
   const bar = bulkBar(items, changed);
   const habit = items.filter((i) => i.group.basis !== "volume");
-  const ask = items.filter((i) => i.group.basis === "volume");
   const total = habit.reduce((n, i) => n + i.group.count, 0);
   const foot = el("div", { class: "foot" }, el("span", { id: "tally" }), el("button", { class: "quiet", onclick: copyChoices }, "Copy my choices"));
   queueMicrotask(changed);
-  const out = [
+  return [
     el("h2", {}, habit.length ? `${plural(total, "email")} like ones you usually delete` : "Do you still want these?"),
-    el("p", { class: "lede" }, `Mark each sender Trash or Keep, or tick several and mark them together. This version can't delete mail, so nothing changes in ${mailName()}.`),
+    el("p", { class: "lede" }, `Mark each sender Trash or Keep, or tick several and mark them together. This version can't delete mail, so nothing changes in ${mailNames()}.`),
     bar.node,
-  ];
-  if (habit.length) out.push(el("div", { class: "key", "aria-hidden": "true" },
+    habit.length ? el("div", { class: "key", "aria-hidden": "true" },
       el("span", {}, el("span", { class: "strip" }, el("i", { class: "deleted" })), "You deleted it"),
-      el("span", {}, el("span", { class: "strip" }, el("i")), "You kept it")),
-    ...habit.map((i) => i.node));
-  if (ask.length) out.push(habit.length ? el("h3", { class: "sub" }, "Do you still want these?") : null,
-    el("p", { class: "lede" }, report.habits_since
+      el("span", {}, el("span", { class: "strip" }, el("i")), "You kept it")) : null,
+    ...report.accounts.flatMap((a) => accountGroups(a, items.filter((i) => i.account === a), habit.length > 0)),
+    foot,
+  ].filter(Boolean);
+}
+
+/* One account's senders. `askHeading`: the page's own heading doesn't already ask. */
+function accountGroups(account, items, askHeading) {
+  if (!items.length) return [];
+  const habit = items.filter((i) => i.group.basis !== "volume");
+  const ask = items.filter((i) => i.group.basis === "volume");
+  const out = [accountHeading(account), ...habit.map((i) => i.node)];
+  if (ask.length) out.push(askHeading ? el("h3", { class: "sub" }, "Do you still want these?") : null,
+    el("p", { class: "lede" }, account.habits_since
       ? "These send a lot, but you don't usually delete them. Keep the ones you enjoy."
       : "These send a lot. Keep the ones you enjoy."),
     ...ask.map((i) => i.node));
-  return [...out.filter(Boolean), foot];
+  return out;
 }
+const accountHeading = (account) => (hasSeveral() ? el("h3", { class: "account" }, `${mailName(account)}: ${account.address}`) : null);
 
 /* Senders she keeps get no rule. High-volume ones need her say-so first. */
-function wantedRules() {
-  const c = choices();
-  return report.rules.filter((r) => c[r.from_email] !== "keep" && (r.basis !== "volume" || c[r.from_email] === "go"));
+function wantedRules(account) {
+  const c = choices(account);
+  return account.rules.filter((r) => c[r.from_email] !== "keep" && (r.basis !== "volume" || c[r.from_email] === "go"));
 }
 
 const ACTIONS = {
   fastmail: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters" },
   gmail: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters" },
 };
-const mailName = () => (report.provider === "gmail" ? "Gmail" : "Fastmail");
 
 function rulesView() {
-  const rules = wantedRules();
-  if (!rules.length) return [el("h2", {}, "No rules to suggest"),
+  const count = report.accounts.reduce((n, a) => n + wantedRules(a).length, 0);
+  if (!count) return [el("h2", {}, "No rules to suggest"),
     el("p", { class: "empty" }, "Rules show up here for senders you often delete, and for ones you mark Trash.")];
   return [
-    el("h2", {}, `${plural(rules.length, "rule")} would keep new mail tidy`),
-    el("p", { class: "lede" }, report.provider === "gmail"
+    el("h2", {}, `${plural(count, "rule")} would keep new mail tidy`),
+    ...report.accounts.flatMap((a) => accountRules(a, wantedRules(a))),
+  ];
+}
+
+/* Rules are made inside each mail service, so each account has its own steps. */
+function accountRules(account, rules) {
+  if (!rules.length) return [];
+  const gmail = account.provider === "gmail";
+  return [
+    accountHeading(account),
+    el("p", { class: "lede" }, gmail
       ? "Gmail calls these filters. This version only reads mail, so you add the ones you like yourself."
       : "Fastmail doesn't offer a way for apps to add rules, so you add the ones you like yourself."),
     el("ol", { class: "steps" },
       el("li", {}, "Click Copy search next to a rule below."),
-      el("li", {}, `Paste it into the search bar in ${mailName()} and check the results.`),
-      el("li", {}, report.provider === "gmail"
+      el("li", {}, `Paste it into the search bar in ${mailName(account)} and check the results.`),
+      el("li", {}, gmail
         ? "Open the search options in the search bar, click Create filter and choose the action shown here."
         : "Click Create rule beside the search bar and choose the action shown here.")),
     ...rules.map((r) => el("article", { class: "item" },
       ...sender(r.from_name, r.from_email),
-      el("p", { class: "subject" }, `Action to choose: ${ACTIONS[report.provider][r.action]}`),
+      el("p", { class: "subject" }, `Action to choose: ${ACTIONS[account.provider][r.action]}`),
       el("p", {}, `${r.reason} ${plural(r.recent_count, "email")} came in the last 90 days.`),
       el("div", { class: "choose" }, el("span", { class: "search" }, r.search),
-        el("button", { "aria-label": `Copy search for ${r.from_name}`, onclick: () => copy(r.search, "Search copied") }, "Copy search"))))];
+        el("button", { "aria-label": `Copy search for ${r.from_name}`, onclick: () => copy(r.search, "Search copied") }, "Copy search")))),
+  ];
 }
 
-function render() {
+function showCounts() {
+  const count = (list) => (hasResults() ? list().length : "");
+  $("n-read").textContent = count(() => [...report.read_known, ...report.spam_rescues, ...report.read_check]);
+  $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam]);
+  $("n-rules").textContent = count(() => report.accounts.flatMap(wantedRules));
+}
+
+function headerText() {
+  if (!report) return failure ? "Not up to date" : "Opening…";
+  if (report.sample) return "Practice mailbox with made-up mail";
+  const [first] = report.accounts;
+  const name = hasSeveral() ? `${report.accounts.length} accounts` : first.address;
+  const checked = report.accounts.filter((a) => a.checked_at);
+  if (!checked.length) return `${name}, not checked yet`;
+  const messages = plural(checked.reduce((n, a) => n + a.scanned, 0), "message");
+  // With several, the oldest, so that nothing looks newer than it is.
+  const oldest = checked.map((a) => a.checked_at).reduce((a, b) => (new Date(a) < new Date(b) ? a : b));
+  return `${name}, ${messages}, last checked ${moment(oldest)}`;
+}
+
+function notices() {
+  const note = (text, warn) => el("p", { class: warn ? "notice warn" : "notice" }, text);
+  const about = (account, text) => (hasSeveral() ? `${account.address}: ${text}` : text);
+  return [
+    ...report.accounts.flatMap((a) => {
+      const shown = a.checked_at ? ` Showing what was found on ${moment(a.checked_at)}.` : "";
+      if (problems.has(a.id)) return [note(about(a, `Mail wasn't checked. ${problems.get(a.id)}${shown}`), true)];
+      return a.checked_at || checking ? [] : [note(about(a, "Not checked yet. Click Check mail again."))];
+    }),
+    ...report.accounts.filter((a) => canChangeMail.has(a.id)).map((a) => note(about(a,
+      "Fastmail says this token can change mail. This app won't, but a read-only token is safer. Create a read-only one, choose Sign in again in Settings, then remove the old one in Fastmail."), true)),
+    ...report.notices.map((text) => note(text)),
+    ...report.accounts.flatMap((a) => a.notices.map((text) => note(about(a, text)))),
+  ];
+}
+
+/* Everything but the lists, so it can change while they are being read. */
+function renderFrame() {
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.view === view)));
-  $("n-read").textContent = report ? report.read_known.length + report.spam_rescues.length + report.read_check.length : "";
-  $("n-go").textContent = report ? report.delete_groups.length + report.likely_spam.length : "";
-  $("n-rules").textContent = report ? wantedRules().length : "";
-  $("open-connect").hidden = connected || busy;
-  $("rescan").hidden = $("disconnect").hidden = !connected || busy;
-  if (!report || busy) return;
-  $("account").textContent = report.sample
-    ? "Practice mailbox with made-up mail"
-    : `${report.account}, ${plural(report.scanned, "message")} checked`;
-  $("notices").replaceChildren(...report.notices.map((n) => el("p", { class: "notice" }, n)));
-  $("view").replaceChildren(...{ read: readView, go: goView, rules: rulesView }[view]());
+  showCounts();
+  $("open-connect").hidden = isConnected() || Boolean(checking);
+  $("rescan").hidden = !isConnected() || Boolean(checking);
+  $("account").textContent = headerText();
+  $("notices").replaceChildren(...(hasResults() ? notices() : []));
+  showProgress();
+}
+function render() {
+  renderFrame();
+  if (hasResults()) $("view").replaceChildren(...{ read: readView, go: goView, rules: rulesView }[view]().filter(Boolean));
+  else if (!checking && (failure || report)) $("view").replaceChildren(...failureView());
+  if ($("settings-dialog").open) showSettings();
 }
 function show(next) { view = next; render(); $("main").scrollTop = 0; }
 
-function working(label, done, of) {
-  const bar = el("progress", of ? { max: of, value: done } : {});
-  $("notices").replaceChildren();
-  $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, label),
-    el("p", { class: "lede" }, of ? `${done.toLocaleString()} of ${of.toLocaleString()}` : "The first time takes longest."), bar));
+/* For when there is nothing to show at all. */
+function failureView() {
+  const why = failure ? [failure] : report.accounts.map((a) => (hasSeveral() ? `${a.address}: ` : "") + (problems.get(a.id) || "Not checked yet."));
+  return [el("h2", {}, "Mail wasn't checked"), ...why.map((text) => el("p", { class: "lede" }, text)),
+    el("button", { class: "main", onclick: start }, "Try again")];
+}
+
+/* Fills the page only when there are no earlier results to look at. */
+function showProgress() {
+  if (!checking) return $("progress").replaceChildren();
+  const { address, label, done, of } = checking;
+  const bar = el("progress", { "aria-label": label, ...(of ? { max: of, value: done } : {}) });
+  const count = of ? `${done.toLocaleString()} of ${of.toLocaleString()}` : "";
+  if (hasResults()) {
+    $("progress").replaceChildren(el("div", { class: "notice" },
+      el("p", {}, `${label}${count && `, ${count}`}. Below is what the last check found.`),
+      hasSeveral() ? el("p", {}, address) : null, bar));
+  } else {
+    $("progress").replaceChildren();
+    $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, label),
+      el("p", { class: "lede" }, count || "The first time takes longest."), hasSeveral() ? el("p", {}, address) : null, bar));
+  }
+}
+
+/* Reads the saved results and draws them, without losing the person's place. */
+async function refresh() {
+  const top = $("main").scrollTop;
+  const hadFocus = $("view").contains(document.activeElement);
+  try { [report, failure] = [await invoke("overview") || await invoke("practice"), ""]; }
+  catch (e) { [report, failure] = [null, String(e)]; }
+  render();
+  $("main").scrollTop = top;
+  if (hadFocus) $("main").focus({ preventScroll: true });
+}
+
+/* Checks these accounts one after another. One failing doesn't stop the rest. */
+async function check(accounts) {
+  if (checking) return;
+  for (const account of accounts) {
+    checking = { address: account.address, label: "Checking mail", done: 0, of: 0 };
+    renderFrame();
+    if ($("settings-dialog").open) showSettings();
+    try {
+      await invoke("check_account", { account: account.id, limit: Number(savedLimit(account.id)) });
+      problems.delete(account.id);
+    } catch (e) { problems.set(account.id, String(e)); }
+    if (!hasResults()) await refresh();
+  }
+  checking = null;
+  await refresh();
+}
+
+async function start() {
+  let problem = "";
+  try { await invoke("carry_over"); } catch (e) { problem = String(e); }
+  await refresh();
+  if (isConnected()) {
+    if (problem) toast(problem);
+    return check(report.accounts);
+  }
+  if (problem) {
+    [report, failure] = [null, problem];
+    render();
+  }
 }
 
 /* Asks before every check, because it tells another service about the site. */
 let checkAgreed = null;
 async function askToCheck(site, run) {
   let hasKey;
-  try { hasKey = await tauri.core.invoke("has_urlscan_key"); } catch (e) { return toast(String(e)); }
+  try { hasKey = await invoke("has_urlscan_key"); } catch (e) { return toast(String(e)); }
   $("check-address").textContent = `https://${site}/`;
   $("check-key").hidden = hasKey;
   $("urlscan-key").value = "";
@@ -397,7 +557,7 @@ $("check-form").addEventListener("submit", async (event) => {
   if (!$("check-key").hidden) {
     $("check-go").disabled = true;
     $("check-error").textContent = "";
-    try { await tauri.core.invoke("save_urlscan_key", { key: $("urlscan-key").value }); }
+    try { await invoke("save_urlscan_key", { key: $("urlscan-key").value }); }
     catch (e) { $("check-error").textContent = String(e); return; }
     finally { $("check-go").disabled = false; }
   }
@@ -410,30 +570,20 @@ $("check-form").addEventListener("submit", async (event) => {
 $("check-cancel").addEventListener("click", () => $("check-dialog").close());
 $("check-dialog").addEventListener("close", () => { checkAgreed = null; $("urlscan-key").value = ""; });
 
-async function scan() {
-  busy = true; render(); working("Checking mail", 0, 0);
-  let failure = null;
-  try {
-    const result = await tauri.core.invoke("scan", { limit: Number(savedLimit()) });
-    siteChecks.clear();
-    connected = result !== null;
-    report = result || await tauri.core.invoke("sample_report");
-  } catch (e) { connected = true; failure = String(e); }
-  busy = false;
-  if (failure) {
-    report = null; render();
-    $("account").textContent = "Not up to date";
-    $("view").replaceChildren(el("h2", {}, "Mail wasn't checked"), el("p", { class: "lede" }, failure),
-      el("button", { class: "main", onclick: scan }, "Try again"));
-  } else render();
+/* `limit` alone is from versions that could only connect one account. */
+function savedLimit(id) {
+  try { return localStorage.getItem(`limit:${id}`) || localStorage.getItem("limit") || "10000"; } catch { return "10000"; }
 }
-function savedLimit() { try { return localStorage.getItem("limit") || "10000"; } catch { return "10000"; } }
+function saveLimit(id, value) {
+  try { localStorage.setItem(`limit:${id}`, value); return true; } catch { return false; }
+}
 
 /* Gmail limits how fast mail can be read, so its choices come with a time. */
 const LIMITS = {
   fastmail: [["2000", "Newest 2,000 messages"], ["10000", "Newest 10,000 messages"], ["50000", "Newest 50,000 messages (slower)"]],
   gmail: [["2000", "Newest 2,000 messages (about 10 minutes)"], ["10000", "Newest 10,000 messages (about 45 minutes)"], ["50000", "Newest 50,000 messages (over 3 hours)"]],
 };
+const limitOptions = (provider) => LIMITS[provider].map(([value, label]) => el("option", { value }, label));
 let signInLink = "";
 let connecting = false;
 const service = () => document.querySelector("input[name=service]:checked").value;
@@ -443,7 +593,7 @@ function showService() {
   $("for-gmail").hidden = !gmail;
   $("for-fastmail").hidden = gmail;
   $("connect-error").textContent = "";
-  $("limit").replaceChildren(...LIMITS[service()].map(([value, label]) => el("option", { value }, label)));
+  $("limit").replaceChildren(...limitOptions(service()));
   $("limit").value = gmail ? "2000" : "10000";
 }
 function setConnecting(on) {
@@ -464,26 +614,26 @@ $("connect-form").addEventListener("submit", async (event) => {
     return;
   }
   setConnecting(true);
-  let warn = false;
+  let added;
   try {
-    if (service() === "gmail") await tauri.core.invoke("connect_gmail", { clientFile: await file.text() });
-    else warn = (await tauri.core.invoke("connect_fastmail", { token: $("token").value })) === false;
-    try { localStorage.setItem("limit", $("limit").value); } catch { /* the default is used */ }
+    added = service() === "gmail"
+      ? await invoke("connect_gmail", { clientFile: await file.text() })
+      : await invoke("connect_fastmail", { token: $("token").value });
   } catch (e) {
     $("connect-error").textContent = String(e);
     $("token").value = "";
     return;
   } finally { setConnecting(false); }
-  connected = true;
+  saveLimit(added.account, $("limit").value);
+  if (added.read_only === false) canChangeMail.add(added.account); else canChangeMail.delete(added.account);
+  problems.delete(added.account);
   $("connect-dialog").close();
-  view = "read";
-  await scan();
-  if (warn) $("notices").prepend(el("p", { class: "notice warn" },
-    "Fastmail says this token can change mail. This app won't, but a read-only token is safer. Disconnect, remove the token in Fastmail and create a read-only one."));
+  await refresh();
+  if (isConnected()) await check(report.accounts.filter((a) => a.id === added.account));
 });
 $("connect-cancel").addEventListener("click", () => $("connect-dialog").close());
 $("connect-dialog").addEventListener("close", () => {
-  if (connecting) tauri.core.invoke("cancel_sign_in");
+  if (connecting) invoke("cancel_sign_in");
   $("token").value = "";
   $("client-file").value = "";
   $("connect-error").textContent = "";
@@ -493,33 +643,124 @@ $("copy-link").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(signInLink); $("copy-link").textContent = "Link copied"; }
   catch { $("copy-link").textContent = "Couldn't copy the link"; }
 });
-$("open-connect").addEventListener("click", () => {
+/* `provider` is set when signing in again to an account of that service. */
+function openConnect(provider = "fastmail") {
   if (!tauri) return toast("Connecting works in the app, not in a browser");
+  document.querySelector(`input[name=service][value=${provider}]`).checked = true;
   showService();
   $("connect-dialog").showModal();
-});
-$("rescan").addEventListener("click", scan);
-$("disconnect").addEventListener("click", async () => {
-  try {
-    await tauri.core.invoke("disconnect");
-    // Choices hold senders' addresses, so they go too.
-    try { Object.keys(localStorage).filter((k) => k.startsWith("choices:")).forEach((k) => localStorage.removeItem(k)); } catch { /* none saved */ }
-    connected = false;
-    report = await tauri.core.invoke("sample_report");
+}
+$("open-connect").addEventListener("click", () => openConnect());
+$("rescan").addEventListener("click", () => check(report.accounts));
+
+/* A button that asks once more before it acts. */
+function askFirst(label, question, answer, act) {
+  const box = el("div", { class: "choose" });
+  const first = el("button", { type: "button", onclick: () => { box.replaceChildren(el("span", {}, question), yes, no); no.focus(); } }, label);
+  const yes = el("button", { type: "button", class: "mark-trash", onclick: act }, answer);
+  const no = el("button", { type: "button", onclick: () => { box.replaceChildren(first); first.focus(); } }, "Cancel");
+  box.append(first);
+  return { box, first };
+}
+
+/* The toast is hidden behind an open dialog, so Settings has its own line. */
+const say = (text) => { $("settings-status").textContent = text; };
+
+function accountSettings(account) {
+  const limit = el("select", { id: `limit-${account.id}`, onchange: () => {
+    say(saveLimit(account.id, limit.value) ? "Saved. It applies the next time mail is checked." : "Couldn't save that choice.");
+  } }, ...limitOptions(account.provider));
+  limit.value = savedLimit(account.id);
+  const signIn = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openConnect(account.provider); } }, "Sign in again");
+  const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam go too." : "";
+  const disconnect = askFirst("Disconnect", `Its sign-in, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
+  signIn.disabled = disconnect.first.disabled = Boolean(checking);
+  return el("div", { class: "setting", role: "group", "aria-label": account.address },
+    el("p", { class: "subject" }, account.address),
+    el("p", { class: "addr" }, `${mailName(account)}, ${account.checked_at ? `last checked ${moment(account.checked_at)}` : "not checked yet"}`),
+    problems.has(account.id) ? el("p", { class: "error" }, problems.get(account.id)) : null,
+    el("label", { class: "field", for: limit.id }, "How much mail to read"), limit,
+    el("div", { class: "choose" }, signIn), disconnect.box);
+}
+
+async function disconnectAccount(account) {
+  const wasLast = report.accounts.length === 1;
+  try { await invoke("disconnect", { account: account.id }); } catch (e) { return say(String(e)); }
+  // Choices hold senders' addresses, so they go too.
+  forgetSaved((key) => key === choicesKey(account) || key === `limit:${account.id}` || (wasLast && (key === "limit" || key.startsWith("choices:"))));
+  problems.delete(account.id);
+  canChangeMail.delete(account.id);
+  await refresh();
+  say(`${account.address} is disconnected. What was saved from it is gone from this computer.`);
+  $("add-account").focus();
+}
+
+function showSettings() {
+  const accounts = isConnected() ? report.accounts : [];
+  $("settings-accounts").replaceChildren(...(accounts.length ? accounts.map(accountSettings) : [el("p", {}, "No account is connected.")]));
+  $("limit-hint").hidden = !accounts.some((a) => a.provider === "gmail");
+  $("settings-busy").hidden = !checking;
+  $("add-account").disabled = Boolean(checking);
+  document.querySelector(`input[name=theme][value=${savedTheme()}]`).checked = true;
+  $("clear-marks").replaceChildren(askFirst("Clear Trash and Keep marks", "Every mark in every account will be cleared.", "Yes, clear them", () => {
+    forgetSaved((key) => key.startsWith("choices:"));
     render();
-    toast("Disconnected. The sign-in, URLScan key, saved mail details and your choices are gone from this computer.");
-  } catch (e) { toast(String(e)); }
+    say("Your Trash and Keep marks are cleared.");
+    $("clear-marks").querySelector("button").focus();
+  }).box);
+}
+
+/* Only ever says whether there is a key. The app has no way to show it. */
+async function showKeyState() {
+  let hasKey = false;
+  try { hasKey = await invoke("has_urlscan_key"); $("key-state").textContent = hasKey ? "Saved" : "Not added"; }
+  catch (e) { $("key-state").textContent = String(e); }
+  $("key-save").textContent = hasKey ? "Replace key" : "Add key";
+  $("key-remove").replaceChildren(...(hasKey ? [askFirst("Remove key", "The app will ask for a key before the next site check.", "Yes, remove it", async () => {
+    try { await invoke("remove_urlscan_key"); } catch (e) { return say(String(e)); }
+    await showKeyState();
+    say("The URLScan key is gone from this computer.");
+    $("new-key").focus();
+  }).box] : []));
+}
+$("key-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("key-save").disabled = true;
+  say("Checking the key with URLScan…");
+  try {
+    await invoke("save_urlscan_key", { key: $("new-key").value });
+    $("new-key").value = "";
+    await showKeyState();
+    say("The URLScan key is saved.");
+  } catch (e) { say(String(e)); }
+  finally { $("key-save").disabled = false; }
 });
+document.querySelectorAll("input[name=theme]").forEach((r) => r.addEventListener("change", () => {
+  try { localStorage.setItem("theme", r.value); showTheme(); say(""); } catch { say("Couldn't save that choice."); }
+}));
+$("open-settings").addEventListener("click", () => {
+  say("");
+  showSettings();
+  showKeyState();
+  $("settings-dialog").showModal();
+});
+$("add-account").addEventListener("click", () => { $("settings-dialog").close(); openConnect(); });
+$("settings-close").addEventListener("click", () => $("settings-dialog").close());
+$("settings-dialog").addEventListener("close", () => { $("new-key").value = ""; });
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 
 (async () => {
   if (!tauri) { report = window.SAMPLE_REPORT; return render(); }
-  await tauri.event.listen("scan-progress", ({ payload: p }) => { if (busy) working(p.label, p.done, p.of); });
+  await tauri.event.listen("scan-progress", ({ payload }) => {
+    if (!checking) return;
+    Object.assign(checking, payload);
+    showProgress();
+  });
   await tauri.event.listen("sign-in-link", ({ payload }) => {
     signInLink = payload;
     $("copy-link").textContent = "Copy the link if no page opened";
     $("waiting").hidden = false;
     $("connect-cancel").scrollIntoView({ block: "end" });
   });
-  await scan();
+  await start();
 })();

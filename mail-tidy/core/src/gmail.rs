@@ -10,7 +10,7 @@
 //! cached too, and checked against new mail in Sent.
 
 use crate::google::{self, Access, Credentials};
-use crate::phishing::{self, Auth, Body};
+use crate::phishing::{self, Auth, Body, FINDINGS_VERSION};
 use crate::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Duration as Days;
@@ -38,9 +38,6 @@ const MAX_CONTACT_PAGES: usize = 20;
 const SAVE_EVERY: usize = 100;
 /// How much of Sent is remembered, to notice new mail there. One page, so one request.
 const RECENT_SENT: usize = PAGE;
-/// Raise this when `Body` or the rules that fill it change, so that saved
-/// findings are made again. Headers are kept.
-const FINDINGS_VERSION: u32 = 1;
 
 struct Endpoints {
     token: String,
@@ -155,16 +152,17 @@ impl Cache {
 }
 
 impl Client {
-    pub fn connect(credentials: Credentials, cache_path: &Path) -> Result<Self, String> {
+    /// `cache_at` is given the account's address and says where its cache is kept.
+    pub fn connect(credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
         let endpoints = Endpoints {
             token: google::TOKEN_URL.into(),
             gmail: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
             people: "https://people.googleapis.com/v1/people/me".into(),
         };
-        Self::connect_to(endpoints, UNITS_PER_MINUTE, credentials, cache_path)
+        Self::connect_to(endpoints, UNITS_PER_MINUTE, credentials, cache_at)
     }
 
-    fn connect_to(endpoints: Endpoints, per_minute: f64, credentials: Credentials, cache_path: &Path) -> Result<Self, String> {
+    fn connect_to(endpoints: Endpoints, per_minute: f64, credentials: Credentials, cache_at: impl FnOnce(&str) -> PathBuf) -> Result<Self, String> {
         let access = google::refresh(&endpoints.token, &credentials)?;
         let mut client = Client {
             http: google::http()?,
@@ -172,7 +170,7 @@ impl Client {
             credentials,
             access,
             pace: Pace { per_minute, available: per_minute / 10.0, last: Instant::now() },
-            cache: Cache { path: cache_path.into(), file: CacheFile::default() },
+            cache: Cache { path: PathBuf::new(), file: CacheFile::default() },
             address: String::new(),
         };
         let profile = client.gmail("/profile", &[], LIST)?.ok_or("Gmail didn't say whose account this is.")?;
@@ -180,7 +178,7 @@ impl Client {
         if client.address.is_empty() {
             return Err("Gmail didn't say whose account this is.".into());
         }
-        client.cache = Cache::open(cache_path, &client.address);
+        client.cache = Cache::open(&cache_at(&client.address), &client.address);
         Ok(client)
     }
 
@@ -214,7 +212,7 @@ impl Client {
                             self.access = google::refresh(&self.endpoints.token, &self.credentials)?;
                             continue;
                         }
-                        401 => return Err("Google has ended this sign-in. Disconnect, then connect again.".into()),
+                        401 => return Err("Google has ended this sign-in. In Settings, choose Sign in again.".into()),
                         403 if !too_fast(&body) => return Err(refusal(&body)),
                         403 | 429 => "Google asked this app to slow down. Try again in a few minutes. It will pick up where it stopped.".into(),
                         500..=599 => format!("Google returned an error ({status}). Try again later. It will pick up where it stopped."),
@@ -273,8 +271,10 @@ impl Client {
     }
 
     /// Reads up to `limit` of the newest messages. `progress` gets
-    /// (what's happening, done, out of).
-    pub fn scan(&mut self, limit: usize, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
+    /// (what's happening, done, out of). `others` are people known from elsewhere:
+    /// her marks and her other accounts. They help choose which texts to read, and
+    /// aren't added to the result.
+    pub fn scan(&mut self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
         let mut notices = Vec::new();
         progress("Finding your mail", 0, 0);
         let mail = "-in:sent -in:drafts -in:chats";
@@ -296,6 +296,7 @@ impl Client {
         progress("Reading your contacts", 0, 0);
         let mut people = People::default();
         people.written_to.insert(self.address.clone());
+        people.own.insert(self.address.clone());
         match self.contacts() {
             Ok(found) => people.contacts = found,
             Err(why) => notices.push(format!("Contacts weren't checked. {why} People you've written to are still protected.")),
@@ -335,7 +336,7 @@ impl Client {
             .collect();
         self.find_written_to(&messages, &mut people, &progress)?;
 
-        let (ids, more) = phishing::to_read(&messages, &people, &self.address, Utc::now());
+        let (ids, more) = phishing::to_read(&messages, &people.with(others), Utc::now());
         if !ids.is_empty() {
             let bodies = self.bodies(&ids, &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
@@ -513,7 +514,7 @@ fn refusal(body: &Value) -> String {
     if r.contains("accessNotConfigured") || r.contains("SERVICE_DISABLED") {
         format!("The {service} isn't turned on in your Google Cloud project. Turn it on there, wait a few minutes and try again.")
     } else if r.contains("insufficientPermissions") || r.contains("SCOPE_INSUFFICIENT") || r.contains("insufficient authentication scopes") {
-        "Google wasn't given permission for this. Disconnect, connect again and tick every box.".into()
+        "Google wasn't given permission for this. In Settings, choose Sign in again, and tick every box.".into()
     } else {
         "Google refused the request.".into()
     }
@@ -599,7 +600,7 @@ fn headers(v: &Value) -> Option<Headers> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Read};
@@ -722,7 +723,12 @@ mod tests {
         p
     }
     fn connect(e: Endpoints, path: &Path) -> Client {
-        Client::connect_to(e, 1e9, google::test_credentials(), path).unwrap()
+        Client::connect_to(e, 1e9, google::test_credentials(), |_| path.into()).unwrap()
+    }
+
+    /// The stand-in account, checked once.
+    pub(crate) fn scanned(cache: &Path) -> Mailbox {
+        connect(fake_google(true, &[FRIEND]).0, cache).scan(10_000, &People::default(), |_, _, _| {}).unwrap()
     }
 
     #[test]
@@ -730,7 +736,7 @@ mod tests {
         let path = temp("scan");
         let (e, log) = fake_google(true, &[FRIEND]);
         let mut c = connect(e, &path);
-        let mb = c.scan(10_000, |_, _, _| {}).unwrap();
+        let mb = c.scan(10_000, &People::default(), |_, _, _| {}).unwrap();
         let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
         assert_eq!((count(|m| !m.trashed && !m.spam), count(|m| m.trashed), count(|m| m.spam)), (619, 40, 3)); // k9 vanished
         assert_eq!((count(|m| m.unread), count(|m| m.pinned), count(|m| m.filed)), (2, 1, 1));
@@ -762,7 +768,7 @@ mod tests {
         // A second scan by a new client reads nothing again, bar the missing one,
         // and still knows what it found.
         let (e, log) = fake_google(true, &[FRIEND]);
-        let again = connect(e, &path).scan(10_000, |_, _, _| {}).unwrap();
+        let again = connect(e, &path).scan(10_000, &People::default(), |_, _, _| {}).unwrap();
         assert_eq!((again.messages.len(), again.messages.iter().filter(|m| m.body.is_some()).count()), (662, 5));
         assert!(again.notices.is_empty(), "no text was read this time: {:?}", again.notices);
         assert_eq!(log.lock().unwrap().iter().filter(|l| l.starts_with("GET /g/messages/")).count(), 1); // k9
@@ -773,7 +779,7 @@ mod tests {
         let path = temp("written");
         let scan = |sent_to: &[&str]| {
             let (e, log) = fake_google(true, sent_to);
-            let people = connect(e, &path).scan(10_000, |_, _, _| {}).unwrap().people;
+            let people = connect(e, &path).scan(10_000, &People::default(), |_, _, _| {}).unwrap().people;
             let searches = log.lock().unwrap().iter().filter(|l| l.contains("in:sent {")).count();
             (people.written_to, searches)
         };
@@ -834,7 +840,7 @@ mod tests {
     #[test]
     fn limit_and_missing_contacts_are_reported() {
         let (e, _) = fake_google(false, &[FRIEND]);
-        let mb = connect(e, &temp("limit")).scan(100, |_, _, _| {}).unwrap();
+        let mb = connect(e, &temp("limit")).scan(100, &People::default(), |_, _, _| {}).unwrap();
         assert_eq!(mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), 99);
         assert!(mb.notices[0].contains("newest 100") && mb.notices[1].contains("People API isn't turned on"), "{:?}", mb.notices);
     }

@@ -1,18 +1,33 @@
 //! Saved sign-ins, in the Mac's Keychain, the Linux desktop keyring or Windows
-//! Credential Manager. The dashboard can save or remove them but has no way to
-//! read them back. One mail account is connected at a time.
-//! The URLScan key is kept the same way.
+//! Credential Manager. Each account has its own entry. The dashboard can save or
+//! remove them but has no way to read them back. The URLScan key is kept the
+//! same way.
 
 use keyring::{Entry, Error};
 use mail_tidy_core::google::Credentials;
+use mail_tidy_core::{accounts::Account, Provider};
 
-const FASTMAIL: &str = "fastmail-read-only-token";
-const GOOGLE: &str = "google-read-only-sign-in";
+/// Tests have a place of their own, so they can't touch real sign-ins.
+const SERVICE: &str = if cfg!(test) { "Mail Tidy tests" } else { "Mail Tidy" };
 const URLSCAN: &str = "urlscan-api-key";
+/// Where the only sign-in was kept before there could be several.
+const OLD_FASTMAIL: &str = "fastmail-read-only-token";
+const OLD_GOOGLE: &str = "google-read-only-sign-in";
 
-pub enum Account {
+pub enum SignIn {
     Fastmail(String),
     Google(Credentials),
+}
+
+impl SignIn {
+    fn read(provider: Provider, secret: String) -> Result<Self, String> {
+        match provider {
+            Provider::Fastmail => Ok(SignIn::Fastmail(secret)),
+            Provider::Gmail => serde_json::from_str(&secret)
+                .map(SignIn::Google)
+                .map_err(|_| "The saved Google sign-in is damaged. In Settings, choose Sign in again.".into()),
+        }
+    }
 }
 
 fn explain(e: Error) -> String {
@@ -24,7 +39,7 @@ fn explain(e: Error) -> String {
     }
 }
 fn entry(name: &str) -> Result<Entry, String> {
-    Entry::new("Mail Tidy", name).map_err(explain)
+    Entry::new(SERVICE, name).map_err(explain)
 }
 fn read(name: &str) -> Result<Option<String>, String> {
     match entry(name)?.get_password() {
@@ -33,6 +48,9 @@ fn read(name: &str) -> Result<Option<String>, String> {
         Err(e) => Err(explain(e)),
     }
 }
+fn write(name: &str, secret: &str) -> Result<(), String> {
+    entry(name)?.set_password(secret).map_err(explain)
+}
 fn remove(name: &str) -> Result<(), String> {
     match entry(name)?.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
@@ -40,55 +58,84 @@ fn remove(name: &str) -> Result<(), String> {
     }
 }
 
-pub fn save(account: &Account) -> Result<(), String> {
-    let (name, secret, other) = match account {
-        Account::Fastmail(token) => (FASTMAIL, token.clone(), GOOGLE),
-        Account::Google(c) => (GOOGLE, serde_json::to_string(c).map_err(|e| e.to_string())?, FASTMAIL),
+fn entry_name(account: &Account) -> String {
+    format!("sign-in-{}", account.id())
+}
+
+pub fn save(account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    let secret = match sign_in {
+        SignIn::Fastmail(token) => token.clone(),
+        SignIn::Google(c) => serde_json::to_string(c).map_err(|e| e.to_string())?,
     };
-    entry(name)?.set_password(&secret).map_err(explain)?;
-    remove(other)
+    write(&entry_name(account), &secret)
 }
 
-pub fn load() -> Result<Option<Account>, String> {
-    if let Some(saved) = read(GOOGLE)? {
-        return serde_json::from_str(&saved)
-            .map(|c| Some(Account::Google(c)))
-            .map_err(|_| "The saved Google sign-in is damaged. Disconnect, then connect again.".into());
+pub fn load(account: &Account) -> Result<SignIn, String> {
+    let secret = read(&entry_name(account))?.ok_or("This account's sign-in is missing. In Settings, choose Sign in again.")?;
+    SignIn::read(account.provider, secret)
+}
+
+pub fn forget(account: &Account) -> Result<(), String> {
+    remove(&entry_name(account))
+}
+
+fn old_entry(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Fastmail => OLD_FASTMAIL,
+        Provider::Gmail => OLD_GOOGLE,
     }
-    Ok(read(FASTMAIL)?.map(Account::Fastmail))
 }
 
-pub fn forget() -> Result<(), String> {
-    remove(GOOGLE).and(remove(FASTMAIL)).and(remove(URLSCAN))
+/// A sign-in saved before there could be several, which doesn't say whose it is.
+pub fn load_old(provider: Provider) -> Result<Option<SignIn>, String> {
+    read(old_entry(provider))?.map(|secret| SignIn::read(provider, secret)).transpose()
+}
+pub fn forget_old(provider: Provider) -> Result<(), String> {
+    remove(old_entry(provider))
 }
 
 pub fn save_urlscan_key(key: &str) -> Result<(), String> {
-    entry(URLSCAN)?.set_password(key).map_err(explain)
+    write(URLSCAN, key)
 }
 pub fn urlscan_key() -> Result<Option<String>, String> {
     read(URLSCAN)
+}
+pub fn remove_urlscan_key() -> Result<(), String> {
+    remove(URLSCAN)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Uses the real password store, so it only runs when asked:
+    /// Needs a working password store, so it only runs when asked:
     /// cargo test -- --ignored
     #[test]
     #[ignore]
-    fn saves_switches_and_forgets() {
-        forget().unwrap();
-        assert!(load().unwrap().is_none());
-        save(&Account::Fastmail("fmu1-test".into())).unwrap();
-        assert!(matches!(load().unwrap(), Some(Account::Fastmail(t)) if t == "fmu1-test"));
-        let c: Credentials = serde_json::from_str(r#"{"client_id":"a","client_secret":"b","refresh_token":"c"}"#).unwrap();
-        save(&Account::Google(c)).unwrap();
-        assert!(matches!(load().unwrap(), Some(Account::Google(_))));
-        assert!(read(FASTMAIL).unwrap().is_none());
+    fn each_sign_in_is_saved_replaced_and_forgotten_by_itself() {
+        let fastmail = Account::new(Provider::Fastmail, "a@x.example");
+        let gmail = Account::new(Provider::Gmail, "a@x.example");
+        let is_token = |expected: &str| matches!(load(&fastmail), Ok(SignIn::Fastmail(t)) if t == expected);
+        const GOOGLE: &str = r#"{"client_id":"a","client_secret":"b","refresh_token":"c"}"#;
+
+        save(&fastmail, &SignIn::Fastmail("fmu1-first".into())).unwrap();
+        save(&gmail, &SignIn::read(Provider::Gmail, GOOGLE.into()).unwrap()).unwrap();
+        save(&fastmail, &SignIn::Fastmail("fmu1-second".into())).unwrap();
+        assert!(is_token("fmu1-second") && matches!(load(&gmail), Ok(SignIn::Google(_))));
+        forget(&gmail).unwrap();
+        assert!(load(&gmail).err().unwrap().contains("missing") && is_token("fmu1-second"));
+        forget(&fastmail).unwrap();
+        assert!(load(&fastmail).is_err());
+
+        write(OLD_GOOGLE, GOOGLE).unwrap();
+        assert!(load_old(Provider::Fastmail).unwrap().is_none());
+        assert!(matches!(load_old(Provider::Gmail), Ok(Some(SignIn::Google(_)))));
+        forget_old(Provider::Gmail).unwrap();
+        assert!(load_old(Provider::Gmail).unwrap().is_none());
+
         save_urlscan_key("test-key").unwrap();
         assert_eq!(urlscan_key().unwrap().as_deref(), Some("test-key"));
-        forget().unwrap();
-        assert!(load().unwrap().is_none() && urlscan_key().unwrap().is_none());
+        remove_urlscan_key().unwrap();
+        assert!(urlscan_key().unwrap().is_none());
     }
 }

@@ -56,7 +56,7 @@ fn body(response: Result<Response, reqwest::Error>) -> Result<Value, String> {
     match response.status() {
         s if s.is_success() => response.json().map_err(|_| "Fastmail sent an answer this app couldn't read.".into()),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            Err("Fastmail didn't accept the token. Create a new one in Fastmail and connect again.".into())
+            Err("Fastmail didn't accept the token. Create a new one in Fastmail and sign in again with it.".into())
         }
         StatusCode::TOO_MANY_REQUESTS => Err("Fastmail asked this app to slow down. Try again in a few minutes.".into()),
         s => Err(format!("Fastmail returned an error ({}). Try again later.", s.as_u16())),
@@ -177,8 +177,10 @@ impl Client {
     }
 
     /// Reads up to `limit` of the newest messages. `progress` gets
-    /// (what's happening, done, out of).
-    pub fn scan(&self, limit: usize, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
+    /// (what's happening, done, out of). `others` are people known from elsewhere:
+    /// her marks and her other accounts. They help choose which texts to read, and
+    /// aren't added to the result.
+    pub fn scan(&self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
         progress("Finding your folders", 0, 0);
         let boxes = self.call(json!([["Mailbox/get", {
             "accountId": self.mail_account, "ids": null, "properties": ["id", "role"]
@@ -191,6 +193,7 @@ impl Client {
         let mut notices = Vec::new();
         let mut people = People::default();
         people.written_to.insert(self.username.to_lowercase());
+        people.own.insert(self.username.to_lowercase());
 
         // People first. If Sent can't be read, stop: suggesting deletions
         // without knowing who she writes to would be unsafe.
@@ -296,7 +299,7 @@ impl Client {
         if total > limit {
             notices.push(format!("Only the newest {limit} of {total} messages were read."));
         }
-        let (ids, more) = phishing::to_read(&messages, &people, &self.username, Utc::now());
+        let (ids, more) = phishing::to_read(&messages, &people.with(others), Utc::now());
         if !ids.is_empty() {
             let bodies = self.bodies(&ids, &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
@@ -377,11 +380,13 @@ fn message(v: &Value) -> Option<Message> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    const MARKED: &str = "club@marked.example";
 
     /// A small stand-in for Fastmail: 450 promos, one contact, one sent message.
     fn fake_fastmail(contacts: bool, status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
@@ -444,12 +449,15 @@ mod tests {
         }
         let args = &calls[0][1];
         if name == "Email/get" {
-            // Only recent unread mail may have its text read, and m2 is the only one.
-            assert_eq!(args["ids"], json!(["m2"]));
-            return json!({ "methodResponses": [["Email/get", { "list": [{
-                "id": "m2", "attachments": [{ "partId": "2", "type": "image/svg+xml", "name": "Private name.svg" }], "htmlBody": [{ "partId": "1", "type": "text/html" }],
+            // Only recent unread mail may have its text read, which is m2, and mail
+            // in Spam from someone known, which j1 is once its sender is marked.
+            let ids = args["ids"].as_array().unwrap();
+            assert!(ids.iter().all(|id| id == "m2" || id == "j1"), "{ids:?}");
+            let texts: Vec<Value> = ids.iter().map(|id| json!({
+                "id": id, "attachments": [{ "partId": "2", "type": "image/svg+xml", "name": "Private name.svg" }], "htmlBody": [{ "partId": "1", "type": "text/html" }],
                 "bodyValues": { "1": { "value": "Private words <a href='https://evil.example/token'>https://bank.example</a>" } }
-            }]}, "b"]] });
+            })).collect();
+            return json!({ "methodResponses": [["Email/get", { "list": texts }, "b"]] });
         }
         let all: Vec<Value> = if name == "ContactCard/query" {
             vec![json!({ "id": "c1", "emails": { "a": { "address": "Nora@Family.example" } } })]
@@ -462,7 +470,8 @@ mod tests {
                 "from": [{ "email": "news@shop.example" }], "receivedAt": "2026-10-02T10:00:00Z", "keywords": {}
             })).collect()
         } else if args["filter"]["inMailbox"] == "sp" {
-            vec![json!({ "id": "j1", "from": [{ "email": "news@shop.example" }], "receivedAt": "2026-10-02T10:00:00Z" })]
+            vec![json!({ "id": "j1", "from": [{ "email": MARKED }], "receivedAt": "2026-10-02T10:00:00Z",
+                "header:Authentication-Results:asRaw:all": [" mx2.messagingengine.com; dmarc=pass"] })]
         } else {
             assert_eq!(args["filter"]["inMailboxOtherThan"], json!(["tr", "sp", "se"]));
             (0..450).map(|i| if i == 2 { json!({
@@ -499,7 +508,7 @@ mod tests {
         let (url, log) = fake_fastmail(true, 200);
         let c = Client::connect_to(&url, " fmu1-test \n").unwrap();
         assert_eq!(c.read_only, Some(true));
-        let mb = c.scan(10_000, |_, _, _| {}).unwrap();
+        let mb = c.scan(10_000, &People::default(), |_, _, _| {}).unwrap();
         let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
         assert_eq!((count(|m| !m.trashed && !m.spam), count(|m| m.trashed), count(|m| m.filed), mb.total), (449, 12, 1, 450));
         assert_eq!(count(|m| m.spam), 1);
@@ -517,10 +526,24 @@ mod tests {
         }
     }
 
+    /// The stand-in account, checked once.
+    pub(crate) fn scanned(others: &People) -> Mailbox {
+        let (url, _) = fake_fastmail(true, 200);
+        Client::connect_to(&url, "fmu1-test").unwrap().scan(10_000, others, |_, _, _| {}).unwrap()
+    }
+
+    #[test]
+    fn mail_in_spam_from_a_marked_sender_is_read_before_it_counts_as_real() {
+        let was_read = |mb: &Mailbox| mb.messages.iter().find(|m| m.id == "j1").unwrap().body.is_some();
+        assert!(!was_read(&scanned(&People::default())));
+        let marked = scanned(&People { marked: BTreeSet::from([MARKED.into()]), ..Default::default() });
+        assert!(was_read(&marked));
+        assert!(!marked.people.know(MARKED), "others' people aren't saved with this account");
+    }
+
     #[test]
     fn an_unread_message_is_read_but_its_text_is_not_kept() {
-        let (url, _) = fake_fastmail(true, 200);
-        let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(10_000, |_, _, _| {}).unwrap();
+        let mb = scanned(&People::default());
         let m = mb.messages.iter().find(|m| m.id == "m2").unwrap();
         assert_eq!((m.from_name.as_str(), m.subject.as_str(), m.reply_to.as_str()), ("Bank", "Hello there", "b@elsewhere.example"));
         assert_eq!(m.auth, phishing::Auth::Fail, "the sender's own copy below must not count");
@@ -537,7 +560,7 @@ mod tests {
     #[test]
     fn limit_and_missing_contacts_are_reported() {
         let (url, _) = fake_fastmail(false, 200);
-        let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(250, |_, _, _| {}).unwrap();
+        let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(250, &People::default(), |_, _, _| {}).unwrap();
         assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len()), (249, 450, 3));
     }
 

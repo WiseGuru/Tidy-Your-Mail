@@ -166,7 +166,7 @@ fn post_token(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
         return Ok(v);
     }
     Err(match v["error"].as_str().unwrap_or("") {
-        "invalid_grant" => "Google has ended this sign-in. Disconnect, then connect again. If this happens every week, the Google Cloud project is in Testing.".into(),
+        "invalid_grant" => "Google has ended this sign-in. In Settings, choose Sign in again. If this happens every week, the Google Cloud project is in Testing.".into(),
         "invalid_client" | "unauthorized_client" => "Google didn't recognize the client file. It may have been deleted in Google Cloud. Create a new one and connect again.".into(),
         other => format!("Google couldn't finish signing in ({}). Try again later.", if other.is_empty() { "no reason given" } else { other }),
     })

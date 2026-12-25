@@ -81,12 +81,13 @@ Current version: **0.3.0**.
 | FR-2 | [Find real mail in Spam](#fr-2-find-real-mail-in-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-3 | [Flag possible phishing](#fr-3-flag-possible-phishing) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-4 | [Open a message from the reading list](#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Built; waits for a check that the addresses open the right message |
-| FR-5 | [See several accounts at once](#fr-5-see-several-accounts-at-once) | 2026-12-24 | Not started; ready to build |
-| FR-6 | [Connect Apple's iCloud Mail](#fr-6-connect-apples-icloud-mail) | 2026-12-24 | Not started; ready to build, after FR-5 |
-| FR-7 | [Settings panel](#fr-7-settings-panel) | 2026-12-24 | Not started; ready to build, with the account list following FR-5 |
+| FR-5 | [See several accounts at once](#fr-5-see-several-accounts-at-once) | 2026-12-24 | Built; waits for a check with real accounts |
+| FR-6 | [Connect Apple's iCloud Mail](#fr-6-connect-apples-icloud-mail) | 2026-12-24 | Not started; ready to build |
+| FR-7 | [Settings panel](#fr-7-settings-panel) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-8 | [Mark a sender as known](#fr-8-mark-a-sender-as-known) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-9 | [List mail that looks like spam](#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Not started; needs a decision on each source |
+| FR-11 | [Say that a message isn't a scam or spam](#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Built; waits for a check with a real account |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -156,7 +157,9 @@ Why it works as it does:
 
 - **A pass isn't proof of safety, and a fail isn't proof of phishing.** A scammer's own domain can pass; forwarding and mailing lists can break a real message. So no single weak sign lists a message.
 - **Fastmail spreads its results over four headers**, with DMARC in the last ([sample](https://github.com/shotacure/MailAuthInfoViewer/issues/14)). Reading only the topmost finds none of them. This comes from other people's messages and isn't confirmed on this app's accounts.
-- **The list of company names only raises suspicion**, and holds only companies whose own pages or several others say where their mail comes from. A domain missing from an entry makes real mail look like a scam.
+- **The list of company names only raises suspicion.** A domain missing from an entry makes real mail look like a scam, and one the company has let go lets a scam through. So each comes from the company's own pages or [Sublime Security's open rules](https://github.com/sublime-security/sublime-rules), and its DNS records were checked too. An official page isn't enough by itself: Norton's list still names `securenorton.com`, which was parked and took no mail on 2026-12-24. Mail that uses such a domain is flagged (`ABANDONED`). Confirm a missing one with two public DNS servers, because a home network's filter can hide a working domain.
+- **To test a change to that list**, run the check on every domain in Sublime's rules and look at what it flags. That is how Apple's hidden-address relay was found to be flagged by mistake.
+- **Not covered yet:** phone companies, health insurers, pharmacies, airlines, toll services, state agencies and several shops, because no reliable list of their sending domains was found.
 - **No mail libraries, raw messages or provider spam scores.** Both services already return a message's parts and their own check. Raw mail would bring every attachment with it, and repeating the check here would tell DNS servers who writes to the person.
 - **Hidden text alone is no sign**, because ordinary newsletters hide their preview line.
 - **Only the site's address goes to URLScan.** Opening a full link can confirm the address is live, use up a one-time link, or unsubscribe or approve something, and it can contain a sign-in token. The cost is missing a bad page on an otherwise normal site.
@@ -184,28 +187,22 @@ In "Read these", let the person scroll the list and click a message to open that
 
 Let the person connect more than one account, keep what was read from each, and see them all in one window without disconnecting or reading everything again.
 
-**What allows only one account today:**
-
-- **Sign-ins.** `accounts.rs` has one keyring entry per service, and `save` removes the other service's. Each account needs its own entry, and the sign-in already saved must carry over.
-- **Saved Gmail details.** There is one `gmail-cache.json`, and a second address replaces the first one's. Each account needs its own file.
-- **The report.** `Report` and the window's wording name one account and one service. Each item has to say which account it came from.
-- **Opening a message.** `Listed` in `main.rs` finds a message by its id alone. Ids are only unique within an account, so it needs the account too, or a click could open or check the wrong message.
-- **Disconnect** removes every sign-in, the Gmail file and the URLScan key. It has to work on one account, and keep the URLScan key while another account is connected.
+**Built.** What it does is in the [README](../mail-tidy/README.md#several-accounts-and-settings), what is saved in [SECURITY.md](SECURITY.md#unguarded-and-why). **Left to do:** carry over a real sign-in, use two real accounts, and disconnect one.
 
 The owner decided on 2026-12-24:
 
-- **Mail details may be saved on this computer, for every account.** Local storage isn't treated as a trust boundary: Thunderbird, Outlook and Apple's Mail app also keep mail there, mostly unencrypted. This goes further than [S-2](closed/s-2.md), which covered only Gmail's details. Only Gmail's message details and who the person has written to are saved now, so showing an account before it is checked again also needs its last results, and Fastmail needs a file of its own. Message text isn't needed for this and stays unsaved.
+- **Mail details may be saved on this computer, for every account.** Local storage isn't treated as a trust boundary: Thunderbird, Outlook and Apple's Mail app also keep mail there, mostly unencrypted. This goes further than [S-2](closed/s-2.md), which covered only Gmail's details.
 - **The accounts share one combined list**, with the account shown on each message.
+- **Known people are shared**: contacts, people written to and marked senders.
 
-Suggested, unless building it shows otherwise:
+Why it works as it does:
 
-- **Keep delete groups and rules apart by account**, because rules are made inside each service.
-- **Share known people, but not deleting habits.** Someone the person writes to from one account would count as known in the others, which may mean fewer real messages called doubtful.
-
-**Watch for:**
-
-- **Old results must look old.** Show when each account was last checked. A saved message may since have been read, moved or deleted.
-- **One account failing must not hide the others.** An expired Google sign-in should be reported beside that account only.
+- **Everything drawn from an account's own mail stays with it**: deleting habits, delete groups, rules, history with a company, and who is a new sender. Rules are made inside each service.
+- **Each account's file holds only its own people.** They are combined when shown, so disconnecting one account leaves nothing of it in another.
+- **Mail in Spam counts as real only once its text was read.** Sharing people can make a sender known after the last check, when their mail in Spam hadn't been looked at.
+- **Results from older scam rules aren't shown.** `FINDINGS_VERSION` in `phishing.rs` decides, so raise it when what is kept from a text changes.
+- **One thing at a time.** Checking, connecting and disconnecting change the same files, so a second one is refused. A long first Gmail check therefore blocks adding an account.
+- **Fastmail's texts are downloaded again at every check.** Reusing the saved findings would avoid it.
 
 ## FR-6: Connect Apple's iCloud Mail
 
@@ -232,31 +229,20 @@ This is Apple's mail service, not the Mail app on a Mac (confirmed by the owner,
 - **Message ids.** IMAP numbers belong to one folder and can be reset by the server, so saved details need the folder, its `UIDVALIDITY` and the number together.
 - **Rules.** Check what iCloud's own mail rules can do before suggesting any.
 
-[FR-5](#fr-5-see-several-accounts-at-once) isn't required, but doing it first avoids changing how sign-ins are stored twice.
+Sign-ins and saved details are already kept for each account ([FR-5](#fr-5-see-several-accounts-at-once)), so iCloud needs a new `Provider`, not new storage.
 
 ## FR-7: Settings panel
 
-One place to manage accounts, API keys, light or dark mode, and the app's other choices. Today they are spread over the header, the connect window and the URLScan question, and some can't be changed once set.
+One place to manage accounts, API keys, light or dark mode, and the app's other choices.
 
-| Setting | Today | In the panel |
-| --- | --- | --- |
-| Accounts | Connect and Disconnect in the header, for one account | List each account with its service and last check. Add one, sign in again, or disconnect just that one. The list needs [FR-5](#fr-5-see-several-accounts-at-once) |
-| URLScan key | Asked for at the first site check. Replacing or removing it means disconnecting everything | Show whether a key is saved, and add, replace or remove it |
-| Appearance | Light only | Match the computer, Light or Dark |
-| How much mail to read | Chosen only while connecting | Change it at any time, with the same time estimates for Gmail. Per account once FR-5 is built |
-| Saved Trash and Keep marks | Cleared by Disconnect | Clear them without disconnecting |
+**Built.** The settings are in the [README](../mail-tidy/README.md#several-accounts-and-settings). **Left to do:** use each one in the app with a real account, and add, replace and remove a real URLScan key.
 
-**Order:** appearance, the URLScan key and how much mail to read don't depend on FR-5, so they can come first. The account list follows it.
-
-**Watch for:**
-
-- **Keys and tokens are never shown.** The window can save or remove one but not read it back ([SECURITY.md](SECURITY.md#what-is-protected)). The panel says "Saved" or "Not added", with no part of the key. Removing only the URLScan key needs a new command in `main.rs`; checking and saving already have one.
-- **Dark mode needs its own colors.** `style.css` sets `color-scheme: light` and one set of colors, and some rules, such as the header and input boxes, use fixed colors outside that set. The red, yellow and green tones carry meaning, so check the contrast of each on its dark background, and keep the words beside them.
-- **Apply the saved appearance before the page is drawn**, or a dark window flashes white when it opens. The content policy blocks inline scripts, so this belongs in a script file.
-- **Reading less mail drops saved Gmail details.** Each scan forgets messages outside the limit, so raising it again downloads them again. Say so beside the setting.
-- **A new limit applies at the next check.** Don't start a scan that can take hours just because a menu changed.
-- **Use a dialog in the main window**, like the ones it already has. A second window would need its own permissions.
+- **Keys and tokens are never shown.** The window can save or remove one but not read it back ([SECURITY.md](SECURITY.md#what-is-protected)), so the panel only says "Saved" or "Not added".
 - **No switch for a protection.** Read-only access, asking before each URLScan check and the scam rules are not settings.
+- **A new limit applies at the next check**, because a scan can take hours and shouldn't start just because a menu changed.
+- **Dark mode has its own colors**, in one block in `style.css`. Text has a contrast of at least 4.5 to 1 on its background, and the words beside red, yellow and green stay. Check both when adding a color.
+- **The window stays hidden until its page has loaded** (`main.rs`), because an empty window is white and flashed before a dark page. `theme.js` runs before the stylesheet for the same reason.
+- **It is a dialog in the main window.** A second window would need its own permissions.
 
 ## FR-8: Mark a sender as known
 
@@ -267,8 +253,8 @@ Let the person mark a sender under "Look at these carefully" as known, and warn 
 - **A mark covers one address, not a domain.** An organization with many addresses needs a mark for each. A whole domain would be a wider promise, and at a personal mail provider it would cover strangers.
 - **The warning is only for marked senders.** The owner asked for it there. Some real mail has no recorded check, so warning about contacts and people written to could flag genuine mail.
 - **It uses the result the mail service recorded**, not a lookup of the domain's DMARC policy. A pass counts even where the policy is "none", because a forgery of that address would fail.
-- **No button under "Possible scams"**, where a wrong press costs the most.
-- **With [FR-5](#fr-5-see-several-accounts-at-once)**, decide whether marks are shared between accounts. There is one list today, and Disconnect deletes it.
+- **No "Mark as known" under "Possible scams"**, where a wrong press costs the most. [FR-11](#fr-11-say-that-a-message-isnt-a-scam-or-spam) has a safer button there.
+- **Marks count in every account**, by the owner's choice with [FR-5](#fr-5-see-several-accounts-at-once). There is one list, and disconnecting the last account deletes it.
 
 ## FR-9: List mail that looks like spam
 
@@ -293,3 +279,14 @@ What is known about the sources:
 
 - **[CERT Polska's list](https://cert.pl/en/warning-list/)** is free for any use and needs no key as far as its page says, but covers sites aimed at people in Poland.
 - **[Google Safe Browsing](https://developers.google.com/safe-browsing/v4/usage-limits)** is for non-commercial use only, needs a Google API key, and has rules for how a warning is worded.
+
+## FR-11: Say that a message isn't a scam or spam
+
+Give the person buttons to correct the app: "Not a scam" under "Possible scams" and "Not spam" under "Looks like spam".
+
+**Built.** What each one does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** press both on real mail, and undo them.
+
+- **"Not a scam" trusts less than "Mark as known".** Requests for money, password boxes and programs still count, because the sender's account could be broken into later.
+- **The sender is covered only if confirmed.** Otherwise one press on a forged message would clear the address it poses as.
+- **Marks aren't sent anywhere.** The app is read-only, so Fastmail and Gmail don't learn from them.
+- **Marks take effect at once**, "Mark as known" included, because the lists are drawn again from the saved results.

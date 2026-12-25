@@ -36,11 +36,9 @@ Empty is the healthy state. An occupant here is blocking or urgent.
 | # | Item | What it needs |
 |---|---|---|
 | 5 | Code audit | Run the `code-audit` skill in a new session |
-| 6 | [FR-7](ROADMAP.md#fr-7-settings-panel) | Build the panel with appearance, the URLScan key and how much mail to read; add the account list after FR-5 |
-| 7 | [FR-5](ROADMAP.md#fr-5-see-several-accounts-at-once) | Store sign-ins and saved details by account, then find listed messages by account and id |
-| 8 | [FR-6](ROADMAP.md#fr-6-connect-apples-icloud-mail) | After FR-5: read the sender check's name from a real iCloud message, then build the read-only IMAP client |
-| 9 | [FR-10](ROADMAP.md#fr-10-check-qr-codes-and-known-bad-sites) | Decide whether either idea is wanted |
-| 10 | [FR-1](ROADMAP.md#fr-1-separate-keys-for-reading-and-changing-mail) | Nothing until the app is allowed to change mail |
+| 6 | [FR-6](ROADMAP.md#fr-6-connect-apples-icloud-mail) | Read the sender check's name from a real iCloud message, then build the read-only IMAP client |
+| 7 | [FR-10](ROADMAP.md#fr-10-check-qr-codes-and-known-bad-sites) | Decide whether either idea is wanted |
+| 8 | [FR-1](ROADMAP.md#fr-1-separate-keys-for-reading-and-changing-mail) | Nothing until the app is allowed to change mail |
 
 ## P3: closeout and verification debt
 
@@ -50,8 +48,11 @@ what it still waits on.
 
 | # | Item | Waiting since | Check |
 |---|---|---|---|
-| 11 | [FR-4](ROADMAP.md#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Open a message from the inbox, a folder and Spam in Fastmail, and from Spam in Gmail |
-| 12 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Sender checks" in the live check are mostly passes, "Possible scams" has no real mail, and one URLScan check works |
-| 13 | [FR-2](ROADMAP.md#fr-2-find-real-mail-in-spam) | 2026-12-24 | Everything under "Found in Spam" is genuine |
-| 14 | [FR-9](ROADMAP.md#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | "Looks like spam" lists no wanted mail |
-| 15 | [FR-8](ROADMAP.md#fr-8-mark-a-sender-as-known) | 2026-12-24 | A marked sender moves to people you know at the next check, and back once the mark is removed |
+| 9 | [FR-4](ROADMAP.md#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Open a message from the inbox, a folder and Spam in Fastmail, and from Spam in Gmail |
+| 10 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Sender checks" in the live check are mostly passes, "Possible scams" has no real mail, and one URLScan check works |
+| 11 | [FR-2](ROADMAP.md#fr-2-find-real-mail-in-spam) | 2026-12-24 | Everything under "Found in Spam" is genuine |
+| 12 | [FR-9](ROADMAP.md#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | "Looks like spam" lists no wanted mail |
+| 13 | [FR-8](ROADMAP.md#fr-8-mark-a-sender-as-known) | 2026-12-24 | A marked sender moves to people you know at once, and back once the mark is removed |
+| 14 | [FR-5](ROADMAP.md#fr-5-see-several-accounts-at-once) | 2026-12-24 | The saved sign-in carries over, two real accounts share the lists, and disconnecting one leaves the other |
+| 15 | [FR-7](ROADMAP.md#fr-7-settings-panel) | 2026-12-24 | Each setting works in the app, including adding and removing a real URLScan key |
+| 16 | [FR-11](ROADMAP.md#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Not a scam and Not spam work on real mail, survive a new check, and can be undone |

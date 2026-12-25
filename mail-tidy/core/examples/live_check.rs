@@ -5,10 +5,9 @@
 //!
 //! Prints counts only, never senders, subjects or addresses, so the output is
 //! safe to share. Saves nothing: no sign-in and no mail details.
-use mail_tidy_core::{analyze::analyze, gmail, google, jmap, phishing::Auth, Mailbox, ReadItem};
+use mail_tidy_core::{analyze::analyze, gmail, google, jmap, phishing::Auth, Mailbox, People, ReadItem};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
 use std::time::Instant;
 
 /// The newest messages to read. Trash, contacts and who was written to are read as well.
@@ -47,13 +46,13 @@ fn check_fastmail() -> Result<Mailbox, String> {
     std::io::stdin().read_to_string(&mut token).map_err(|e| format!("Couldn't read the token: {e}"))?;
     let client = jmap::Client::connect(&token)?;
     println!("Fastmail says the token is read-only: {:?}", client.read_only);
-    client.scan(LIMIT, show_progress)
+    client.scan(LIMIT, &People::default(), show_progress)
 }
 
 fn check_gmail(client_file: &str) -> Result<Mailbox, String> {
     let client_file = std::fs::read_to_string(client_file).map_err(|e| format!("Couldn't read the client file: {e}"))?;
     let credentials = google::sign_in(&client_file, |url| println!("Open this link to sign in:\n\n{url}\n"), || false)?;
-    gmail::Client::connect(credentials, Path::new(NO_CACHE))?.scan(LIMIT, show_progress)
+    gmail::Client::connect(credentials, |_| NO_CACHE.into())?.scan(LIMIT, &People::default(), show_progress)
 }
 
 fn show_progress(label: &str, done: usize, of: usize) {

@@ -6,16 +6,20 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, sign-in and URLScan, against fake servers | No |
-| Keyring test | Sign-ins and the URLScan key can be saved, replaced and removed | No, but see the warning |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, saving and combining accounts, sign-in and URLScan, against fake servers | No |
+| Keyring test | Sign-ins and the URLScan key can be saved, replaced and removed | No |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window | Yes, prints counts only |
 | By hand, below | The app works as a person would use it | Yes |
 
-**The keyring test erases any saved Mail Tidy sign-in and URLScan key.** Run it only when none is saved, or when they can be made again:
+The keyring test needs a working password store, so it only runs when asked. It uses a name of its own there, and leaves real sign-ins alone:
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 ```
+
+### The app without a real account
+
+To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox.
 
 ## By hand
 
@@ -30,9 +34,25 @@ For each service:
 - Under "Could go", tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
 - "Possible scams" and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
-- Mark a sender as known under "Look at these carefully" and check mail again: they move up to people you know. Remove the mark, check again, and they move back.
-- After closing and reopening, it scans without asking to sign in.
-- Disconnect returns to the practice mailbox, and reopening stays there.
+- Mark a sender as known under "Look at these carefully": they move up to people you know at once. Remove the mark, and they move back.
+- Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
+- After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
+
+With both services connected:
+
+- Each message names the right account, and Open goes to that account.
+- "Could go" and "Keep it tidy" have a part for each account.
+- With one sign-in revoked in the mail service, the other account still updates. Sign in again fixes the first, without reading all of its mail again.
+- Disconnect removes only that account. After the last one, the practice mailbox shows, and reopening stays there.
+
+In Settings, once:
+
+- Dark, Light and Match the computer each apply at once and are kept after reopening, with no white flash before a dark window.
+- The URLScan key can be added, replaced and removed.
+
+After updating from a version that could only connect one account, once:
+
+- The account is still connected. For Gmail, the first check is as fast as before.
 
 In the live check's output:
 
@@ -50,7 +70,7 @@ Gmail only:
 - Cancelling a sign-in works, and connecting afterwards succeeds.
 - A second scan is much faster than the first, and "Checking who you write to" is gone or brief.
 - After writing to a sender listed under "Could go", the next scan no longer lists them there.
-- `gmail-cache.json` in `~/.local/share/app.mailtidy.desktop/` has mode 600, and is gone after Disconnect. So is `known-senders.json`, for both services.
+- The `.json` files in `~/.local/share/app.mailtidy.desktop/` have mode 600. The account's own are gone after Disconnect, and all of them after the last one.
 
 ## State on Linux
 
@@ -64,15 +84,17 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | By hand: cancel a sign-in, faster second scan | Does not apply | Not run |
 | Saved mail details have mode 600 | Does not apply | Passed |
 | By hand: Disconnect | Not run | Not run |
+| Sign-in carried over from a version with one account | Not run | Not run |
+| Two accounts together | Not run | Not run |
 | Open a message | Not run | Passed for "Read these"; Spam not tried |
 | "Look at these carefully" has no automated mail without an important subject | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Not run | Not run |
-| Mark a sender as known | Not run | Not run |
+| Mark a sender as known, Not a scam, Not spam | Not run | Not run |
 | Sender checks, Found in Spam | Not run | Not run |
 | By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
 
 URLScan has not been tried with a real key.
 
-The build and the core tests pass. The keyring test passes for sign-ins and has not been run with the URLScan key. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
+The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly and opened dark without a white flash. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
 
 If the window is blank or closes with "Error 71", start the app with `__NV_DISABLE_EXPLICIT_SYNC=1`, or failing that `WEBKIT_DISABLE_DMABUF_RENDERER=1`. These are [Tauri's suggestions](https://v2.tauri.app/develop/debug/linux-graphics/) for NVIDIA; the test machine starts without them.

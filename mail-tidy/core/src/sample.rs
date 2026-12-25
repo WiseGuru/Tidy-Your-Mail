@@ -93,6 +93,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
             can_unsubscribe: bulk && !NO_UNSUBSCRIBE.contains(&email),
             auth: if FORGED.contains(&email) { Auth::Fail } else { Auth::Pass },
             spam: IN_SPAM.contains(&subject),
+            body: unread.then(Body::default),
             ..Default::default()
         });
     }
