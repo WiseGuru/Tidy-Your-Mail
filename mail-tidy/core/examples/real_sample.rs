@@ -27,7 +27,8 @@ fn run() -> Result<String, String> {
         Provider::Gmail => Box::new(gmail::Client::connect(serde_json::from_str(secret.trim()).map_err(|_| "That isn't a Google sign-in.")?, |_| "/dev/null/none".into())?),
     };
     let all = overview::overview(&store, chrono::Utc::now())?.unwrap_or_default();
-    let listed = all.read_known.into_iter().map(|i| (i, "known")).chain(all.read_check.into_iter().map(|i| (i, "check"))).chain(all.spam_rescues.into_iter().map(|i| (i, "rescue")));
+    let lists = [("known", all.read_known), ("urgent", all.read_urgent), ("service", all.read_services), ("check", all.read_check), ("rescue", all.spam_rescues)];
+    let listed = lists.into_iter().flat_map(|(list, items)| items.into_iter().map(move |i| (i, list)));
     let listed: Vec<_> = listed.filter(|(i, _)| i.account == *id).collect();
     // Evenly from the whole list, not only the newest.
     let step = (listed.len() as f64 / most as f64).max(1.0);

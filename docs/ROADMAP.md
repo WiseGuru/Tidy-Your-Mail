@@ -95,6 +95,7 @@ Current version: **0.3.0**.
 | FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
 | FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Built; waits for a check on a second computer |
 | FR-18 | [Choose AI models by price and see what they cost](#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | Built; waits for a check against a real bill |
+| FR-19 | [Keep people, alerts and services apart](#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | Built; waits for a check with real accounts |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -451,3 +452,26 @@ Why it works as it does:
 - **A model that did badly in the benchmark has no mark**, so it can be high in the list because it is cheap.
 
 **Declined: asking the services what was spent.** Claude's [usage and cost API](https://platform.claude.com/docs/en/build-with-claude/usage-cost-api) needs an Admin key, which an individual account can't create without setting up an organization. Such a key also allows far more than reading mail needs.
+
+## FR-19: Keep people, alerts and services apart
+
+Sort real mail into finer groups, such as contacts and services the person uses, so that company notices don't crowd out mail from family. Alerts that need action, such as an unexpected login, a critical vulnerability or a locked card, go between people and services.
+
+**Built.** What goes where is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** see on real accounts that companies and people land in the right groups, and that "Act soon" stays short.
+
+The owner decided on 2026-12-25:
+
+- **Contacts are apart from others the person knows**, and services are taken out of both and out of "Not sure".
+- **Services have a neutral color.** The person never vouched for them, so they aren't shown as looking real.
+- **Critical alerts have their own group** between people and services.
+- **What the AI says needs the person goes right below their contacts**, from every other group.
+
+Why it works as it does:
+
+- **Services come last.** Before "Not sure", they would push down mail from a person the app doesn't know yet.
+- **For contacts and people written to, only a role address makes a service.** How often someone writes, or that they write through a mailing list, says nothing about whether they are a person. A company in the contacts with an unusual address therefore stays among people. To fix one, add its role word to `OFFICE_ROLES` in `automated.rs`, never its name.
+- **`OFFICE_ROLES` is apart from `ROLES`**, because `ROLES` also decides what may be suggested for deletion.
+- **An alert's wording earns it nothing.** Scammers write exactly these alerts, so the sender decides whether one goes under "Act soon". A known company's alert that isn't confirmed goes under "Not sure", not to the bottom with services.
+- **"Needs you" changes a message's place and nothing else**, because the AI can be talked into it. A message from a stranger stays yellow there, and one with an AI caution or a malicious site isn't moved. It is done in the window, so the lists that the rules make stay as they are.
+- **Listed companies count without a history**, because many people never open such alerts, and because sites where anyone can have a page, such as `google.com`, can't build one.
+- **Only critical mail is newly listed.** More statements and delivery updates stay [declined](closed/tr-2.md). A grid of 72,576 invented messages, compared before and after, showed no other difference and none in what counts as a possible scam.

@@ -45,7 +45,8 @@ For each service:
 - Under "Read these", press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
 - Where changes aren't allowed, the button says Done, and there is no File button.
 - With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
-- Mark a sender as known under "Not sure": they move up to people you know at once. Remove the mark, and they move back.
+- Mark a person as known under "Not sure": they move up to Others you know at once. Remove the mark, and they move back. A company moves to Services you use instead.
+- Under "Read these", no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
 - Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
 
@@ -94,6 +95,7 @@ After updating from a version that could only connect one account, once:
 In the live check's output:
 
 - Most "Sender checks" passed, and few are unclear, untrusted or missing. Many unclear ones mean the result isn't in a header `read_auth` looks at. Many untrusted ones mean the service uses a name `read_auth` doesn't expect.
+- "Act soon" lists few messages. Many mean that a phrase in `CRITICAL_PHRASES` or `CRITICAL_PAIRS` is too common.
 - "Reasons in" shows how often each reason was given in each list. If one reason accounts for real mail in "Possible scams", lower its weight in `phishing.rs`. The counts are safe to share.
 - "Notice" lines say how many pictures were looked at for QR codes, and don't say that a list of scam sites is missing. If no picture from Fastmail is ever read, compare `downloadUrl` in its session with `trusted_for_downloads`.
 - "Web address shape" matches the address bar when a message is open in the browser. Compare the lengths. Gmail's own page shows a longer id, so for Gmail only the Open test counts.
@@ -101,7 +103,7 @@ In the live check's output:
 AI reading, once with each of the three choices:
 
 - "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
-- After saving, messages under "Read these" get summaries, those that need you come first in their group, and Stop reading works.
+- After saving, messages under "Read these" get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
 - With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running.
 - With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
@@ -142,6 +144,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Done, Later, Undo and Put back | Not run | Not run |
 | File, Mark as read | Not run | Not run |
 | Mark a sender as known, Not a scam, Not spam | Not run | Not run |
+| Act soon, Services you use | Not run | Not run |
 | Sender checks, Found in Spam | Not run | Not run |
 | By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
 

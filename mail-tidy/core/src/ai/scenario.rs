@@ -121,7 +121,10 @@ impl Scenario {
             ..Default::default()
         };
         let report = analyze(&mailbox, now, false);
-        let lists = [("known", report.read_known), ("check", report.read_check), ("scam", report.read_suspicious), ("spam", report.likely_spam)];
+        let lists = [
+            ("known", report.read_known), ("urgent", report.read_urgent), ("service", report.read_services),
+            ("check", report.read_check), ("scam", report.read_suspicious), ("spam", report.likely_spam),
+        ];
         lists.into_iter().find_map(|(list, items)| Some(Listed { list, item: items.into_iter().find(|i| i.id.as_deref() == Some(ID))?, source: source.clone() }))
     }
 }

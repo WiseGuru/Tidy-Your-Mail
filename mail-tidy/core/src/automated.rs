@@ -18,6 +18,16 @@ const ROLES: &[&str] = &[
     "promotions", "notification", "notifications", "notify", "alert", "alerts", "update", "updates", "hello", "team",
     "mailer", "email", "mail", "store", "shop", "sales", "rewards", "digest",
 ];
+/// More roles that only organizations use. Kept apart from `ROLES`, because those
+/// also decide what may be suggested for deletion.
+const OFFICE_ROLES: &[&str] = &[
+    "account", "accounts", "appointments", "billing", "bookings", "customercare", "customerservice", "feedback", "frontdesk", "help",
+    "helpdesk", "invoice", "invoices", "notice", "notices", "office", "order", "orders", "payment", "payments", "receipt", "receipts",
+    "reception", "reservations", "returns", "security", "service", "services", "shipping", "statement", "statements", "support", "tracking",
+];
+/// Roles that people also use at a domain of their own.
+const PERSONAL_ROLES: &[&str] = &["mail", "email", "hello"];
+const NEWSLETTER_ROLES: &[&str] = &["news", "newsletter", "newsletters", "digest", "daily", "weekly", "marketing", "editor", "editors", "hello"];
 /// Looked for anywhere in the address, ignoring punctuation.
 const MACHINE_NAMES: &[&str] = &["noreply", "donotreply", "autoreply", "automated"];
 /// First part of the host names that mailing services send from.
@@ -79,8 +89,29 @@ impl<'a> Senders<'a> {
 }
 
 fn is_role(user: &str) -> bool {
+    is_machine(user) || roles(user).any(|word| ROLES.contains(&word))
+}
+
+/// Whether the address itself says that an organization writes from it, and not a
+/// person. Only the address counts: a friend may write often, or through a list.
+pub(crate) fn is_organization(email: &str) -> bool {
+    let Some((user, host)) = email.rsplit_once('@') else { return false };
+    let personal = registered(host).is_none_or(|domain| PERSONAL_PROVIDERS.contains(&domain));
+    let is_office = |word: &str| OFFICE_ROLES.contains(&word) || ROLES.contains(&word) && !PERSONAL_ROLES.contains(&word);
+    !personal && (is_machine(user) || roles(user).any(is_office))
+}
+
+pub(crate) fn is_newsletter(m: &Message) -> bool {
+    m.bulk && m.from_email.rsplit_once('@').is_some_and(|(user, _)| roles(user).any(|word| NEWSLETTER_ROLES.contains(&word)))
+}
+
+fn is_machine(user: &str) -> bool {
     let joined: String = user.chars().filter(char::is_ascii_alphanumeric).collect();
-    MACHINE_NAMES.iter().any(|name| joined.contains(name)) || user.split(['.', '_', '+', '-']).any(|word| ROLES.contains(&without_number(word)))
+    MACHINE_NAMES.iter().any(|name| joined.contains(name))
+}
+
+fn roles(user: &str) -> impl Iterator<Item = &str> {
+    user.split(['.', '_', '+', '-']).map(without_number)
 }
 
 fn without_number(word: &str) -> &str {
@@ -140,6 +171,16 @@ mod tests {
         assert!(!automated(&[from("info@shop.example"), marked.clone(), marked.clone()]));
         // One marked message among many unmarked ones says little.
         assert!(automated(&[vec![from("info@shop.example"); 4], vec![marked]].concat()));
+    }
+
+    #[test]
+    fn an_organization_is_told_by_its_address_alone() {
+        for email in ["billing@host.example", "customer-service@shop.example", "no-reply@shop.example", "frontdesk@dentist.example", "alerts2@bank.example"] {
+            assert!(is_organization(email), "{email}");
+        }
+        for email in ["maria@shop.example", "hello@maria.example", "mail@maria.example", "billing@gmail.com", "maria@mail.school.example", "", "support"] {
+            assert!(!is_organization(email), "{email}");
+        }
     }
 
     #[test]

@@ -112,7 +112,7 @@ impl Listed {
     }
 
     fn replace(&self, all: Option<&Overview>) {
-        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam]).flatten();
+        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam]).flatten();
         let mut listed = self.lock();
         let before = std::mem::take(&mut *listed);
         *listed = items

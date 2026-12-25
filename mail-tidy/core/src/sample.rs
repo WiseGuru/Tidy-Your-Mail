@@ -53,6 +53,10 @@ const SINGLES: &[One] = &[
     ("Joint Comfort Offers", "news@joint-comfort.example", "You have been selected", "Try our new cream free for 30 days.", 4, true, true),
     ("Grand Prize Center", "winner@grand-prize.example", "You have won", "Claim your reward today.", 1, true, false),
     ("Martin Oduya", "martin.oduya@example.net", "Question about the piano", "Hello, I saw your notice at the library. Is the piano still available?", 5, true, false),
+    ("Cedar Valley Credit Union", "alerts@cedarvalleycu.example", "New sign-in to your account", "Someone signed in from a device we haven't seen before. If it wasn't you, call us.", 1, true, false),
+    ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your November statement is available.", 36, false, true),
+    ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your October statement is available.", 66, false, true),
+    ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your September statement is available.", 97, false, true),
 ];
 /// Senders whose address failed the mail service's check.
 const FORGED: &[&str] = &["alert@cedar-valley-verify.example", "winner@grand-prize.example"];
@@ -127,6 +131,7 @@ pub(crate) fn reading(subject: &str) -> Option<Reading> {
         "Please confirm your appointment" => ("Confirm your cleaning on Tuesday, January 5 at 10:20 am.", Appointment, Act, "practice-health", None),
         "Your appointment is booked" => ("Your cleaning is booked. There's nothing to do.", Appointment, Wait, "practice-health", None),
         "Your statement is ready" => ("Your December statement is ready to view.", Bill, Look, "practice-bills", None),
+        "New sign-in to your account" => ("A new device signed in to your account. Call the credit union if it wasn't you.", Account, Act, "", None),
         "Question about the piano" => ("Martin asks whether the piano is still available.", Personal, Act, "", None),
         "Problem with your benefits" => ("Says your payments stop on Friday unless you open a form.", Account, Look, "", Some(Caution::RiskyLinkOrFile)),
         _ => return None,
@@ -161,7 +166,9 @@ mod tests {
             "a friend's stolen account, a forged bank, a borrowed name and a false agency");
         assert_eq!(from(&r.likely_spam), ["news"]);
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
-        assert_eq!(r.read_check.len(), 4);
+        assert_eq!(from(&r.read_urgent), ["alerts"], "the real credit union, not the forged one");
+        assert_eq!(from(&r.read_services), ["statements"]);
+        assert_eq!(r.read_check.len(), 3);
         let basis = |e: &str| r.delete_groups.iter().find(|g| g.from_email.starts_with(e)).map(|g| g.basis);
         assert_eq!(basis("deals@"), Some(Basis::Usually));
         assert_eq!(basis("offers@"), Some(Basis::Sometimes));

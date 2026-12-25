@@ -24,6 +24,8 @@ pub struct Overview {
     pub notices: Vec<String>,
     pub accounts: Vec<AccountReport>,
     pub read_known: Vec<ReadItem>,
+    pub read_urgent: Vec<ReadItem>,
+    pub read_services: Vec<ReadItem>,
     pub read_check: Vec<ReadItem>,
     pub read_suspicious: Vec<ReadItem>,
     pub spam_rescues: Vec<ReadItem>,
@@ -57,6 +59,8 @@ impl Overview {
     fn add(&mut self, account: AccountReport, checked_at: DateTime<Utc>, report: Report, filing: &Filing, found: &Found) {
         for (all, list) in [
             (&mut self.read_known, report.read_known),
+            (&mut self.read_urgent, report.read_urgent),
+            (&mut self.read_services, report.read_services),
             (&mut self.read_check, report.read_check),
             (&mut self.read_suspicious, report.read_suspicious),
             (&mut self.spam_rescues, report.spam_rescues),
@@ -210,7 +214,7 @@ pub fn practice(now: DateTime<Utc>) -> Overview {
     let mut all = Overview { sample: true, ..Default::default() };
     all.add(account, now, analyze(&mailbox, now, true), &filing, &Found::default());
     // Practice mail has no ids, so what was written about it is found by subject.
-    for list in [&mut all.read_known, &mut all.read_check, &mut all.spam_rescues] {
+    for list in [&mut all.read_known, &mut all.read_urgent, &mut all.read_services, &mut all.read_check, &mut all.spam_rescues] {
         for item in list.iter_mut() {
             item.ai = sample::reading(&item.subject).map(|r| Note::new(&r, &item.destinations, false));
         }

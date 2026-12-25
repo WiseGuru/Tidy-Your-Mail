@@ -181,10 +181,11 @@ impl Waiting {
         // The person may have had a site checked since the model read the message.
         let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && (r.knew_malicious || !any_malicious(&item.site_checks));
         let is_new = |item: &ReadItem| item.id.as_ref().is_some_and(|id| !done.get(id).is_some_and(|r| is_done(item, r)));
-        let Overview { read_known, read_check, spam_rescues, set_aside, .. } = all;
+        let Overview { read_known, read_urgent, read_services, read_check, spam_rescues, set_aside, .. } = all;
         // Possible scams and likely spam aren't here, so no model ever sees them. Neither
         // does it see mail that tries to instruct it, as far as the rules can tell.
-        let to_read: Vec<_> = read_known.into_iter().chain(read_check).chain(spam_rescues).filter(|i| i.account == id && !i.aimed_at_ai).collect();
+        let real = read_known.into_iter().chain(read_urgent).chain(read_services).chain(read_check);
+        let to_read: Vec<_> = real.chain(spam_rescues).filter(|i| i.account == id && !i.aimed_at_ai).collect();
         let listed = to_read.iter().chain(set_aside.iter().filter(|i| i.account == id)).filter_map(|i| i.id.clone()).collect();
         let mut items: Vec<_> = to_read.into_iter().filter(is_new).collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.received_at));
@@ -513,6 +514,23 @@ mod tests {
         assert_eq!(last_run(&store), [3, 3, 150, 21]);
         let today = store.ai_usage_summary(now()).unwrap().today;
         assert_eq!((today.messages, today.requests), (3, 4));
+    }
+
+    #[test]
+    fn alerts_and_mail_from_services_are_read_too() {
+        let (store, account) = store("ai-services");
+        let mut saved = store.saved_mailbox(&account).unwrap().mailbox;
+        saved.people.contacts.insert("support@host.example".into());
+        for (id, subject) in [("bill", "Your receipt"), ("alert", "Unexpected login to your account")] {
+            saved.messages.push(Message { subject: subject.into(), ..message(id, "support@host.example", 1) });
+        }
+        store.save_mailbox(&account, saved, now()).unwrap();
+        let all = overview(&store, now()).unwrap().unwrap();
+        assert_eq!((all.read_services.len(), all.read_urgent.len()), (1, 1));
+        let waiting = Waiting::find(&store, &account, &Choice::Off, now()).unwrap();
+        for id in ["bill", "alert"] {
+            assert!(waiting.items.iter().any(|i| i.id.as_deref() == Some(id)), "{id}");
+        }
     }
 
     #[test]

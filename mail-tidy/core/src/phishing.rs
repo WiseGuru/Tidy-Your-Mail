@@ -589,7 +589,7 @@ impl<'a> Known<'a> {
 
     /// Confirmed mail from a domain she has a history with. Its owner may still
     /// have been hacked, so this only outweighs signs that real companies show too.
-    fn has_history(&self, m: &Message) -> bool {
+    pub(crate) fn has_history(&self, m: &Message) -> bool {
         m.auth == Auth::Pass && domain_of(&m.from_email).is_some_and(|d| self.familiar.contains(d))
     }
 

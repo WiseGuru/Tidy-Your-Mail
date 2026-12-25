@@ -1,6 +1,6 @@
 //! Turns messages into suggestions. Protections run first and always win.
 
-use crate::automated::Senders;
+use crate::automated::{is_newsletter, is_organization, Senders};
 use crate::phishing::{self, domain_of, Known, Sign, PERSONAL_PROVIDERS};
 use crate::*;
 use chrono::Duration;
@@ -67,6 +67,53 @@ const SENSITIVE: &[(&str, &[&str])] = &[
     ]),
 ];
 
+const CRITICAL: &str = "a sign-in, a locked card or account, or a security problem";
+
+/// Wording of events that can't wait, and that companies really write about.
+const CRITICAL_PHRASES: &[&str] = &[
+    "unusual activity", "suspicious activity", "from a new device", "new device signed in", "new device added", "unrecognized device",
+    "suspected fraud", "possible fraud", "fraud alert", "did you make this purchase", "did you authorize", "data breach", "security breach",
+];
+/// Words that mean such an event when they are close together, in either order, and
+/// how many words apart they may be: "your card ending in 1234 has been locked".
+const CRITICAL_PAIRS: &[(&[&str], &[&str], usize)] = &[
+    (&["signin", "login"], &["new", "unexpected", "unusual", "suspicious", "unrecognized", "unknown", "attempt", "attempts"], 1),
+    (&["password"], &["reset", "change", "changed"], 4),
+    (&["card", "account"], &["locked", "frozen", "suspended", "blocked", "compromised"], 6),
+    (&["card", "transaction", "payment"], &["declined"], 6),
+    (&["key", "token", "secret", "credentials", "password"], &["exposed", "leaked", "compromised"], 4),
+];
+const VULNERABILITY: (&[&str], &[&str], usize) = (&["vulnerability", "vulnerabilities"], &["critical", "high"], 3);
+
+fn are_close(words: &[&str], (some, others, apart): (&[&str], &[&str], usize)) -> bool {
+    let at = |wanted: &[&str]| words.iter().enumerate().filter(|(_, w)| wanted.contains(w)).map(|(n, _)| n).collect::<Vec<_>>();
+    let others = at(others);
+    at(some).iter().any(|a| others.iter().any(|b| a.abs_diff(*b) <= apart))
+}
+
+fn names_a_critical_event(m: &Message, text: &str) -> bool {
+    let text = normalized(text);
+    if CRITICAL_PHRASES.iter().any(|p| text.contains(&format!(" {p} "))) {
+        return true;
+    }
+    let text = text.replace(" sign in ", " signin ").replace(" log in ", " login ");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    // Security newsletters write about vulnerabilities in other people's software.
+    CRITICAL_PAIRS.iter().any(|pair| are_close(&words, *pair)) || !is_newsletter(m) && are_close(&words, VULNERABILITY)
+}
+
+/// First lines say what an alert is about. Advertising mentions the same things in
+/// passing, so for list mail and unconfirmed mail only the subject counts.
+fn first_lines_count(m: &Message) -> bool {
+    !m.bulk && m.auth == Auth::Pass
+}
+
+/// Whether a message says that something happened that can't wait. Scams say so
+/// too, so this is no reason to trust it.
+fn is_critical(m: &Message) -> bool {
+    names_a_critical_event(m, &m.subject) || first_lines_count(m) && names_a_critical_event(m, &m.preview)
+}
+
 /// Lowercase words with one space around each, ready for whole-word matching.
 pub(crate) fn normalized(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -85,20 +132,22 @@ pub(crate) fn normalized(text: &str) -> String {
 }
 
 /// Whole-word match, so "irs" does not match "first" or "deed" "indeed".
-fn topics_in(text: &str) -> impl Iterator<Item = &'static str> {
+fn topics_in(m: &Message, text: &str) -> impl Iterator<Item = &'static str> {
+    let critical = names_a_critical_event(m, text).then_some(CRITICAL);
     let text = normalized(text);
     SENSITIVE
         .iter()
         .filter(move |(_, phrases)| phrases.iter().any(|p| text.contains(&format!(" {p} "))))
         .map(|(topic, _)| *topic)
+        .chain(critical)
 }
 
-fn topic_in(text: &str) -> Option<&'static str> {
-    topics_in(text).next()
+fn topic_in(m: &Message, text: &str) -> Option<&'static str> {
+    topics_in(m, text).next()
 }
 
 fn sensitive_topic(m: &Message) -> Option<&'static str> {
-    topic_in(&format!("{} {}", m.subject, m.preview))
+    topic_in(m, &format!("{} {}", m.subject, m.preview))
 }
 
 fn protected_domain(email: &str) -> bool {
@@ -269,6 +318,8 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     let mut notices = mailbox.notices.clone();
     for (list, limit, what) in [
         (&mut lists.known, MAX_REVIEW_ITEMS, "unread messages from people you know"),
+        (&mut lists.urgent, MAX_REVIEW_ITEMS, "alerts to act on soon"),
+        (&mut lists.services, MAX_REVIEW_ITEMS, "messages from services you use"),
         (&mut lists.check, MAX_REVIEW_ITEMS, "messages the app isn't sure about"),
         (&mut lists.suspicious, MAX_READ_ITEMS, "possible scams"),
         (&mut lists.rescues, MAX_REVIEW_ITEMS, "messages in Spam that look genuine"),
@@ -295,6 +346,8 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         notices,
         habits_since: since,
         read_known: lists.known,
+        read_urgent: lists.urgent,
+        read_services: lists.services,
         read_check: lists.check,
         read_suspicious: lists.suspicious,
         spam_rescues: lists.rescues,
@@ -305,8 +358,11 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     }
 }
 
+#[derive(Default)]
 struct Lists {
     known: Vec<ReadItem>,
+    urgent: Vec<ReadItem>,
+    services: Vec<ReadItem>,
     check: Vec<ReadItem>,
     suspicious: Vec<ReadItem>,
     rescues: Vec<ReadItem>,
@@ -317,7 +373,7 @@ impl Lists {
     /// Takes out what she set aside, so that it makes room for the rest. A possible
     /// scam stays where it is, whatever she said before the app suspected it.
     fn take_set_aside(&mut self) {
-        for list in [&mut self.known, &mut self.check, &mut self.rescues] {
+        for list in [&mut self.known, &mut self.urgent, &mut self.services, &mut self.check, &mut self.rescues] {
             list.iter_mut().for_each(|item| item.can_set_aside = true);
             let (aside, left) = std::mem::take(list).into_iter().partition(|item| item.set_aside.is_some());
             *list = left;
@@ -335,32 +391,74 @@ pub(crate) fn could_be_listed(m: &Message, people: &People, now: DateTime<Utc>) 
     m.unread && !m.trashed && !m.spam && !m.from_email.is_empty() && now - m.received_at < Duration::days(days)
 }
 
+/// Whether an organization sent it, as far as the app can tell. Someone she wrote to
+/// or has in her contacts may write often or through a list, so for them only the
+/// address counts.
+fn is_from_organization(m: &Message, people: &People, senders: &Senders) -> bool {
+    let anyones = domain_of(&m.from_email).is_none_or(|d| PERSONAL_PROVIDERS.contains(&d));
+    is_organization(&m.from_email) || !anyones && !people.has_contact_with(&m.from_email) && senders.automated(m)
+}
+
+const HISTORY: &str = "You've opened and kept earlier mail from this sender";
+
+/// Why an organization's alert can be put before other mail, or None if it can't.
+/// Scams copy these alerts, so the address must be confirmed and nothing may speak
+/// against the message.
+fn why_alert_checks_out(m: &Message, people: &People, known: &Known, signs: &[Sign]) -> Option<&'static str> {
+    let well_known = companies::is_theirs(m.from_email.rsplit('@').next().unwrap_or(""));
+    // Real alerts sound urgent, and only a history keeps that from being a sign.
+    let harmless = |sign: &Sign| well_known && *sign == Sign::Urgent;
+    if m.auth != Auth::Pass || m.cleared || !signs.iter().all(harmless) {
+        return None;
+    }
+    if people.know(&m.from_email) {
+        Some(how_known(people, &m.from_email))
+    } else if known.has_history(m) {
+        Some(HISTORY)
+    } else {
+        well_known.then_some("Your mail service confirmed that this address belongs to a well-known company or a government office")
+    }
+}
+
 /// Unread mail worth her time. Strangers go in a separate list: scam mail is
 /// written to look urgent, so "important" from an unknown address must never be
 /// presented as trusted. Neither must a known address that failed its check, one
 /// known only by her mark that the mail service didn't confirm, nor anyone who
-/// tries to instruct an AI assistant.
+/// tries to instruct an AI assistant. Organizations are kept apart from people, so
+/// that their notices don't crowd out personal mail.
 fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], known: &Known, senders: &Senders, now: DateTime<Utc>) -> Lists {
     let people = &mailbox.people;
     let mut unread: Vec<&Message> = messages.iter().copied().filter(|m| could_be_listed(m, people, now)).collect();
     unread.sort_by_key(|m| std::cmp::Reverse(m.received_at));
 
-    let mut lists = Lists { known: Vec::new(), check: Vec::new(), suspicious: Vec::new(), rescues: spam_rescues(mailbox, spam, known), set_aside: Vec::new() };
+    let mut lists = Lists { rescues: spam_rescues(mailbox, spam, known), ..Default::default() };
     // Mail that may be personal goes above automated mail.
     let (mut personal, mut automated) = (Vec::new(), Vec::new());
     for m in unread {
         let signs = if m.cleared { Vec::new() } else { known.signs(m) };
         let item = |reason: Option<String>| ReadItem { sites: known.sites_to_check(m, &signs), linked: known.unvouched_sites(m), ..read_item(mailbox, m, reason, &signs) };
+        let organization = is_from_organization(m, people, senders);
+        let critical = organization && is_critical(m);
+        let familiar = organization && signs.is_empty() && known.has_history(m);
+        let about = |topic: &'static str, because: Option<&str>| {
+            let mut item = ReadItem { topic: Some(topic), ..item(Some(format!("May be about {topic}"))) };
+            item.reasons.splice(1..1, because.map(String::from));
+            item
+        };
         if phishing::score(&signs) >= phishing::LIST_AS_SCAM {
             lists.suspicious.push(ReadItem { can_clear: true, clears_sender: m.auth == Auth::Pass && !people.know(&m.from_email), ..item(None) });
+        } else if let Some(why) = why_alert_checks_out(m, people, known, &signs).filter(|_| critical) {
+            lists.urgent.push(about(CRITICAL, Some(why)));
         } else if people.know(&m.from_email) {
             if m.auth == Auth::Fail {
                 // Only list mail gets here. Lists break the check, but so could a forger posing as one.
                 personal.push(item(Some("Says it's from someone you know, but that couldn't be confirmed. Mailing lists can cause this".into())));
             } else if people.only_marked(&m.from_email) && m.auth != Auth::Pass {
                 personal.push(item(Some("You marked this sender as known, but nothing confirms this message is from them. Someone could be using their address".into())));
-            } else if signs.contains(&Sign::AimedAtAi) {
+            } else if signs.contains(&Sign::AimedAtAi) || critical {
                 personal.push(item(Some(how_known(people, &m.from_email).into())));
+            } else if organization {
+                lists.services.push(item(Some(how_known(people, &m.from_email).into())));
             } else {
                 lists.known.push(item(Some(how_known(people, &m.from_email).into())));
             }
@@ -368,28 +466,29 @@ fn reading_lists(mailbox: &Mailbox, messages: &[&Message], spam: &[&Message], kn
             // Always listed, so she can take it back.
             personal.push(item(None));
         } else if senders.automated(m) {
-            // Advertising mentions loans and insurance in passing, so only its subject counts.
-            // A bank's alert may say what happened only in its first lines. So do delivery
-            // updates, but there are many of those and few need her.
-            let may_be_a_notice = !m.bulk && m.auth == Auth::Pass;
-            let in_first_lines = || topics_in(&m.preview).find(|topic| may_be_a_notice && *topic != DELIVERIES);
-            if let Some(topic) = topic_in(&m.subject).or_else(in_first_lines) {
-                automated.push(ReadItem { topic: Some(topic), ..item(Some(format!("May be about {topic}"))) });
+            // Delivery updates say what happened in their first lines too, but there are
+            // many of those and few need her.
+            let in_first_lines = || topics_in(m, &m.preview).find(|topic| first_lines_count(m) && *topic != DELIVERIES);
+            if let Some(topic) = topic_in(m, &m.subject).or_else(in_first_lines) {
+                if familiar { lists.services.push(about(topic, Some(HISTORY))) } else { automated.push(about(topic, None)) }
             }
         } else if let Some(topic) = sensitive_topic(m) {
-            personal.push(ReadItem { topic: Some(topic), ..item(Some(format!("May be about {topic}"))) });
+            if familiar { lists.services.push(about(topic, Some(HISTORY))) } else { personal.push(about(topic, None)) }
         } else if now - m.received_at < Duration::days(RECENT_DAYS) {
-            personal.push(item(Some("Doesn't look like a mailing list".into())));
+            if familiar { lists.services.push(item(Some(HISTORY.into()))) } else { personal.push(item(Some("Doesn't look like a mailing list".into()))) }
         }
     }
     personal.iter_mut().for_each(|item| item.personal = true);
     personal.append(&mut automated);
     lists.check = personal;
-    for item in &mut lists.check {
+    // Contacts come first, so that they are the last to be left out of a long list.
+    lists.known.sort_by_key(|item| !item.contact);
+    for item in lists.check.iter_mut().chain(&mut lists.urgent).chain(&mut lists.services) {
         item.can_mark = !people.know(&item.from_email);
     }
     // Mail in Spam has to be rescued in the mail service, and a possible scam isn't worth keeping.
-    lists.known.iter_mut().chain(&mut lists.check).for_each(|item| item.can_file = true);
+    let real = lists.known.iter_mut().chain(&mut lists.urgent).chain(&mut lists.services).chain(&mut lists.check);
+    real.for_each(|item| item.can_file = true);
     lists.take_set_aside();
     lists
 }
@@ -539,6 +638,7 @@ fn read_item(mailbox: &Mailbox, m: &Message, reason: Option<String>, signs: &[Si
         received_at: m.received_at,
         reasons: reason.into_iter().chain(cleared).chain(signs.iter().map(|s| s.reason().to_string())).collect(),
         confirmed: m.auth == Auth::Pass,
+        contact: mailbox.people.contacts.contains(&m.from_email),
         can_mark: false,
         can_clear: false,
         clears_sender: false,
@@ -550,7 +650,7 @@ fn read_item(mailbox: &Mailbox, m: &Message, reason: Option<String>, signs: &[Si
         destinations: Vec::new(),
         last_topic: None,
         // Text in passing says little, so only the subject counts.
-        topic: topic_in(&m.subject),
+        topic: topic_in(m, &m.subject),
         personal: false,
         more: Vec::new(),
         sites: Vec::new(),
@@ -721,6 +821,14 @@ mod tests {
         r.read_check.iter().map(|i| i.from_email.as_str()).collect()
     }
 
+    /// Where each listed message is, with its topic.
+    fn placed(r: &Report) -> Vec<(&'static str, Option<&'static str>)> {
+        [("known", &r.read_known), ("urgent", &r.read_urgent), ("service", &r.read_services), ("check", &r.read_check), ("scam", &r.read_suspicious), ("spam", &r.likely_spam)]
+            .into_iter()
+            .flat_map(|(list, items)| items.iter().map(move |i| (list, i.topic)))
+            .collect()
+    }
+
     #[test]
     fn advertising_without_a_list_marker_is_still_list_mail() {
         let ads = sender("info@shop.example", 30, 0).into_iter().map(unmarked).collect();
@@ -762,17 +870,16 @@ mod tests {
     #[test]
     fn a_card_alert_from_an_automated_address_is_listed() {
         let r = bank_alert(&[]);
-        assert_eq!(listed(&r), ["alerts@bank.example"]);
-        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
-        assert_eq!(listed(&bank_alert(&[|m| m.subject = "Hello".into()])).len(), 0, "nothing says it matters");
+        assert_eq!(placed(&r), [("urgent", Some(CRITICAL))]);
+        assert_eq!(placed(&bank_alert(&[|m| m.subject = "Hello".into()])), [], "nothing says it matters");
     }
 
     #[test]
     fn a_delivery_update_that_also_needs_her_is_listed() {
         let r = bank_alert(&[|m| (m.subject, m.preview) = ("Hello".into(), "The payment for your order was declined.".into())]);
-        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
+        assert_eq!(placed(&r), [("urgent", Some(CRITICAL))]);
         let r = bank_alert(&[|m| (m.subject, m.preview) = ("Hello".into(), "Action needed: your package is held.".into())]);
-        assert_eq!(r.read_check[0].topic, Some("an account or password"));
+        assert_eq!(placed(&r), [("service", Some("an account or password"))]);
     }
 
     #[test]
@@ -781,9 +888,7 @@ mod tests {
             m.subject = "A message about your card".into();
             m.preview = "A payment was declined.".into();
         }
-        let r = bank_alert(&[vague]);
-        assert_eq!(listed(&r), ["alerts@bank.example"]);
-        assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"));
+        assert_eq!(placed(&bank_alert(&[vague])), [("urgent", Some(CRITICAL))]);
         let others: [fn(&mut Message); 6] = [
             |m| m.preview = "Your package is on its way.".into(),
             |m| m.bulk = true,
@@ -794,8 +899,114 @@ mod tests {
         ];
         for (i, change) in others.iter().enumerate() {
             let r = bank_alert(&[vague, *change]);
-            assert!(listed(&r).is_empty(), "case {i}");
+            assert!(placed(&r).is_empty(), "case {i}");
         }
+    }
+
+    #[test]
+    fn critical_events_are_told_from_ordinary_notices() {
+        let critical = |subject: &str| is_critical(&Message { subject: subject.into(), ..Default::default() });
+        for subject in [
+            "Unexpected login to your account", "New sign-in from Chrome", "Suspicious log in attempt", "Your password was changed", "Reset your password",
+            "Your card ending in 1234 has been locked", "We've temporarily suspended your account", "Card declined", "Suspected fraud on your account",
+            "Critical vulnerability in your server", "[site] High severity vulnerability found", "Your API key was exposed", "Notice of data breach",
+        ] {
+            assert!(critical(subject), "{subject}");
+        }
+        for subject in [
+            "Your verification code is 123456", "Your statement is ready", "Action required: update your address", "Your account is ready", "Your new card is on its way",
+            "Unlocked: a new savings account", "Save on a new device", "Your password expires in 30 days", "High demand for flights",
+        ] {
+            assert!(!critical(subject), "{subject}");
+        }
+        let written_up = |from: &str| is_critical(&Message { subject: "Critical vulnerability in a popular library".into(), bulk: true, ..promo(from, 1) });
+        assert!(written_up("notifications@host.example") && !written_up("weekly@security-news.example"));
+    }
+
+    #[test]
+    fn an_alert_is_put_first_only_if_its_sender_checks_out() {
+        const PASS: Auth = Auth::Pass;
+        let alert = |from: &str, auth| Message { auth, subject: "Unexpected login to your account".into(), preview: String::new(), ..unmarked(promo(from, 1)) };
+        let place = |m: Message, earlier: i64, contact: bool| {
+            let kept = (0..earlier).map(|i| Message { auth: PASS, ..promo(&m.from_email, 40 + i) }).collect::<Vec<_>>();
+            let mut mb = mailbox(kept);
+            if contact {
+                mb.people.contacts.insert(m.from_email.clone());
+            }
+            mb.messages.push(m);
+            placed(&analyze(&mb, now(), false)).first().map(|(list, _)| *list)
+        };
+        const HOST: &str = "support@host.example";
+        assert_eq!(place(alert(HOST, PASS), 3, false), Some("urgent"), "a history");
+        assert_eq!(place(alert(HOST, PASS), 0, true), Some("urgent"), "a contact");
+        assert_eq!(place(alert("no-reply@accounts.google.com", PASS), 0, false), Some("urgent"), "a listed company");
+        assert_eq!(place(alert("no-reply@ssa.gov", PASS), 0, false), Some("urgent"), "a government office");
+
+        assert_eq!(place(alert(HOST, PASS), 0, false), Some("check"), "a stranger");
+        assert_eq!(place(alert(HOST, PASS), 2, false), Some("check"), "too little history");
+        assert_eq!(place(alert(HOST, Auth::Missing), 3, false), Some("check"), "not confirmed");
+        assert_eq!(place(alert(HOST, Auth::Missing), 0, true), Some("check"), "a contact, not confirmed");
+        assert_eq!(place(alert(HOST, Auth::Fail), 0, true), Some("scam"), "forged");
+        assert_eq!(place(alert("maria@host.example", PASS), 3, false), Some("check"), "a person at a company she uses");
+        assert_eq!(place(alert(FRIEND, PASS), 0, true), Some("known"), "a friend");
+        assert_eq!(place(Message { cleared: true, ..alert(HOST, PASS) }, 3, false), Some("check"), "once suspected");
+        let tricky = Message { body: Some(Body { aimed_at_ai: true, ..Default::default() }), ..alert(HOST, PASS) };
+        assert_eq!(place(tricky.clone(), 3, false), Some("check"), "instructs an AI");
+        assert_eq!(place(tricky, 0, true), Some("check"), "a contact who instructs an AI");
+        let phishing = Message { body: Some(Body { password_box: true, ..Default::default() }), ..alert(HOST, PASS) };
+        assert_eq!(place(phishing, 3, false), Some("scam"), "asks for a password");
+    }
+
+    #[test]
+    fn organizations_are_kept_apart_from_people() {
+        let mail = |from: &str| Message { auth: Auth::Pass, unread: true, subject: "Your receipt".into(), preview: String::new(), ..promo(from, 1) };
+        let letter = |from: &str| Message { bulk: false, subject: "Dinner".into(), ..mail(from) };
+        let place = |m: Message, know: fn(&mut People, String) -> bool| {
+            let mut mb = mailbox(vec![m.clone()]);
+            know(&mut mb.people, m.from_email);
+            placed(&analyze(&mb, now(), false)).first().map(|(list, _)| *list)
+        };
+        let contact: fn(&mut People, String) -> bool = |p, e| p.contacts.insert(e);
+        let written: fn(&mut People, String) -> bool = |p, e| p.written_to.insert(e);
+        let marked: fn(&mut People, String) -> bool = |p, e| p.marked.insert(e);
+        for know in [contact, written, marked] {
+            assert_eq!(place(mail("billing@host.example"), know), Some("service"));
+            assert_eq!(place(letter(FRIEND), know), Some("known"));
+            assert_eq!(place(mail("ann@gmail.com"), know), Some("known"), "a list at a personal provider");
+        }
+        assert_eq!(place(mail(FRIEND), contact), Some("known"), "a contact who writes through a list");
+        assert_eq!(place(mail("host@host.example"), marked), Some("service"), "a company marked as known");
+    }
+
+    #[test]
+    fn a_service_needs_a_history_and_no_sign() {
+        let with = |earlier: i64, change: fn(&mut Message)| {
+            let mut bill = Message { auth: Auth::Pass, subject: "Your receipt".into(), preview: String::new(), ..unmarked(promo("billing@host.example", 1)) };
+            change(&mut bill);
+            let kept = (0..earlier).map(|i| Message { auth: Auth::Pass, ..promo("news@host.example", 40 + i) });
+            analyze(&mailbox(kept.chain([bill]).collect()), now(), false)
+        };
+        let r = with(3, |_| ());
+        assert_eq!(placed(&r), [("service", Some("a bill, payment or bank account"))]);
+        assert_eq!(r.read_services[0].reasons, ["May be about a bill, payment or bank account", HISTORY]);
+        assert!(r.read_services[0].can_mark && r.read_services[0].can_file && r.read_services[0].can_set_aside);
+        let place = |r: Report| placed(&r)[0].0;
+        assert_eq!(place(with(2, |_| ())), "check", "too little history");
+        assert_eq!(place(with(3, |m| m.auth = Auth::Missing)), "check", "not confirmed");
+        assert_eq!(place(with(3, |m| m.hidden_text = true)), "check", "one sign");
+        assert_eq!(place(with(3, |m| m.from_email = "maria@host.example".into())), "check", "a person there");
+        let done = with(3, |m| m.set_aside = Some(SetAside::Done));
+        assert!(done.read_services.is_empty() && done.set_aside.len() == 1);
+    }
+
+    #[test]
+    fn contacts_are_the_last_to_be_left_out() {
+        let mut messages: Vec<_> = (0..MAX_REVIEW_ITEMS).map(|i| Message { id: i.to_string(), ..unmarked(promo("bo@home.example", 1)) }).collect();
+        messages.push(Message { received_at: now() - Duration::days(30), ..from_friend() });
+        let mut mb = knowing_friend(messages);
+        mb.people.written_to.insert("bo@home.example".into());
+        let r = analyze(&mb, now(), false);
+        assert_eq!((r.read_known.len(), r.read_known[0].contact, r.read_known[1].contact), (MAX_REVIEW_ITEMS, true, false));
     }
 
     #[test]

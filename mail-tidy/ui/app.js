@@ -171,7 +171,10 @@ function samples(list) {
 
 /* Each color comes with words, for anyone who can't tell the colors apart. */
 const TONES = {
+  contact: { tone: "keep", label: "Looks real" },
   known: { tone: "keep", label: "Looks real" },
+  urgent: { tone: "unsure", label: "Act soon" },
+  service: { tone: "aside", label: "Service you use" },
   rescue: { tone: "keep", label: "Looks real" },
   check: { tone: "unsure", label: "Not sure" },
   done: { tone: "aside", label: "Done" },
@@ -237,10 +240,10 @@ function headersOf(item) {
     ...(typeof found === "string" ? [el("p", {}, found)] : found.map(({ name, value }) => el("p", {}, el("b", {}, `${name}: `), value))));
 }
 
-/* An AI caution or a malicious site takes away the green, but nothing here adds any. */
+/* An AI caution or a malicious site takes away the green and the neutral color, but nothing here adds any. */
+const DOUBTFUL_LATER = ["contact", "known", "urgent", "service", "rescue"];
 function toneOf(item, kind) {
-  const malicious = item.site_checks.some((c) => c.finding === "malicious");
-  return (malicious || item.ai?.cautions.length) && ["known", "rescue"].includes(kind) ? { tone: "unsure", label: "Look carefully" } : TONES[kind];
+  return inDoubt(item) && DOUBTFUL_LATER.includes(kind) ? { tone: "unsure", label: "Look carefully" } : TONES[kind];
 }
 
 function readItem(item, kind) {
@@ -278,21 +281,37 @@ function whatChanges(item) {
 
 /* The dashboard: every message that may be real, one line each, with the chosen one beside them. */
 const REVIEW = [
-  { kind: "known", list: "read_known", title: "People you know",
+  { kind: "contact", list: "read_known", only: (item) => item.contact, title: "Your contacts",
     advice: () => "" },
+  { kind: "known", list: "read_known", only: (item) => !item.contact, title: "Others you know",
+    advice: () => "" },
+  { kind: "urgent", list: "read_urgent", title: "Act soon",
+    advice: () => "The sender's address checks out, but scams copy alerts like this one. Don't use its links. Open the company's app, type its web address yourself, or call the number on your card or bill." },
   { kind: "rescue", list: "spam_rescues", title: "Found in Spam",
     advice: (item) => (mailName(accountOf(item)) === "Gmail"
       ? "This looks genuine. To rescue it, open it in Gmail and choose Not spam. Gmail deletes spam after 30 days."
       : "This looks genuine. To rescue it, open it in Fastmail and choose Not spam.") },
   { kind: "check", list: "read_check", title: "Not sure",
     advice: () => "This may matter, but look carefully. If it asks for money, a password or a quick decision, don't use its links. Go to the company's website or call them." },
+  { kind: "service", list: "read_services", title: "Services you use",
+    advice: () => "If it asks for money or a password, don't use its links. Go to the company's website yourself." },
 ];
 const ASIDE = "set_aside";
 const keyOf = (item) => `${item.account} ${item.id || `${item.from_email} ${item.received_at} ${item.subject}`}`;
-const toReview = () => REVIEW.flatMap(({ kind, list }) => report[list].map((item) => ({ item, kind })));
+/* What the AI says needs the person goes right below the contacts, whoever sent it. Only its
+   place changes: `kind` still decides its color, badge and advice, because a scammer can write
+   something that seems to need an answer. If there is any doubt about it, it stays where it was. */
+const NEEDS_YOU = "needs";
+const inDoubt = (item) => item.ai?.cautions.length > 0 || item.site_checks.some((c) => c.finding === "malicious");
+const groupOf = (item, kind) => (kind !== "contact" && item.ai?.importance === "act" && !inDoubt(item) ? NEEDS_YOU : kind);
+const GROUPS = REVIEW.flatMap(({ kind, title }) => [{ id: kind, title }, ...(kind === "contact" ? [{ id: NEEDS_YOU, title: "Needs you" }] : [])]);
+function toReview() {
+  const all = REVIEW.flatMap(({ kind, list, only = () => true }) => report[list].filter(only).map((item) => ({ item, kind, group: groupOf(item, kind) })));
+  return GROUPS.flatMap(({ id }) => all.filter((m) => m.group === id));
+}
 const setAsideMail = () => report[ASIDE].map((item) => ({ item, kind: item.set_aside.state }));
 
-/* Which messages the list shows: "all", a kind from REVIEW, an account's id, or ASIDE. */
+/* Which messages the list shows: "all", an id from GROUPS, an account's id, or ASIDE. */
 let filter = "all";
 /* The chosen message, and its place in the list, which the next one takes when it leaves. */
 let selected = { key: "", at: 0 };
@@ -464,9 +483,9 @@ function summary(all) {
 
 /* Every filter, with what it lets through. */
 function filters(all) {
-  const kinds = REVIEW.map(({ kind, title }) => ({ id: kind, title, mail: all.filter((m) => m.kind === kind) }));
+  const groups = GROUPS.map(({ id, title }) => ({ id, title, mail: all.filter((m) => m.group === id) }));
   const accounts = hasSeveral() ? report.accounts.map((a) => ({ id: a.id, title: a.address, mail: all.filter((m) => m.item.account === a.id) })) : [];
-  return [{ id: "all", title: "All", mail: all }, ...kinds, ...accounts, { id: ASIDE, title: "Cleared", mail: setAsideMail() }];
+  return [{ id: "all", title: "All", mail: all }, ...groups, ...accounts, { id: ASIDE, title: "Cleared", mail: setAsideMail() }];
 }
 
 function choose(mail, at) {
@@ -476,14 +495,14 @@ function choose(mail, at) {
 }
 
 function reviewList(mail) {
-  const row = ({ item, kind }, at) => el("li", {}, el("button", {
+  const row = ({ item, kind, group }, at) => el("li", {}, el("button", {
     class: `mail-row tone-${toneOf(item, kind).tone}`, "aria-current": String(keyOf(item) === selected.key), "data-focus": `row ${keyOf(item)}`,
     onclick: () => choose(mail, at),
   }, el("span", { class: "name" }, item.from_name || item.from_email), el("span", { class: "when" }, day(item.received_at)),
-  el("span", { class: "about" }, item.ai?.importance === "act" ? el("span", { class: "needs" }, "Needs you: ") : null, item.subject || "(no subject)")));
+  el("span", { class: "about" }, item.ai?.importance === "act" && group !== NEEDS_YOU ? el("span", { class: "needs" }, "Needs you: ") : null, item.subject || "(no subject)")));
   const rows = mail.map(row);
   const titles = filter === ASIDE ? [["Cleared", rows]]
-    : REVIEW.map(({ kind, title }) => [title, rows.filter((_, at) => mail[at].kind === kind)]);
+    : GROUPS.map(({ id, title }) => [title, rows.filter((_, at) => mail[at].group === id)]);
   const step = { ArrowDown: 1, ArrowUp: -1 };
   return el("div", { class: "mail-list", "data-scroll": `list ${filter}`, onkeydown: (event) => {
     const at = selected.at + step[event.key];
@@ -533,7 +552,7 @@ function scamView() {
       ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."
       : "That doesn't prove every message is safe. If one asks for money, a password or a quick decision, check with the company or person first."),
     cards(suspicious.map((i) => readItem(i, "scam"))),
-    ...markedSenders("Senders you marked as known", "Their mail is listed with people you know, and is never suggested for deletion.", report.marked_known, "known"),
+    ...markedSenders("Senders you marked as known", "Their mail is listed under Others you know, or under Services you use if a company sent it. It is never suggested for deletion.", report.marked_known, "known"),
     ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"),
   ];
 }

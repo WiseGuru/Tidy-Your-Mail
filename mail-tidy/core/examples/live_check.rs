@@ -116,13 +116,18 @@ fn print_counts(mailbox: &Mailbox) {
     );
 
     let report = analyze(mailbox, chrono::Utc::now(), false);
-    println!("To read, to check:    {}, {}", report.read_known.len(), report.read_check.len());
+    let contacts = report.read_known.iter().filter(|i| i.contact).count();
+    println!("Contacts, others:     {}, {}", contacts, report.read_known.len() - contacts);
+    println!("Act soon, services:   {}, {}", report.read_urgent.len(), report.read_services.len());
+    println!("Not sure:             {}", report.read_check.len());
     println!("Possible scams:       {} listed, {} texts read", report.read_suspicious.len(), count(|m| m.body.is_some()));
     println!("Real mail in Spam:    {}", report.spam_rescues.len());
     println!("Looks like spam:      {}", report.likely_spam.len());
-    let address = [&report.read_known, &report.read_check, &report.spam_rescues].into_iter().flatten().find_map(|i| i.web_address.as_deref());
+    let address = [&report.read_known, &report.read_urgent, &report.read_services, &report.read_check, &report.spam_rescues].into_iter().flatten().find_map(|i| i.web_address.as_deref());
     println!("Web address shape:    {}", address.map_or("nothing listed to open".into(), without_ids));
     println!("Could go, rules:      {}, {}", report.delete_groups.len(), report.rules.len());
+    print_reasons("Act soon", &report.read_urgent);
+    print_reasons("Services you use", &report.read_services);
     print_reasons("Not sure", &report.read_check);
     print_reasons("Possible scams", &report.read_suspicious);
     print_reasons("Looks like spam", &report.likely_spam);

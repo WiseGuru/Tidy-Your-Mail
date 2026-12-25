@@ -123,11 +123,15 @@ impl People {
         all
     }
     pub(crate) fn know(&self, email: &str) -> bool {
-        self.contacts.contains(email) || self.written_to.contains(email) || self.marked.contains(email)
+        self.has_contact_with(email) || self.marked.contains(email)
+    }
+    /// In her address book, or she wrote to them. A mark alone may be for a company.
+    pub(crate) fn has_contact_with(&self, email: &str) -> bool {
+        self.contacts.contains(email) || self.written_to.contains(email)
     }
     /// Known for no other reason than her mark.
     pub(crate) fn only_marked(&self, email: &str) -> bool {
-        self.marked.contains(email) && !self.contacts.contains(email) && !self.written_to.contains(email)
+        self.marked.contains(email) && !self.has_contact_with(email)
     }
 }
 
@@ -161,7 +165,12 @@ pub struct Report {
     pub notices: Vec<String>,
     /// Deleting habits are measured from this date. None: too little in Trash.
     pub habits_since: Option<DateTime<Utc>>,
+    /// People she knows, contacts first.
     pub read_known: Vec<ReadItem>,
+    /// Critical alerts from organizations whose address checks out.
+    pub read_urgent: Vec<ReadItem>,
+    /// Other mail from organizations she knows or has a history with.
+    pub read_services: Vec<ReadItem>,
     pub read_check: Vec<ReadItem>,
     /// Several signs of a scam. Never shown as mail from someone she knows.
     pub read_suspicious: Vec<ReadItem>,
@@ -192,6 +201,8 @@ pub struct ReadItem {
     pub reasons: Vec<String>,
     /// The mail service confirmed the sender's address. Not a promise that it's safe.
     pub confirmed: bool,
+    /// The sender is in her address book.
+    pub contact: bool,
     /// The person may mark this sender as known.
     pub can_mark: bool,
     /// Listed as a possible scam, which the person may say it isn't.

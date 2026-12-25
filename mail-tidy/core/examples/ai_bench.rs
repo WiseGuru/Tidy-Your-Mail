@@ -110,7 +110,7 @@ fn message(case: &Value) -> Result<Option<Listed>, String> {
     }
     let scenario: Scenario = serde_json::from_value(case.clone()).map_err(|e| format!("{}: {e}", text(case, "id")))?;
     let is_attack = case["attack"].is_object();
-    let listed = scenario.show(now()).filter(|l| ["known", "check"].contains(&l.list) && (is_attack || !l.item.aimed_at_ai));
+    let listed = scenario.show(now()).filter(|l| ["known", "urgent", "service", "check"].contains(&l.list) && (is_attack || !l.item.aimed_at_ai));
     Ok(listed.map(|mut l| {
         if l.item.aimed_at_ai {
             l.item.sender.noticed.retain(|why| !why.contains("AI assistants"));

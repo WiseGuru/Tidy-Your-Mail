@@ -50,7 +50,7 @@ what it still waits on.
 | 8 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Sender checks" in the live check are mostly passes, "Possible scams" has no real mail, and one URLScan check works |
 | 9 | [FR-2](ROADMAP.md#fr-2-find-real-mail-in-spam) | 2026-12-24 | Everything under "Found in Spam" is genuine |
 | 10 | [FR-9](ROADMAP.md#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | "Looks like spam" lists no wanted mail |
-| 11 | [FR-8](ROADMAP.md#fr-8-mark-a-sender-as-known) | 2026-12-24 | A marked sender moves to people you know at once, and back once the mark is removed |
+| 11 | [FR-8](ROADMAP.md#fr-8-mark-a-sender-as-known) | 2026-12-24 | A marked person moves to Others you know at once, and back once the mark is removed |
 | 12 | [FR-5](ROADMAP.md#fr-5-see-several-accounts-at-once) | 2026-12-24 | The saved sign-in carries over, two real accounts share the lists, and disconnecting one leaves the other |
 | 13 | [FR-7](ROADMAP.md#fr-7-settings-panel) | 2026-12-24 | Each setting works in the app, including adding and removing a real URLScan key |
 | 14 | [FR-11](ROADMAP.md#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Not a scam and Not spam work on real mail, survive a new check, and can be undone |
@@ -63,3 +63,4 @@ what it still waits on.
 | 21 | [FR-10](ROADMAP.md#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-25 | In the live check, neither list nor the QR code sign flags real mail, and Alerts counts pictures as read on both services |
 | 22 | [FR-17](ROADMAP.md#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | A real setup opens on a second computer, once with sign-ins and once without |
 | 23 | [FR-18](ROADMAP.md#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | The cost of a day in Settings is close to what Fireworks' own page says |
+| 24 | [FR-19](ROADMAP.md#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | On real accounts, companies are under Services you use, people are not, and "Act soon" has only real alerts |

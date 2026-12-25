@@ -131,7 +131,7 @@ If a suspicious message links to a site the app can't vouch for, you can ask [UR
 An AI model can read the messages under "Read these" and add to each one:
 
 - a one-line summary
-- what kind of message it is, and whether it needs you. Those that do come first in their group
+- what kind of message it is, and whether it needs you. Those that do go in a group of their own, right below your contacts
 - a folder to file it in, if you [set up folders](#file-and-mark-mail). You still press the button
 - a caution, if something about it looks wrong, or if it has instructions for AI assistants in it
 
@@ -190,7 +190,7 @@ The pages fill the window. In a narrow one, or with large text, the chosen messa
 "Read these" opens first. It lists recent unread mail that may be real, one line for each message, with the chosen one beside the list or under it. The Up and Down keys move through it.
 
 - **At the top** is how many messages wait, how old the oldest is and what they may be about. The app works this out with fixed rules, also when an AI model helps. Press a button there to see only one group, or one account.
-- **People you know** comes first, then **Found in Spam**, then **Not sure**. [How it decides](#how-it-decides) says what goes where.
+- **The groups** are Your contacts, Needs you, Others you know, Act soon, Found in Spam, Not sure and Services you use, in that order. Mail from people comes before notices from companies. [How it decides](#how-it-decides) says what goes where.
 - **Done** takes a message off the list. **Later** hides it until tomorrow. The next message takes its place, and Undo brings the last one back.
 - **Mark as read** and **File** are there if you [allow them](#file-and-mark-mail). Mark as read takes the place of Done.
 - **Cleared** lists what you took off the list, with a button to put each one back.
@@ -227,7 +227,8 @@ Stop changes deletes the second sign-in from this computer. To end it completely
 | Color | On mail to read | Under "Could go" |
 | --- | --- | --- |
 | Green | Looks real: from someone you know, or real mail found in Spam | You marked it Keep |
-| Yellow | Not sure: look at it carefully | Not sure: you delete it sometimes, or there's just a lot of it. Also mail that looks like spam |
+| Yellow | Not sure: look at it carefully. Also Act soon: an alert that can't wait | Not sure: you delete it sometimes, or there's just a lot of it. Also mail that looks like spam |
+| Blue | A service you use | |
 | Red | Possible scam, on a page of its own | Likely trash: you usually delete it, or you marked it Trash |
 
 Under "Could go", mark each sender Trash or Keep. To mark several at once, tick their boxes, or Select all, and use the buttons in the bar at the top. Click a sender's marked button again to clear it. These marks are saved on this computer and decide which rules are suggested. They don't delete or move any mail.
@@ -252,11 +253,30 @@ The thresholds are at the top of `core/src/analyze.rs`.
 
 Mail from personal providers such as gmail.com never counts unless it is marked. Neither does an unmarked message from an address that usually marks its mail, because that is more likely a receipt or an answer.
 
-**Not sure.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, a card payment, an order or an account. If the sender didn't mark it as list mail and the mail service confirmed the address, the first lines count too, but not for orders and deliveries, because most of those updates need nothing from you. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
+**People you know.** Your contacts are the people in your address book. Others you know are those you wrote to or marked as known.
 
-**Marking a sender as known.** Under "Not sure" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed with people you know, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Not sure" with a warning that someone could be using their address. Remove a mark at the bottom of "Possible scams".
+**Services you use.** Notices from companies and other organizations, kept apart so that they don't crowd out mail from people. A message is here if it comes from one of these:
 
-**Not a scam.** If you're sure a message under "Possible scams" is real, press Not a scam. It moves to "Not sure", or to people you know, with a button to undo it. If the mail service confirmed the address, later mail from it isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If the address wasn't confirmed, only that one message is cleared, because someone could be using the address.
+- Someone you know, if the address is a role such as `billing@`, `support@` or `noreply@`. That includes addresses in your contacts. A sender you only marked as known also counts if its mail looks like mailing list mail.
+- A sender you have a history with: three or more confirmed messages from that company that you opened and kept, the oldest at least 30 days old. The message itself must be confirmed and show no sign of a scam.
+
+A person who writes from their own address at such a company isn't a service.
+
+**Act soon.** Alerts from organizations about something that can't wait: an unexpected or new sign-in, a changed or reset password, a locked card or account, a declined payment, suspected fraud, a data breach, or a high or critical vulnerability. Scams copy these alerts, so one is here only if all of this is true:
+
+- The mail service confirmed the address.
+- You know the sender or have a history with it, or the address belongs to a government office or a company on the app's list.
+- The message shows no sign of a scam. Urgent wording is allowed from a government office or a listed company.
+
+Any other alert stays under "Not sure" or "Possible scams". Even here, don't use the links in the message. Open the company's app or type its web address yourself.
+
+**Needs you.** With [an AI model](#let-an-ai-model-help), messages that it thinks need something from you, whichever group they would be in otherwise. Mail from your contacts stays with your contacts, with those that need you first. Each message keeps its own color and advice, so a yellow one here is as uncertain as under "Not sure". A message that the AI is cautious about, or that links to a site URLScan calls malicious, isn't moved here.
+
+**Not sure.** Unread mail from people the app doesn't recognize. Mail that may be personal comes first. Mailing list mail is there only if its subject mentions something like a bill, a card payment, an order, an account or a security problem. If the sender didn't mark it as list mail and the mail service confirmed the address, the first lines count too, but not for orders and deliveries, because most of those updates need nothing from you. If the mail service confirmed the sender's address, the message says so; that doesn't prove it's safe, because scammers can have real addresses too.
+
+**Marking a sender as known.** Under "Not sure" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed under Others you know, or under Services you use if a company sent it, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Not sure" with a warning that someone could be using their address. Remove a mark at the bottom of "Possible scams".
+
+**Not a scam.** If you're sure a message under "Possible scams" is real, press Not a scam. It moves to "Not sure", or to the group for that sender if you know them, with a button to undo it. If the mail service confirmed the address, later mail from it isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If the address wasn't confirmed, only that one message is cleared, because someone could be using the address.
 
 **Not spam.** Press Not spam under "Looks like spam", and that address is never listed there again. Its mail is still checked for scams.
 
