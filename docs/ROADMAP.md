@@ -106,13 +106,13 @@ Every Request link points into [closed/](closed/), where the section lives now.
 
 | # | Report | Reported | State |
 |---|--------|----------|-------|
-| TR-2 | [A real bank alert isn't listed](#tr-2-a-real-bank-alert-isnt-listed) | 2026-12-24 | Reproduced with invented mail; how much real mail it hides is unknown |
 
 ## Triage requests, closed: diagnosed
 
 | # | Report | Reported | Outcome | Closed | Version |
 |---|--------|----------|---------|--------|---------|
 | TR-1 | [Real mail from known organizations is listed as doubtful](closed/tr-1.md) | 2026-12-24 | Fixed | 2026-12-24 | 0.3.0 |
+| TR-2 | [A real bank alert isn't listed](closed/tr-2.md) | 2026-12-24 | Fixed | 2026-12-25 | 0.3.0 |
 
 ## Security findings, open: exposed or unmitigated
 
@@ -401,17 +401,3 @@ Why it works as it does:
 - **A clean result changes nothing**, and the model isn't told of it. Scam pages can hide from scanners, so it could only lower suspicion wrongly.
 - **Mail that instructs an AI gets no lookup.**
 - **A caution from the AI also offers the person a check** of the message's sites. The rules alone offered one only where they had doubts of their own.
-
-## TR-2: A real bank alert isn't listed
-
-A genuine alert, "Did you make this purchase?", from a bank's `alerts@` address with 60 earlier messages, shows up nowhere in the app. The person has to act on such a message, so hiding it matters more than most mistakes.
-
-**Seen** on 2026-12-24 while testing invented mail for [FR-15](#fr-15-let-an-ai-model-read-listed-mail). Adding "Security alert:" to the subject makes the same message appear under "Not sure".
-
-**What is known.** The address counts as automated, because it is a role address that has sent three or more messages. `reading_lists` in `analyze.rs` then lists the message only if its subject has a phrase from `SENSITIVE`, and this one has none. The text isn't considered, because advertising mentions the same things in passing.
-
-**What to find out:**
-
-- How much real mail this hides, and of what kind. Count by sender and reason, without showing any of it.
-- Which evidence would list such mail without letting advertising in. Ideas: more phrases for card and fraud alerts, or looking at the text when the sender check passed and the person has kept earlier mail from the address.
-- Whether an AI model should see automated mail that isn't listed. That sends it more mail, so it is the owner's decision.
