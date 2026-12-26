@@ -1,8 +1,9 @@
 //! Changes to mail that the person asked for: filing one message into a folder,
-//! and marking one as read. The rules are here, once for both services. How each
-//! service is asked is in `jmap` and `gmail`, which can make no other change.
+//! and marking one as read. The rules are here, once for every service. How each
+//! service is asked is in `jmap`, `gmail` and `icloud`, which can make no other change.
 //!
-//! Off for every account until the person allows it with a second sign-in.
+//! Off for every account until the person allows it. Fastmail and Gmail need a
+//! second sign-in for it.
 
 use crate::accounts::{delete, Account, Store};
 use crate::review::SetAside;
@@ -234,7 +235,7 @@ pub struct Topic {
 /// What she set up for one account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Filing {
-    /// She gave the app a sign-in that can change this account's mail.
+    /// She let the app change this account's mail.
     pub allowed: bool,
     pub topics: Vec<Topic>,
     /// The topic each sender's mail last went to, by address.
@@ -335,7 +336,8 @@ pub trait Service: Send {
     fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String>;
     /// Makes a folder inside another and returns its id.
     fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, String>;
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<(), String>;
+    /// Returns the message's new id, where moving one changes it.
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String>;
     fn set_read(&mut self, message: &str, read: bool) -> Result<(), String>;
 }
 
@@ -487,11 +489,11 @@ mod tests {
             self.folders.push(plain_folder(&id, Some(parent), name));
             Ok(id)
         }
-        fn relocate(&mut self, _: &str, add: &[String], remove: &[String]) -> Result<(), String> {
+        fn relocate(&mut self, _: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
             self.changes.push(format!("add {add:?} remove {remove:?}"));
             self.here.retain(|h| !remove.contains(h));
             self.here.extend(add.iter().cloned());
-            Ok(())
+            Ok(None)
         }
         fn set_read(&mut self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()

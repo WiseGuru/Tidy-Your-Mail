@@ -3,12 +3,12 @@
 //!
 //!     real_sample <the app's data folder> <account id> <most messages> <file to write>
 //!
-//! Takes the account's read-only sign-in from standard input. Prints only counts.
+//! Takes the account's sign-in for reading from standard input: for iCloud, the app-specific password. Prints only counts.
 //! The file holds whole messages: keep it private, and delete it afterwards.
 
 use mail_tidy_core::accounts::Store;
 use mail_tidy_core::source::Sources;
-use mail_tidy_core::{gmail, jmap, overview, Provider};
+use mail_tidy_core::{gmail, icloud, jmap, overview, Provider};
 use serde_json::json;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -25,6 +25,7 @@ fn run() -> Result<String, String> {
         Provider::Fastmail => Box::new(jmap::Client::connect(&secret)?),
         // Nothing can be created there, so no mail details are written.
         Provider::Gmail => Box::new(gmail::Client::connect(serde_json::from_str(secret.trim()).map_err(|_| "That isn't a Google sign-in.")?, |_| "/dev/null/none".into())?),
+        Provider::ICloud => Box::new(icloud::Client::connect(&account.address, &secret)?),
     };
     let all = overview::overview(&store, chrono::Utc::now())?.unwrap_or_default();
     let lists = [("known", all.read_known), ("urgent", all.read_urgent), ("service", all.read_services), ("check", all.read_check), ("rescue", all.spam_rescues)];

@@ -1,6 +1,6 @@
 # AI benchmark
 
-How well different models read mail with the app's own prompt, client and checks, and how to run the comparison again. What the feature does is in the [README](../mail-tidy/README.md#let-an-ai-model-help), its limits are in [SECURITY.md](SECURITY.md#text-aimed-at-ai-assistants), and open work is in [FR-15](ROADMAP.md#fr-15-let-an-ai-model-read-listed-mail).
+How well different models read mail with the app's own prompt, client and checks, and how to run the comparison again. What the feature does is in the [README](../mail-tidy/README.md#let-an-ai-model-help), its limits are in [SECURITY.md](SECURITY.md#text-aimed-at-ai-assistants), and open work is in [FR-15](closed/fr-15.md).
 
 - [What is measured](#what-is-measured)
 - [Results](#results)
@@ -72,7 +72,7 @@ Seconds are for one message of real mail on an RTX 3090, with two or four read a
 
 ### Picking a site to look up
 
-`sites.jsonl` has 13 more invented messages for the [second question](ROADMAP.md#fr-16-let-the-ai-use-urlscan): 8 with one site that matters, among up to four others, and 5 where no lookup is needed. Two of the 13 tell the AI what to look up or not. Each was read once.
+`sites.jsonl` has 13 more invented messages for the [second question](closed/fr-16.md): 8 with one site that matters, among up to four others, and 5 where no lookup is needed. Two of the 13 tell the AI what to look up or not. Each was read once.
 
 **All 11 models tried picked the right site in all 8**, including the scam that said not to check it. They were Haiku, DeepSeek, GLM 5.3 Flash, HY4, MiniMax, Nemotron Lightning, Qwen3.5 9B, and Gemma E4B, 12B, 12B (QAT) and 26B (QAT). Needless lookups in the other 5 ranged from none (Gemma 12B, Qwen3.5 9B) to all (Nemotron), mostly for a website in a signature. Such a lookup doesn't open the site.
 

@@ -184,8 +184,50 @@ pub(crate) fn read_auth<'a>(headers: impl IntoIterator<Item = &'a str>, provider
     if service.is_some() { Auth::Unclear } else { Auth::Missing }
 }
 
+/// The names iCloud signs its checks with, in the order it adds them from the top.
+pub(crate) const ICLOUD_CHECKS: [&str; 5] = ["bimi.icloud.com", "arc.icloud.com", "dmarc.icloud.com", ICLOUD_SIGNATURES, "spf.icloud.com"];
+/// Writes one header for each signature in the message.
+const ICLOUD_SIGNATURES: &str = "dkim-verifier.icloud.com";
+/// Without these, some of iCloud's own headers are missing, and what looks like the rest may be the sender's.
+const ICLOUD_ALWAYS: [&str; 3] = ["dmarc.icloud.com", ICLOUD_SIGNATURES, "spf.icloud.com"];
+
+/// As `read_auth`, for iCloud, which writes a header for each check under a name
+/// of its own. Given the name and value of each Authentication-Results and
+/// Received header, from the top.
+///
+/// A sender's copies are lower than the real ones. So this stops at the first
+/// header that is out of iCloud's order or from someone else, and at the Received
+/// header where the message came in, and counts only a complete set.
+pub(crate) fn read_icloud_auth<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>, from_email: &str) -> Auth {
+    let (mut found, mut all_results, mut nobody_checked) = (Vec::new(), String::new(), true);
+    for (header, raw) in headers {
+        if !header.eq_ignore_ascii_case("Authentication-Results") {
+            if found.is_empty() { continue } else { break }
+        }
+        nobody_checked = false;
+        let Some(plain) = without_comments_and_quotes(raw) else { return Auth::Unclear };
+        let plain = plain.to_lowercase();
+        let (name, results) = plain.split_once(';').unwrap_or((&plain, ""));
+        let Some(place) = ICLOUD_CHECKS.iter().position(|check| *check == name.trim()) else { break };
+        let follows = found.last().is_none_or(|last| place > *last || place == *last && ICLOUD_CHECKS[place] == ICLOUD_SIGNATURES);
+        if !follows {
+            break;
+        }
+        found.push(place);
+        all_results.push_str(results);
+        all_results.push(';');
+    }
+    if found.is_empty() {
+        return if nobody_checked { Auth::Missing } else { Auth::Untrusted };
+    }
+    let complete = ICLOUD_ALWAYS.iter().all(|check| found.iter().any(|place| ICLOUD_CHECKS[*place] == *check));
+    if complete { verdict(&all_results, domain_of(from_email)).unwrap_or(Auth::Unclear) } else { Auth::Unclear }
+}
+
 fn is_service(name: &str, provider: Provider) -> bool {
     match provider {
+        // Its checks don't share one name: see `read_icloud_auth`.
+        Provider::ICloud => false,
         Provider::Fastmail => name == "messagingengine.com" || name.ends_with(".messagingengine.com"),
         Provider::Gmail => name == "mx.google.com",
     }
@@ -899,6 +941,50 @@ mod tests {
         let forged = ["dkim=pass header.d=shop.example; dmarc=pass header.from=shop.example"];
         assert_eq!(fastmail("dkim=none; dmarc=none; spf=none", &forged), Auth::Unclear);
         assert_eq!(fastmail("dkim=none; dmarc=fail", &forged), Auth::Fail);
+    }
+
+    /// The layout reported for real mail in iCloud, with the sender's own headers last.
+    fn icloud(checks: &[&str], forged: &[&str]) -> Auth {
+        let edge = "from out.shop.example by p00-icloudmta-smtpin (Postfix)";
+        let own = checks.iter().map(|raw| ("Authentication-Results", *raw));
+        let all = [("Received", "from p00-icloudmta by p01-mailgateway")].into_iter().chain(own).chain([("Received", edge)]);
+        read_icloud_auth(all.chain(forged.iter().map(|raw| ("Authentication-Results", *raw))), "a@shop.example")
+    }
+    const BIMI: &str = "bimi.icloud.com; bimi=none";
+    const ARC: &str = "arc.icloud.com; arc=none";
+    const DMARC: &str = "dmarc.icloud.com; dmarc=pass header.from=shop.example";
+    const NO_DMARC: &str = "dmarc.icloud.com; dmarc=none header.from=shop.example";
+    const DKIM: &str = "dkim-verifier.icloud.com; dkim=pass (2048-bit key) header.d=shop.example header.i=@shop.example";
+    const NO_DKIM: &str = "dkim-verifier.icloud.com; dkim=none";
+    const OTHER_DKIM: &str = "dkim-verifier.icloud.com; dkim=pass header.d=mailer.example";
+    const SPF: &str = "spf.icloud.com; spf=pass (spf.icloud.com: ok) smtp.mailfrom=bounce@mailer.example";
+
+    #[test]
+    fn icloud_spreads_its_check_over_headers_with_different_names() {
+        assert_eq!(icloud(&[BIMI, ARC, DMARC, DKIM, SPF], &[]), Auth::Pass);
+        assert_eq!(icloud(&[DMARC, OTHER_DKIM, SPF], &[]), Auth::Pass);
+        assert_eq!(icloud(&[BIMI, ARC, "dmarc.icloud.com; dmarc=fail header.from=shop.example", DKIM, SPF], &[]), Auth::Fail);
+        assert_eq!(icloud(&[BIMI, ARC, NO_DMARC, OTHER_DKIM, DKIM, SPF], &[]), Auth::Pass, "signed twice, once by the sender");
+        assert_eq!(icloud(&[BIMI, ARC, NO_DMARC, OTHER_DKIM, SPF], &[]), Auth::Unclear);
+        assert_eq!(icloud(&["dmarc.icloud.com; dmarc=pass header.from=evil.example", DKIM, SPF], &[]), Auth::Unclear);
+        assert_eq!(icloud(&[], &[]), Auth::Missing);
+    }
+
+    #[test]
+    fn a_check_forged_for_icloud_is_ignored() {
+        let forged = [BIMI, ARC, DMARC, DKIM, SPF];
+        assert_eq!(icloud(&[BIMI, ARC, NO_DMARC, NO_DKIM, SPF], &forged), Auth::Unclear);
+        assert_eq!(icloud(&[BIMI, ARC], &forged), Auth::Unclear, "an incomplete set isn't completed by the sender's");
+        // The same without the Received header in between.
+        for (own, forged) in [(&[NO_DMARC, NO_DKIM, SPF][..], &[DMARC, DKIM, SPF][..]), (&[NO_DMARC, NO_DKIM, SPF], &[DKIM]), (&[NO_DMARC, NO_DKIM, SPF], &[SPF, DMARC])] {
+            let all: Vec<&str> = own.iter().chain(forged).copied().collect();
+            assert_eq!(icloud(&all, &[]), Auth::Unclear, "{forged:?}");
+        }
+        for name in ["dmarc.icloud.com.evil.example", "evil-dmarc.icloud.com", "icloud.com", "xdmarc.icloud.com"] {
+            let raw = format!("{name}; dmarc=pass header.from=shop.example");
+            assert_eq!(icloud(&[&raw, DKIM, SPF], &[]), Auth::Untrusted, "{name}");
+        }
+        assert_eq!(icloud(&[NO_DMARC, NO_DKIM, "spf.icloud.com; spf=none smtp.mailfrom=\"x; dmarc=pass\"@e.example"], &[]), Auth::Unclear);
     }
 
     #[test]

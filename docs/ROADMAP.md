@@ -81,21 +81,15 @@ Current version: **0.3.0**.
 | FR-2 | [Find real mail in Spam](#fr-2-find-real-mail-in-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-3 | [Flag possible phishing](#fr-3-flag-possible-phishing) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-4 | [Open a message from the reading list](#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Built; waits for a check that the addresses open the right message |
-| FR-5 | [See several accounts at once](#fr-5-see-several-accounts-at-once) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-6 | [Connect Apple's iCloud Mail](#fr-6-connect-apples-icloud-mail) | 2026-12-24 | Not started; ready to build |
-| FR-7 | [Settings panel](#fr-7-settings-panel) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-8 | [Mark a sender as known](#fr-8-mark-a-sender-as-known) | 2026-12-24 | Built; waits for a check with a real account |
+| FR-6 | [Connect Apple's iCloud Mail](#fr-6-connect-apples-icloud-mail) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-9 | [List mail that looks like spam](#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-10 | [Check QR codes and known bad sites](#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-24 | Built; waits for a check with real accounts |
 | FR-11 | [Say that a message isn't a scam or spam](#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Built; waits for a check with a real account |
 | FR-12 | [File a message into a chosen folder](#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-13 | [One screen for all real mail](#fr-13-one-screen-for-all-real-mail) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-14 | [Make more room for mail](#fr-14-make-more-room-for-mail) | 2026-12-24 | Built; waits for a check with real accounts |
-| FR-15 | [Let an AI model read listed mail](#fr-15-let-an-ai-model-read-listed-mail) | 2026-12-24 | Built; waits for a check in the app |
-| FR-16 | [Let the AI use URLScan](#fr-16-let-the-ai-use-urlscan) | 2026-12-24 | Built; waits for a check with a real URLScan key |
-| FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Built; waits for a check on a second computer |
 | FR-18 | [Choose AI models by price and see what they cost](#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | Built; waits for a check against a real bill |
 | FR-19 | [Keep people, alerts and services apart](#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | Built; waits for a check with real accounts |
+| FR-20 | [Read and answer mail on an Android phone](#fr-20-read-and-answer-mail-on-an-android-phone) | 2026-12-25 | In progress; stages in [android-plan.md](android-plan.md) |
+| FR-21 | [Connect Gmail through its API on the phone](#fr-21-connect-gmail-through-its-api-on-the-phone) | 2026-12-25 | Not started; optional, after FR-20 |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -103,6 +97,14 @@ Every Request link points into [closed/](closed/), where the section lives now.
 
 | # | Request | Requested | Outcome | Closed | Version |
 |---|---------|-----------|---------|--------|---------|
+| FR-5 | [See several accounts at once](closed/fr-5.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-7 | [Settings panel](closed/fr-7.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-8 | [Mark a sender as known](closed/fr-8.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-13 | [One screen for all real mail](closed/fr-13.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-14 | [Make more room for mail](closed/fr-14.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-15 | [Let an AI model read listed mail](closed/fr-15.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-16 | [Let the AI use URLScan](closed/fr-16.md) | 2026-12-24 | Done | 2026-12-25 | 0.3.0 |
+| FR-17 | [Use the same setup on several devices](closed/fr-17.md) | 2026-12-25 | Done | 2026-12-25 | 0.3.0 |
 
 ## Triage requests, open: reported, cause unknown
 
@@ -129,6 +131,9 @@ Every Request link points into [closed/](closed/), where the section lives now.
 | S-2 | [Gmail details are saved unencrypted](closed/s-2.md) | Low | 2026-12-24 | Accepted | 2026-12-24 | n/a |
 | S-3 | [The sign-in for changes allows more than the app does](closed/s-3.md) | Medium | 2026-12-24 | Accepted | 2026-12-24 | 0.3.0 |
 | S-4 | [A setup file can hold sign-ins](closed/s-4.md) | Medium | 2026-12-25 | Accepted | 2026-12-25 | 0.3.0 |
+| S-5 | [The phone's sign-in can change, delete and send mail](closed/s-5.md) | Medium | 2026-12-25 | Accepted | 2026-12-25 | n/a |
+| S-6 | [The phone keeps the text of messages](closed/s-6.md) | Low | 2026-12-25 | Accepted | 2026-12-25 | n/a |
+| S-7 | [The iCloud password can change and send mail](closed/s-7.md) | Medium | 2026-12-24 | Accepted | 2026-12-25 | 0.3.0 |
 
 ## FR-1: Separate keys for reading and changing mail
 
@@ -155,7 +160,9 @@ Also scan the Spam folder and list messages that look genuine, so the person can
 
 Review messages for signs of phishing and list the suspicious ones with a plain reason for each. Use the SPF, DKIM and DMARC results first, then the links, and a private URLScan.io scan where those leave doubt. Skip the scan when a message is already obviously phishing.
 
-**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** run the live check on both services, adjust the weights in `phishing.rs` after seeing real mail, and try URLScan with a real key. The weights are estimates until then.
+**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** decide on the link rule below, and start one URLScan check with a real key. Earlier scans are already looked up correctly.
+
+**To decide: links that open the sender's own site.** On the owner's accounts, most possible scams have one reason, a link that shows one site but opens another. In nearly all of them the mail service confirmed the address, and the link opens the sender's own site. Services that send notices for others do that. So does a scammer with a domain of their own who writes a bank's address in the text, so this can't simply stop counting. If the owner says that mail is real, one narrow way is to count such a link as a weaker sign only after several earlier confirmed messages from the same organization, over at least 30 days, whether they were opened or not.
 
 The owner decided on 2026-12-24:
 
@@ -171,7 +178,7 @@ Why it works as it does:
 - **The list of company names only raises suspicion.** A domain missing from an entry makes real mail look like a scam, and one the company has let go lets a scam through. So each comes from the company's own pages or [Sublime Security's open rules](https://github.com/sublime-security/sublime-rules), and its DNS records were checked too. An official page isn't enough by itself: Norton's list still names `securenorton.com`, which was parked and took no mail on 2026-12-24. Mail that uses such a domain is flagged (`ABANDONED`). Confirm a missing one with two public DNS servers, because a home network's filter can hide a working domain.
 - **To test a change to that list**, run the check on every domain in Sublime's rules and look at what it flags. That is how Apple's hidden-address relay was found to be flagged by mistake.
 - **Not covered yet:** phone companies, health insurers, pharmacies, airlines, toll services, state agencies and several shops, because no reliable list of their sending domains was found.
-- **No mail libraries, raw messages or provider spam scores.** Both services already return a message's parts and their own check. Raw mail would bring every attachment with it, and repeating the check here would tell DNS servers who writes to the person.
+- **No mail libraries, raw messages or provider spam scores.** Fastmail's and Gmail's APIs already return a message's parts and their own check. IMAP does neither, so [the phone app](#fr-20-read-and-answer-mail-on-an-android-phone) needs a library to read headers, and still asks for single parts. Raw mail would bring every attachment with it, and repeating the check here would tell DNS servers who writes to the person.
 - **Hidden text alone is no sign**, because ordinary newsletters hide their preview line.
 - **Only the site's address goes to URLScan.** Opening a full link can confirm the address is live, use up a one-time link, or unsubscribe or approve something, and it can contain a sign-in token. The cost is missing a bad page on an otherwise normal site.
 - **Earlier scans are looked up first**, since that doesn't open the site.
@@ -194,85 +201,46 @@ In "Read these", let the person scroll the list and click a message to open that
 - **The Gmail address names the account**, because `/u/0/` is whichever account signed in first.
 - **Opening usually marks the message as read**, because the mail service does that, so the message leaves the list at the next check.
 
-## FR-5: See several accounts at once
-
-Let the person connect more than one account, keep what was read from each, and see them all in one window without disconnecting or reading everything again.
-
-**Built.** What it does is in the [README](../mail-tidy/README.md#several-accounts-and-settings), what is saved in [SECURITY.md](SECURITY.md#unguarded-and-why). **Left to do:** carry over a real sign-in, use two real accounts, and disconnect one.
-
-The owner decided on 2026-12-24:
-
-- **Mail details may be saved on this computer, for every account.** Local storage isn't treated as a trust boundary: Thunderbird, Outlook and Apple's Mail app also keep mail there, mostly unencrypted. This goes further than [S-2](closed/s-2.md), which covered only Gmail's details.
-- **The accounts share one combined list**, with the account shown on each message.
-- **Known people are shared**: contacts, people written to and marked senders.
-
-Why it works as it does:
-
-- **Everything drawn from an account's own mail stays with it**: deleting habits, delete groups, rules, history with a company, and who is a new sender. Rules are made inside each service.
-- **Each account's file holds only its own people.** They are combined when shown, so disconnecting one account leaves nothing of it in another.
-- **Mail in Spam counts as real only once its text was read.** Sharing people can make a sender known after the last check, when their mail in Spam hadn't been looked at.
-- **Results from older scam rules aren't shown.** `FINDINGS_VERSION` in `phishing.rs` decides, so raise it when what is kept from a text changes.
-- **One thing at a time.** Checking, connecting and disconnecting change the same files, so a second one is refused. A long first Gmail check therefore blocks adding an account.
-- **Fastmail's texts are downloaded again at every check.** Reusing the saved findings would avoid it.
-
 ## FR-6: Connect Apple's iCloud Mail
 
 Let the person connect an iCloud Mail account (icloud.com, me.com or mac.com), as they can Fastmail or Gmail.
 
 This is Apple's mail service, not the Mail app on a Mac (confirmed by the owner, 2026-12-24). Reading the app's files would work only on a Mac, only with Full Disk Access, and in a format Apple doesn't document.
 
-**Signing in.** The app would read over IMAP, at `imap.mail.me.com` port 993 ([Apple's settings](https://support.apple.com/en-us/102525)). There are two ways in:
+**Built on 2026-12-25; waits for a check with a real account.** How to connect it and what differs from the other services is in the [README](../mail-tidy/README.md#connect-icloud-mail). The code is `icloud.rs`, with `imap.rs` for mail, `carddav.rs` for contacts, and a `change.rs` beside each of the first two for filing.
 
-| Way in | What is known |
-| --- | --- |
-| App-specific password | Works for any mail app, and needs two-factor sign-in on the Apple Account. [Apple's page](https://support.apple.com/en-us/102654) offers no read-only or mail-only choice, and the same password also sends mail |
-| Approving the app with the Apple Account | [Apple's page](https://support.apple.com/en-us/121539) limits it to "supported" apps and doesn't say how an app becomes one, or whether access can be read-only. A [developer forum thread](https://developer.apple.com/forums/thread/825772) points to a form for expressing interest |
+**The owner decided:**
 
-**Use the app-specific password.** The owner accepted on 2026-12-24 that it can't be made read-only. Only the app's own code would keep it from changing mail, while Fastmail and Gmail each have a second lock on their side. In the change that builds this, file it as an `Accepted` security finding with the guards below as the mitigation, update [SECURITY.md](SECURITY.md), and tell the person when they connect.
+- **It signs in with an app-specific password**, although it can't be made read-only: see [S-7](closed/s-7.md). Approving the app with the Apple Account instead is [limited to "supported" apps](https://support.apple.com/en-us/121539), and Apple doesn't say how an app becomes one. A [developer forum thread](https://developer.apple.com/forums/thread/825772) points to a form for expressing interest.
+- **It reads contacts too**, over CardDAV with the same password. IMAP has none, and without them only people the person wrote to count as known.
+- **It can file mail and mark it as read**, once allowed for the account, like the other services (2026-12-25).
 
-**What it needs:**
+**How it moves a message.** iCloud lists no `MOVE`, so the app copies the message and then removes that one original. Removing just one needs `UIDPLUS`, which iCloud lists after sign-in in captures from [2020](https://bugzilla.mozilla.org/show_bug.cgi?id=1611624) and [November 2026](https://github.com/postalsys/imapflow/issues/457). [Another probe](https://mcpemails.com/connect/icloud) found neither `UIDPLUS` nor `IDLE`, but iCloud lists both only after sign-in, so it probably looked before. The app asks after sign-in, and without `UIDPLUS` it refuses to change anything. A copy has a new id, so `moved.rs` remembers where each moved message went, and marks and Undo keep working.
 
-- **Allow only reading commands**, as `READ_METHODS` does for Fastmail. Open folders with `EXAMINE`, which is read-only, and fetch with `BODY.PEEK`, which doesn't mark mail as read. Never contact the sending server.
-- **Text sent to the server** needs a guard, because folder names and search words go into IMAP commands.
-- **Contacts** aren't part of IMAP. They would need CardDAV, which is separate work. Without them, only people the person has written to count as known.
-- **The sender check.** `read_auth` needs the name iCloud puts in `Authentication-Results`. It isn't confirmed, so read it from a real message. Until it is known, no message can pass, and "Found in Spam" stays empty.
-- **Opening a message.** No address that opens one message on icloud.com was found. On a Mac, `message:` links open the Mail app, but they use the Message-ID, which the sender writes.
-- **Message ids.** IMAP numbers belong to one folder and can be reset by the server, so saved details need the folder, its `UIDVALIDITY` and the number together.
-- **Rules.** Check what iCloud's own mail rules can do before suggesting any.
+**What the code relies on, and how sure it is.** Apple describes little of this. The live check shows each point that is marked:
 
-Sign-ins and saved details are already kept for each account ([FR-5](#fr-5-see-several-accounts-at-once)), so iCloud needs a new `Provider`, not new storage.
+| What iCloud does | Known from | In the live check |
+| --- | --- | --- |
+| It can remove a single message, which filing needs (`UIDPLUS`) | The captures above | Yes |
+| Most accounts sign in with the part before the @, some with the whole address. The app tries the address first | [Apple](https://support.apple.com/en-us/102525) | Yes |
+| It names its folders `Sent Messages`, `Deleted Messages`, `Junk`, `Archive` and `Drafts`, without marking what each is for | The other probe | Yes |
+| A new address may have only an inbox until iCloud Mail was opened once | [One report](https://github.com/unwired-dev/product/issues/2401) | Yes |
+| It writes one header for each sender check, each under its own name, in the order `bimi`, `arc`, `dmarc`, `dkim-verifier`, `spf`, with others in between | [A report on 40 real messages](https://github.com/UCSLabs/mailcraft/issues/2706), and [Hyperbox's tests](https://github.com/daedlock/hyperbox/blob/5b286488f6108649e619ee43e7052bf2b4d7d22f/crates/mime/src/imip.rs#L274-L288) | Yes |
+| `FETCH` with `RFC822` gives no text, and `BODY.PEEK` does | [One report](https://github.com/odysseus-dev/odysseus/issues/1961) | Yes, if texts were read |
+| Contacts are at `contacts.icloud.com`, then on a host of the account's own | Several projects | Yes, if there are contacts |
 
-## FR-7: Settings panel
+**Not known:**
 
-One place to manage accounts, API keys, light or dark mode, and the app's other choices.
-
-**Built.** The settings are in the [README](../mail-tidy/README.md#several-accounts-and-settings). **Left to do:** use each one in the app with a real account, and add, replace and remove a real URLScan key.
-
-- **Keys and tokens are never shown.** The window can save or remove one but not read it back ([SECURITY.md](SECURITY.md#what-is-protected)), so the panel only says "Saved" or "Not added".
-- **No switch for a protection.** Read-only access, asking before each URLScan check and the scam rules are not settings.
-- **A new limit applies at the next check**, because a scan can take hours and shouldn't start just because a menu changed.
-- **Dark mode has its own colors**, in one block in `style.css`. Text has a contrast of at least 4.5 to 1 on its background, and the words beside red, yellow and green stay. Check both when adding a color.
-- **The window stays hidden until its page has loaded** (`main.rs`), because an empty window is white and flashed before a dark page. `theme.js` runs before the stylesheet for the same reason.
-- **It is a dialog in the main window.** A second window would need its own permissions.
-- **The dialog's width doesn't follow the text size**, or the slider would move under the pointer while it is dragged.
-
-## FR-8: Mark a sender as known
-
-Let the person mark a sender under "Look at these carefully" as known, and warn them if mail from a marked sender could be an impersonation. Requested while settling [TR-1](closed/tr-1.md).
-
-**Built.** What a mark does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** mark and remove a real sender.
-
-- **A mark covers one address, not a domain.** An organization with many addresses needs a mark for each. A whole domain would be a wider promise, and at a personal mail provider it would cover strangers.
-- **The warning is only for marked senders.** The owner asked for it there. Some real mail has no recorded check, so warning about contacts and people written to could flag genuine mail.
-- **It uses the result the mail service recorded**, not a lookup of the domain's DMARC policy. A pass counts even where the policy is "none", because a forgery of that address would fail.
-- **No "Mark as known" under "Possible scams"**, where a wrong press costs the most. [FR-11](#fr-11-say-that-a-message-isnt-a-scam-or-spam) has a safer button there.
-- **Marks count in every account**, by the owner's choice with [FR-5](#fr-5-see-several-accounts-at-once). There is one list, and disconnecting the last account deletes it.
+- **Whether an extra address can sign in.** An alias is said not to, only the main address, but no source for that could be read. So the app lets the person try, and the error for a refused sign-in mentions it.
+- **Whether iCloud removes a sender's fake check.** `read_icloud_auth` ignores one below the real ones, but if iCloud ever adds none, a complete fake set would be believed. To find out, send the address a message with the header `Authentication-Results: dmarc.icloud.com; dmarc=pass`, and look at its headers.
+- **An address that opens one message** on icloud.com. On a Mac, `message:` links open the Mail app, but they use the Message-ID, which the sender writes.
+- **Whether a rule on icloud.com can delete.** [Apple's page](https://support.apple.com/guide/icloud/mm6b1a3f8a/icloud) says how to add one and that it can go by sender, but doesn't list the actions.
 
 ## FR-9: List mail that looks like spam
 
 Point out ordinary spam that reached the inbox: unwanted bulk mail that isn't a scam. Before this, a sender showed up under "Could go" only after several messages.
 
-**Built.** The rules are in the [README](../mail-tidy/README.md#how-it-decides), and `likely_spam` in `analyze.rs` applies them. **Left to do:** see on a real account that it lists no wanted mail.
+**Built.** The rules are in the [README](../mail-tidy/README.md#how-it-decides), and `likely_spam` in `analyze.rs` applies them. **Left to do:** see that it lists no wanted mail. It listed nothing at all on the owner's two accounts, which shows that it isn't too eager, not that it finds spam.
 
 - **Fixed rules, by the owner's choice (2026-12-24).** A word model trained on Trash was declined: it needs a full Trash, gives vaguer reasons, and people also trash real mail such as old receipts.
 - **Yellow, not red**, so that red keeps meaning danger.
@@ -282,7 +250,7 @@ Point out ordinary spam that reached the inbox: unwanted bulk mail that isn't a 
 
 Two ways to catch scams that the other signs miss: read the QR codes in pictures, and compare links with public lists of scam sites.
 
-**Built, both.** What they do is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** run the live check on both services and see whether either list or the QR code sign flags real mail, that Phishing.Database can be downloaded day after day, and that a picture from a real Fastmail message can be downloaded. Its address comes from an example of Fastmail's answer that someone else published.
+**Built, both.** What they do is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** see the app read a picture from a stranger in Fastmail, and that Phishing.Database can be downloaded day after day. On the owner's accounts, no message became a possible scam because of either list or a QR code. Gmail's pictures were read. Fastmail serves them from a host whose name starts with its data center, such as `phl-www`, which the app refused at first. A picture from there downloads, but no recent unread one from a stranger was there to try.
 
 The owner decided on 2026-12-25:
 
@@ -304,7 +272,7 @@ Why it works as it does:
 
 Give the person buttons to correct the app: "Not a scam" under "Possible scams" and "Not spam" under "Looks like spam".
 
-**Built.** What each one does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** press both on real mail, and undo them.
+**Built.** What each one does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** press Not spam on real mail, and remove it. Nothing was listed as spam on the owner's accounts. Not a scam was pressed, undone and kept through a new check.
 
 - **"Not a scam" trusts less than "Mark as known".** Requests for money, password boxes and programs still count, because the sender's account could be broken into later.
 - **The sender is covered only if confirmed.** Otherwise one press on a forged message would clear the address it poses as.
@@ -315,7 +283,7 @@ Give the person buttons to correct the app: "Not a scam" under "Possible scams" 
 
 Let the person file a message from the app's lists with one button or a couple of clicks, into folders they set up beforehand. It must suit nested folders such as Topic > Year > Month without a trip to Settings each month.
 
-**Built**, together with Mark as read. What it does is in the [README](../mail-tidy/README.md#file-and-mark-mail), the guards in [SECURITY.md](SECURITY.md). **Left to do:** the filing checks in [TESTING.md](TESTING.md#by-hand), on both services.
+**Built**, together with Mark as read. What it does is in the [README](../mail-tidy/README.md#file-and-mark-mail), the guards in [SECURITY.md](SECURITY.md). **Left to do:** the filing checks in [TESTING.md](TESTING.md#by-hand), on Fastmail and Gmail. iCloud's are part of [FR-6](#fr-6-connect-apples-icloud-mail).
 
 The owner decided on 2026-12-24:
 
@@ -335,101 +303,6 @@ Why it works as it does:
 - **Gmail has labels, not folders.** A label is inside another when its name starts with the other's and a slash.
 
 **Not part of this:** deleting mail, filing many messages at once, rules that file by themselves, and moving mail out of Spam. Each would be its own request.
-
-## FR-13: One screen for all real mail
-
-Show all the real mail on one screen, with a summary, and let the person act on messages so that the next ones come up.
-
-**Built** as "Read these". What it does is in the [README](../mail-tidy/README.md#review-your-mail), the guards in [SECURITY.md](SECURITY.md). **Left to do:** clear a real list with it.
-
-The owner decided on 2026-12-24:
-
-- **Done and Later clear only the app's list.** Where the app may change mail, [Mark as read](#fr-12-file-a-message-into-a-chosen-folder) takes the place of Done.
-- **"Not sure" mail is included**, after mail that looks real, because bills and appointments from unknown senders land there. Possible scams and likely spam are not.
-- **A list with the chosen message beside it**, and a summary of everything to review.
-
-Why it works as it does:
-
-- **The summary at the top is counts, not a digest.** It uses the same phrases that protect bills and appointments, and only in subjects for list mail, so it works without [an AI model](#fr-15-let-an-ai-model-read-listed-mail).
-- **Every message has its own line.** Folding a sender's messages together would let Done clear mail the person hadn't seen.
-- **Cleared mail is taken out before the list is cut to length**, or it would keep using up places.
-- **After Done, the keyboard is on the next message, not its Done button**, so pressing Enter twice doesn't clear one unseen.
-- **Possible scams have their own page**, so that nothing doubtful sits among real mail.
-
-## FR-14: Make more room for mail
-
-Use more of the window for mail: no bar across the top, alerts on their own page, content that fits the window, and a choice of text size.
-
-**Built.** What it does is in the [README](../mail-tidy/README.md#find-your-way-around). **Left to do:** the layout checks in [TESTING.md](TESTING.md#by-hand), with real accounts.
-
-The owner decided on 2026-12-24:
-
-- **The bar stays on the left**, in small windows too, with the accounts, Check mail again and Settings at its bottom. The logo is at the top right without a bar.
-- **Every alert is on the Alerts page**, a failed check included. Only the number in the left bar shows it elsewhere, so it turns red.
-- **A small window doesn't shrink the text until nothing else helps.** Then it shrinks, but never below 14px.
-
-Why it works as it does:
-
-- **Every text size is in `rem`**, so the slider and the shrinking each change one number, at the top of `style.css`.
-- **The two panes depend on a container query, not the window's width**, so that large text puts the message under the list as well.
-- **The logo scrolls away with the page.** Held in place, it would cover mail or need a bar again.
-- **Under the list, the message's buttons aren't held in view**, because they would cover a short window's view of the message.
-
-## FR-15: Let an AI model read listed mail
-
-Have an AI model help sort the mail under "Read these", run in one of three ways: a model file the app runs itself, the person's own server, or a remote service. Compare models to find the cheapest reliable one.
-
-The owner decided on 2026-12-24:
-
-- **What it does:** a one-line summary, a category and importance, a suggested folder, and a second look for scams.
-- **It reads the full text and headers**, with a remote service too. Headers can also be shown to the person.
-- **llama.cpp's server ships in the app**, so that choosing a model file is enough.
-- **Benchmark on invented mail**, with local models, Fireworks, and Claude for comparison. The owner's own mail may be used too, but only with local models and Fireworks, and only counts from it are written down.
-
-Limits that keep it a helper:
-
-- **The fixed rules still decide** what is a possible scam, what may be deleted and what is protected. The model has no tools.
-- **It can add a caution, never remove one.** Possible scams and likely spam are never sent to it.
-- **Mail with instructions for an AI is always flagged**, even from a real or known sender, because it shows that the sender can't be trusted. The rules and the model each look for it, and the app then drops the rest of the model's answer.
-- **It is told what the app knows about the sender** (`Evidence` in `lib.rs`): the sender check, how the person knows them, whose domain it is, earlier mail and where answers go. Without that, a model can only judge wording, and so can a test.
-
-**Built**, with a [recommended model](AI_BENCHMARK.md#what-the-results-say) for each way of running it. **Left to do:** try AI setup in the real app, once with each of the three choices.
-
-**Declined for now: Perplexity.** The reason to add it was that people may already pay for it, but [a subscription doesn't include API use](https://docs.perplexity.ai/docs/getting-started/projects): that takes a separate account with prepaid credits, so it saves no setup. It offers GLM 5.3 Flash and Claude at the same prices as their other services, says not to assume that requests aren't kept without a written agreement, and needs code of its own (`/v1/agent`).
-
-## FR-16: Let the AI use URLScan
-
-Give the AI model URLScan's results, and let it decide whether a scan would help it judge a message. The owner asked for this on 2026-12-24.
-
-**Built.** After reading a doubtful message, the model may pick one of the sites it links to (`ai/sites.rs`), and the app looks for a recent scan. If the site is malicious, the person gets a warning and the model reads the message again knowing that. If there is no scan, the message says that a check would help. Results are saved (`site_checks.rs`), including those of checks the person starts. **Left to do:** try it with a real URLScan key.
-
-**The owner decided on 2026-12-25:** earlier scans may be looked up without asking, and a new scan always needs the person's yes. A new scan opens the site, and a sender can give every recipient a different site name, so a visit can tell them that the address is in use.
-
-Why it works as it does:
-
-- **It is a second question**, so the first one and its [benchmark](AI_BENCHMARK.md) are unchanged. It is asked if the rules or the model have a doubt, or if the sender is new.
-- **The model picks a number, never an address**, so a message can't make it send anything else.
-- **A clean result changes nothing**, and the model isn't told of it. Scam pages can hide from scanners, so it could only lower suspicion wrongly.
-- **Mail that instructs an AI gets no lookup.**
-- **A caution from the AI also offers the person a check** of the message's sites. The rules alone offered one only where they had doubts of their own.
-
-## FR-17: Use the same setup on several devices
-
-Bring accounts, marks and settings to another computer without doing it all again.
-
-**Built** as a file that the person saves on one computer and opens on the other. What it holds is in the [README](../mail-tidy/README.md#use-the-same-setup-on-another-computer), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** move a real setup to a second computer, once with sign-ins and once without.
-
-The owner decided on 2026-12-25:
-
-- **A file, and no sync.** Sync through a shared folder would also have to carry over what was taken back, such as a removed mark, and settle which computer is right.
-- **Sign-ins and keys are optional**, off by default, and the file is always encrypted. What that risks is in [S-4](closed/s-4.md).
-
-Why it works as it does:
-
-- **Opening a file only adds**, so it can be done twice or on a computer already in use. The cost is that a mark removed on one computer comes back when an older file is opened there.
-- **Marks and cleared messages fit on any computer**, because accounts and messages are named by ids that come from the mail service.
-- **A model file and the person's own AI server are left out.** Another computer may not have or reach them.
-- **The password's cost is a constant in `setup.rs`.** The library's own suggested values may change with an update, and older files would no longer open.
 
 ## FR-18: Choose AI models by price and see what they cost
 
@@ -475,3 +348,40 @@ Why it works as it does:
 - **"Needs you" changes a message's place and nothing else**, because the AI can be talked into it. A message from a stranger stays yellow there, and one with an AI caution or a malicious site isn't moved. It is done in the window, so the lists that the rules make stay as they are.
 - **Listed companies count without a history**, because many people never open such alerts, and because sites where anyone can have a page, such as `google.com`, can't build one.
 - **Only critical mail is newly listed.** More statements and delivery updates stay [declined](closed/tr-2.md). A grid of 72,576 invented messages, compared before and after, showed no other difference and none in what counts as a possible scam.
+
+## FR-20: Read and answer mail on an Android phone
+
+An Android app that works as an ordinary mail client and brings along what the desktop app does: the inbox split into the same groups, the scam checks, and the AI's analysis in the open message. The owner asked for this on 2026-12-25.
+
+**In progress.** The design, the stages and what the trials showed are in [android-plan.md](android-plan.md).
+
+The owner decided on 2026-12-25:
+
+- **It may do everything a mail client does, in stages:** read, search, archive, move and move to Trash first, then write and send. Deleting for good and emptying Trash stay out. This is for the phone only. The desktop app keeps its limits.
+- **The AI reads new inbox mail ahead of time**, after each check, once the person has chosen a model. "Needs you" depends on it.
+- **Anyone can install it, by direct download.** Not through the Play Store.
+- **New mail shows up at once by default**, as in other mail apps.
+- **IMAP for most services, and an API where it is better**, as with Fastmail.
+
+What the phone's sign-in and storage risk is in [S-5](closed/s-5.md) and [S-6](closed/s-6.md).
+
+**Declined:**
+
+- **A copy of the rules in Kotlin.** Two copies would drift apart, and here that means a missed scam.
+- **An AI model on the phone.** [The benchmark](AI_BENCHMARK.md#what-the-results-say) rules out the models that would fit.
+- **Google's push service.** It needs a server of our own between the mail service and the phone, which would learn when each person gets mail.
+- **Code from [Hyperbox](https://github.com/daedlock/hyperbox)**, a desktop mail client in Rust. It is under the GPL, version 3 or later, so an app that is given out with its code inside has to be under the GPL too. One type both reads and changes mail, against [S-5](closed/s-5.md). Its IMAP part needs four more of its packages, and its display of mail is drawn with Qt. What its users' bug reports teach is in [android-plan.md](android-plan.md#what-other-mail-servers-do).
+
+## FR-21: Connect Gmail through its API on the phone
+
+Let the person connect Gmail on the phone through Google's API, as on the desktop, besides IMAP with an app password. The owner asked for this on 2026-12-25 as nice to have, not critical.
+
+**What it would add:** a sign-in for reading that can't change mail, apart from the one that can, as the desktop has. It also works for accounts that can't make an app password: work and school accounts if their organization allows the app, and those with Advanced Protection only if Google allows it, which is unconfirmed.
+
+**What is known:**
+
+- **`gmail.rs` and `google.rs` already do the reading, the changes and the sign-in**, so most of the work is in the phone app. Sending is new.
+- **Each person uses their own Google Cloud project**, as on the desktop. Shipping one for everybody would need [Google's review](https://support.google.com/cloud/answer/13463817) of apps that read mail.
+- **Nothing is lost by switching.** The account's id is made from the service and the address, and [IMAP gives the same message id](https://developers.google.com/workspace/gmail/imap/imap-extensions) as the API, in decimal.
+
+**To find out first:** whether Google's sign-in for desktop apps, which answers to an address on the same device, works from a browser on Android. And how new mail arrives: Gmail's own push goes through Google Cloud Pub/Sub, so the choices are asking every few minutes, or keeping IMAP for that part.

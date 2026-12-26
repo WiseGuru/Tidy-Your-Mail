@@ -2,7 +2,7 @@
 
 A genuine alert, "Did you make this purchase?", from a bank's `alerts@` address with 60 earlier messages, shows up nowhere in the app. The person has to act on such a message, so hiding it matters more than most mistakes.
 
-**Seen** on 2026-12-24 while testing invented mail for [FR-15](#fr-15-let-an-ai-model-read-listed-mail). Adding "Security alert:" to the subject makes the same message appear under "Not sure".
+**Seen** on 2026-12-24 while testing invented mail for [FR-15](fr-15.md). Adding "Security alert:" to the subject makes the same message appear under "Not sure".
 
 **What is known.** The address counts as automated, because it is a role address that has sent three or more messages. `reading_lists` in `analyze.rs` then lists the message only if its subject has a phrase from `SENSITIVE`, and this one has none. The text isn't considered, because advertising mentions the same things in passing.
 

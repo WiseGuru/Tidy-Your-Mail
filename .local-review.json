@@ -1,0 +1,15 @@
+{
+  "//": "Scope for the local-review skill. The paths are the same as in .dash-cleaner.json: change both together. What is left out is generated.",
+  "codePaths": [
+    ".",
+    ":(exclude)*.md",
+    ":(exclude)mail-tidy/ui/sample-report.js",
+    ":(exclude)mail-tidy/core/Cargo.lock",
+    ":(exclude)mail-tidy/src-tauri/Cargo.lock",
+    ":(exclude)mail-tidy/package-lock.json"
+  ],
+  "docPaths": [
+    "*.md"
+  ],
+  "docHouseRules": "No em or en dashes. mail-tidy/README.md is for people using the app: plain, short, present tense, no history. docs/ is for contributors, where reasons and dates belong. Each fact has one owner and other pages link to it: docs/SECURITY.md owns the guards, docs/AI_BENCHMARK.md every measured result about AI models, docs/TESTING.md the checks and their state, docs/ROADMAP.md what was asked and decided. A dated correction beside an old claim is a finding. So is any real sender, subject, address, token or number of messages from someone's mailbox."
+}

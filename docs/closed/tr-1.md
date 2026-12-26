@@ -28,6 +28,6 @@ On a real Gmail account, genuine mail from USPS, google.com and similar senders 
 
 Counts over the saved Gmail details, without reading any mail, showed that these two gaps explained the mail reported, and that all of it had passed the sender check. The list never said so.
 
-**Fix.** `phishing.rs` keeps personal providers and page hosts apart, and only personal providers are exempt from the automated-mail signs. `automated.rs` recognizes automatic-reply addresses. The careful list says when the mail service confirmed an address. The owner also asked for a way to mark a sender as known: [FR-8](../ROADMAP.md#fr-8-mark-a-sender-as-known).
+**Fix.** `phishing.rs` keeps personal providers and page hosts apart, and only personal providers are exempt from the automated-mail signs. `automated.rs` recognizes automatic-reply addresses. The careful list says when the mail service confirmed an address. The owner also asked for a way to mark a sender as known: [FR-8](fr-8.md).
 
 **Found on the way.** Knowing one address of an organization would have made its name on any other address a strong scam sign, as suspected above under "Known name". A confirmed address at the same domain no longer counts, except at personal providers.

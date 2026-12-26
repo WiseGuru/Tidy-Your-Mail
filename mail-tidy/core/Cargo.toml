@@ -18,8 +18,27 @@ orion = "0.18"
 rqrr = { version = "0.11", default-features = false }
 # Only the kinds of picture that mail programs show.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# native-tls uses the Mac's own TLS and certificate store.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+# Reads mail over IMAP. `imap.rs` decides what may be asked and checks each answer first.
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+# Decodes headers and text as they were sent, which IMAP leaves to the app.
+mail-parser = { version = "1.1", features = ["full_encoding"] }
+# Reads the lists of contacts that CardDAV answers with. It never loads anything an XML file names.
+quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }
 # In the order they are written, because a model fills in the fields of a schema in that order.
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Ends the model's server with the program that watches it. Other packages here already use it.
+libc = "0.2"
+
+# native-tls uses the Mac's own TLS and certificate store.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+tokio-native-tls = "0.3"
+
+# Android has no TLS that Rust can link to, so its app brings one, with Mozilla's list of certificate authorities.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }

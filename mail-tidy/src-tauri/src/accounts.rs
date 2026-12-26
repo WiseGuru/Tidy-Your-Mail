@@ -1,12 +1,14 @@
 //! Saved sign-ins, in the Mac's Keychain, the Linux desktop keyring or Windows
 //! Credential Manager. Each account has its own entry, and a second one if the
-//! person allowed the app to change its mail. The dashboard can save or
+//! person allowed the app to change its mail and the service has separate sign-ins
+//! for that. The dashboard can save or
 //! remove them but has no way to read them back. The URLScan key and the keys
 //! for AI services are kept the same way.
 
 use keyring::{Entry, Error};
 use mail_tidy_core::google::Credentials;
 use mail_tidy_core::{accounts::Account, Provider};
+use serde::{Deserialize, Serialize};
 
 /// Tests have a place of their own, so they can't touch real sign-ins.
 const SERVICE: &str = if cfg!(test) { "Mail Tidy tests" } else { "Mail Tidy" };
@@ -19,6 +21,14 @@ const OLD_GOOGLE: &str = "google-read-only-sign-in";
 pub enum SignIn {
     Fastmail(String),
     Google(Credentials),
+    ICloud(ICloudSignIn),
+}
+
+/// iCloud's sign-in doesn't say whose it is, so the address is kept with it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ICloudSignIn {
+    pub address: String,
+    pub password: String,
 }
 
 impl SignIn {
@@ -29,6 +39,9 @@ impl SignIn {
             Provider::Gmail => serde_json::from_str(&secret)
                 .map(SignIn::Google)
                 .map_err(|_| "The saved Google sign-in is damaged. In Settings, choose Sign in again.".into()),
+            Provider::ICloud => serde_json::from_str(&secret)
+                .map(SignIn::ICloud)
+                .map_err(|_| "The saved iCloud sign-in is damaged. In Settings, choose Sign in again.".into()),
         }
     }
 
@@ -37,6 +50,7 @@ impl SignIn {
         match self {
             SignIn::Fastmail(token) => Ok(token.clone()),
             SignIn::Google(c) => serde_json::to_string(c).map_err(|e| e.to_string()),
+            SignIn::ICloud(s) => serde_json::to_string(s).map_err(|e| e.to_string()),
         }
     }
 }
@@ -81,8 +95,17 @@ pub fn save(account: &Account, sign_in: &SignIn) -> Result<(), String> {
     save_as(&entry_name(account), sign_in)
 }
 
-/// The sign-in that can change mail. Never used for reading it.
+/// Apple has no sign-in that can only read, so a second one would add nothing.
+fn has_second_sign_in(account: &Account) -> bool {
+    account.provider != Provider::ICloud
+}
+
+/// The sign-in that can change mail. Never used for reading it. For iCloud there
+/// is nothing to save: see `load_changing`.
 pub fn save_changing(account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    if !has_second_sign_in(account) {
+        return Ok(());
+    }
     save_as(&changing_entry_name(account), sign_in)
 }
 
@@ -100,7 +123,11 @@ pub fn load(account: &Account) -> Result<SignIn, String> {
     SignIn::read(account.provider, secret)
 }
 
+/// Whether the person allowed changes is up to the caller: see `Store::filing`.
 pub fn load_changing(account: &Account) -> Result<SignIn, String> {
+    if !has_second_sign_in(account) {
+        return load(account);
+    }
     let missing = "The app isn't allowed to change this account's mail. Allow it in Settings.";
     let secret = read(&changing_entry_name(account))?.ok_or(missing)?;
     SignIn::read(account.provider, secret)
@@ -114,19 +141,22 @@ pub fn forget_changing(account: &Account) -> Result<(), String> {
     remove(&changing_entry_name(account))
 }
 
-fn old_entry(provider: Provider) -> &'static str {
+/// None for a service that came later.
+fn old_entry(provider: Provider) -> Option<&'static str> {
     match provider {
-        Provider::Fastmail => OLD_FASTMAIL,
-        Provider::Gmail => OLD_GOOGLE,
+        Provider::Fastmail => Some(OLD_FASTMAIL),
+        Provider::Gmail => Some(OLD_GOOGLE),
+        Provider::ICloud => None,
     }
 }
 
 /// A sign-in saved before there could be several, which doesn't say whose it is.
 pub fn load_old(provider: Provider) -> Result<Option<SignIn>, String> {
-    read(old_entry(provider))?.map(|secret| SignIn::read(provider, secret)).transpose()
+    let old = old_entry(provider).map(read).transpose()?.flatten();
+    old.map(|secret| SignIn::read(provider, secret)).transpose()
 }
 pub fn forget_old(provider: Provider) -> Result<(), String> {
-    remove(old_entry(provider))
+    old_entry(provider).map_or(Ok(()), remove)
 }
 
 pub fn save_urlscan_key(key: &str) -> Result<(), String> {
@@ -182,6 +212,15 @@ mod tests {
         save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();
         forget(&gmail).unwrap();
         assert!(load(&gmail).err().unwrap().contains("missing") && is_token("fmu1-second"));
+        let icloud = Account::new(Provider::ICloud, "a@icloud.com");
+        save(&icloud, &SignIn::ICloud(ICloudSignIn { address: "a@icloud.com".into(), password: "abcd-efgh".into() })).unwrap();
+        assert!(matches!(load(&icloud), Ok(SignIn::ICloud(s)) if s.address == "a@icloud.com" && s.password == "abcd-efgh"));
+        save_changing(&icloud, &load(&icloud).unwrap()).unwrap();
+        assert!(secrets(&icloud).unwrap().1.is_none(), "the password isn't saved twice");
+        forget_changing(&icloud).unwrap();
+        assert!(matches!(load_changing(&icloud), Ok(SignIn::ICloud(s)) if s.password == "abcd-efgh"));
+        forget(&icloud).unwrap();
+        assert!(load(&icloud).is_err() && is_token("fmu1-second"));
         forget(&fastmail).unwrap();
         assert!(load(&fastmail).is_err() && load_changing(&fastmail).is_err());
 

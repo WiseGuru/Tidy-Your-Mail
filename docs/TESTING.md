@@ -7,10 +7,11 @@ Update this when a test layer, a check or a known Linux problem changes.
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
 | Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, against fake servers | No |
+| Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
 | Keyring test | Both sign-ins of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
 | Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
-| [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window | Yes, prints counts only |
+| [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window. With `saved`, how the rules sort everything the app last read | Yes, prints counts only |
 | By hand, below | The app works as a person would use it | Yes |
 
 The keyring test needs a working password store, so it only runs when asked. It uses a name of its own there, and leaves real sign-ins alone:
@@ -19,10 +20,18 @@ The keyring test needs a working password store, so it only runs when asked. It 
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 ```
 
-Two core tests download the lists of scam sites and the list of AI prices, and also only run when asked. They fail if a list has moved, if a list of scam sites names a site that a lot of ordinary mail comes from, or if the prices leave out a model the app fills in:
+Two core tests download the lists of scam sites and the list of AI prices, and also only run when asked, by the word `list` in their names. They fail if a list has moved, if a list of scam sites names a site that a lot of ordinary mail comes from, or if the prices leave out a model the app fills in:
 
 ```bash
-cargo test --manifest-path core/Cargo.toml -- --ignored
+cargo test --manifest-path core/Cargo.toml list -- --ignored
+```
+
+Two core tests use invented mail in Dovecot, a real mail server for IMAP. One checks that reading changed nothing there. The other files a message, puts it back and marks it as read, and checks that the messages around it stay. Start the server, run the tests, and stop the server:
+
+```bash
+podman run --rm -d --name mail-tidy-dovecot -p 127.0.0.1:31143:31143 -e 'USER_PASSWORD={PLAIN}secret' docker.io/dovecot/dovecot
+cargo test --manifest-path core/Cargo.toml real_mail_server -- --ignored
+podman stop mail-tidy-dovecot
 ```
 
 ### The app without a real account
@@ -50,7 +59,7 @@ For each service:
 - Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
 
-Filing and marking, for each service. Use messages that don't matter:
+Filing and marking, for Fastmail and Gmail. Use messages that don't matter:
 
 - Under File and mark mail in Settings, a read-only token and a sign-in for another account are refused. The right one is accepted, and your folders are listed with the right layout suggested.
 - File a message into a folder by year and month: it leaves the inbox, is in the right folder and is still unread. A missing month folder is made once, inside the right year.
@@ -62,7 +71,7 @@ Filing and marking, for each service. Use messages that don't matter:
 - Turn off the network and file a message: it comes back with the reason.
 - After Stop changes, Done is back and File is gone. Disconnect removes the second sign-in too.
 
-With both services connected:
+With several accounts connected:
 
 - Each message names the right account, and Open goes to that account.
 - "Could go" and "Keep it tidy" have a part for each account.
@@ -105,7 +114,7 @@ AI reading, once with each of the three choices:
 - "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
 - After saving, messages under "Read these" get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
-- With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running.
+- With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running. The monitor shows the app twice then, because a second copy watches the model. On Linux, end each of them once.
 - With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
 - After a run, Settings shows its messages and cost. The next day, the cost for the day before is close to what the service's own page says.
 - No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone. The AI use in Settings stays.
@@ -124,34 +133,52 @@ Gmail only:
 - After writing to a sender listed under "Could go", the next scan no longer lists them there.
 - The `.json` files in `~/.local/share/app.mailtidy.desktop/` have mode 600. The account's own are gone after Disconnect, and all of them after the last one.
 
+iCloud only:
+
+- An address at another service is refused before anything is sent. The Apple Account's own password is refused with a reason that names app-specific passwords.
+- "Open iCloud Mail" opens the mailbox, and the subject to look for is shown.
+- An alias as the address: it either works or is refused with a reason that mentions the main address.
+- File and mark mail in Settings asks for no second sign-in. After allowing it, the filing checks pass here too, a new folder shows on icloud.com, and a filed message is in its folder once and no longer in the inbox.
+- File a message, check mail again, and then press Put back: it returns to the inbox. A message said not to be a scam stays that way after it was filed.
+- After an hour without use, File still works at the first try.
+- "Keep it tidy" gives an address to copy, and its steps lead to a rule on icloud.com that does what is shown.
+- In the live check, the sender checks are in the order `bimi`, `arc`, `dmarc`, `dkim-verifier`, `spf`, with `Received` after them, Folders names Inbox, Sent, Trash and Spam, and "Can file mail" says yes. Anything else means that `role` in `icloud.rs` or `read_icloud_auth` has to follow.
+
 ## State on Linux
 
 Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 
 | Check | Fastmail | Gmail |
 | --- | --- | --- |
-| Live check | Passed | Not run; the app itself was used |
+| Live check | Passed | Passed with `saved` |
 | By hand: connect and scan | Passed | Passed |
-| By hand: copy, reopen without signing in | Passed | Not run |
-| By hand: cancel a sign-in, faster second scan | Does not apply | Not run |
-| Saved mail details have mode 600 | Does not apply | Passed |
-| By hand: Disconnect | Not run | Not run |
-| Sign-in carried over from a version with one account | Not run | Not run |
-| Two accounts together | Not run | Not run |
+| By hand: copy, reopen without signing in | Passed | Reopening passed; copy not run |
+| By hand: cancel a sign-in | Does not apply | Not run |
+| Faster second scan | Does not apply | Passed: under a minute, after about 12 for the first |
+| Saved mail details have mode 600 | Passed | Passed |
+| Disconnect | Passed | Passed |
+| Sign-in carried over from a version with one account | Passed | Passed |
+| Two accounts together | Passed | Passed |
 | Open a message | Not run | Passed for "Read these"; Spam not tried |
 | Automated mail under "Not sure" is about something important, not advertising | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
-| Possible scams, "Looks like spam" | Not run | Not run |
-| Done, Later, Undo and Put back | Not run | Not run |
+| Possible scams, "Looks like spam" | Counted; nobody has judged the messages | Counted; nobody has judged the messages |
+| Done, Later, Undo and Put back | Passed | Passed |
 | File, Mark as read | Not run | Not run |
-| Mark a sender as known, Not a scam, Not spam | Not run | Not run |
+| Mark a sender as known, Not a scam | Passed | Passed |
+| Not spam | Nothing was listed | Nothing was listed |
 | Act soon, Services you use | Not run | Not run |
-| Sender checks, Found in Spam | Not run | Not run |
-| By hand: unread count unchanged | Not compared; the token used was read-only | Not run |
+| Sender checks | Mostly passes | Mostly passes |
+| Found in Spam | Not judged | Nothing was listed |
+| Read and unread mail unchanged | Passed | Passed |
 
-URLScan has not been tried with a real key. A setup file was moved between two sets of empty folders with an invented account, without sign-ins. QR codes and the lists of scam sites have not been tried with real mail.
+With a real URLScan key, earlier scans are found and no new one is started. Starting a scan from the app has not been tried. A setup file with real accounts, with and without sign-ins, was opened in empty folders with a password store of their own; a second computer has not been tried. The lists of scam sites were compared with real mail on both services. Pictures were read in Gmail; in Fastmail there was none to read.
+
+Most of these checks were made in an isolated copy of the app, driven by a script, with a debug build. There, drawing the lists again takes several seconds with a large mailbox. A release build of the same code takes under one.
 
 The built-in engine has only run on Linux. The builds for macOS and Windows are downloaded and checked by the same script, but nobody has started the app with them, or signed and installed a package that holds one.
 
-The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly, opened dark without a white flash, and kept Done and Later after reopening. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
+iCloud Mail has only been read and changed in stand-ins and Dovecot, not in a real account.
+
+The build, the core tests and the keyring test pass. With invented mail and no real account, the app opened dark without a white flash. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
 
 If the window is blank or closes with "Error 71", start the app with `__NV_DISABLE_EXPLICIT_SYNC=1`, or failing that `WEBKIT_DISABLE_DMABUF_RENDERER=1`. These are [Tauri's suggestions](https://v2.tauri.app/develop/debug/linux-graphics/) for NVIDIA; the test machine starts without them.

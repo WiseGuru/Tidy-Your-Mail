@@ -54,6 +54,14 @@ Number order within each kind, matching the register.
 
 | # | Section |
 |---|---------|
+| FR-5 | [closed/fr-5.md](closed/fr-5.md) |
+| FR-7 | [closed/fr-7.md](closed/fr-7.md) |
+| FR-8 | [closed/fr-8.md](closed/fr-8.md) |
+| FR-13 | [closed/fr-13.md](closed/fr-13.md) |
+| FR-14 | [closed/fr-14.md](closed/fr-14.md) |
+| FR-15 | [closed/fr-15.md](closed/fr-15.md) |
+| FR-16 | [closed/fr-16.md](closed/fr-16.md) |
+| FR-17 | [closed/fr-17.md](closed/fr-17.md) |
 
 ### Triage requests
 
@@ -70,3 +78,6 @@ Number order within each kind, matching the register.
 | S-2 | [closed/s-2.md](closed/s-2.md) |
 | S-3 | [closed/s-3.md](closed/s-3.md) |
 | S-4 | [closed/s-4.md](closed/s-4.md) |
+| S-5 | [closed/s-5.md](closed/s-5.md) |
+| S-6 | [closed/s-6.md](closed/s-6.md) |
+| S-7 | [closed/s-7.md](closed/s-7.md) |

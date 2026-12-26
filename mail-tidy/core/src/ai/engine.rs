@@ -4,7 +4,9 @@
 //!
 //! A server left behind would hold several gigabytes. So it is started through a
 //! second copy of this program, the guard, which stops it when this one ends for
-//! any reason: the guard's input closes then, even after a crash.
+//! any reason: the guard's input closes then, even after a crash. On Linux the
+//! server also ends if the guard itself is killed, which looks like the app in a
+//! list of running programs.
 
 use super::client::Client;
 use reqwest::Url;
@@ -46,7 +48,7 @@ pub fn guard_if_asked() {
 
 fn guard(mut args: impl Iterator<Item = OsString>) -> io::Result<i32> {
     let program = args.next().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut server = quiet(&program).args(args).stdin(Stdio::null()).spawn()?;
+    let mut server = server(&program).args(args).spawn()?;
     let (closed, line) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = io::stdin().read_to_end(&mut Vec::new());
@@ -62,6 +64,24 @@ fn guard(mut args: impl Iterator<Item = OsString>) -> io::Result<i32> {
             return Ok(status.code().unwrap_or(1));
         }
     }
+}
+
+/// The server as the guard starts it.
+fn server(program: &OsStr) -> Command {
+    let mut command = quiet(program);
+    command.stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    // SAFETY: runs between fork and exec, where only async-signal-safe calls are
+    // allowed. `prctl` is a plain system call, and reading `errno` allocates nothing.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+    command
 }
 
 /// What the server prints could name what it was asked, so none of it is kept.
@@ -144,5 +164,25 @@ impl Drop for Engine {
         }
         let _ = self.guard.kill();
         let _ = self.guard.wait();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Linux ends the server with the thread that started it, which in the guard is
+    /// the only one that lasts. So a thread stands in for a guard that was killed.
+    #[test]
+    fn the_server_ends_with_a_guard_that_is_killed() {
+        let mut server = std::thread::spawn(|| server(OsStr::new("sleep")).arg("30").spawn().unwrap()).join().unwrap();
+        let started = Instant::now();
+        while server.try_wait().unwrap().is_none() {
+            if started.elapsed() > STOPPING {
+                server.kill().unwrap();
+                panic!("the server was left running");
+            }
+            std::thread::sleep(LOOK / 4);
+        }
     }
 }

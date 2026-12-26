@@ -4,14 +4,15 @@ mod accounts;
 mod ai;
 mod setup;
 
-use accounts::SignIn;
+use accounts::{ICloudSignIn, SignIn};
 use chrono::{DateTime, Local, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::engine;
 use mail_tidy_core::filing::{self, FolderChoice, Layout, Place, Service};
+use mail_tidy_core::moved::Followed;
 use mail_tidy_core::overview::{self, Overview};
 use mail_tidy_core::review::{Change, Choice};
-use mail_tidy_core::{gmail, google, jmap, marks::Mark, urlscan, Provider};
+use mail_tidy_core::{gmail, google, icloud, jmap, marks::Mark, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,10 +64,12 @@ impl Changers {
         let kept = self.lock().remove(&account.id());
         let mut service = match kept {
             Some(service) => service,
-            None => changer(account, accounts::load_changing(account)?)
-                .map_err(|e| format!("{e} If the second sign-in has ended, open File and mark mail in Settings, stop changes and allow them again."))?,
+            None => changer(account, accounts::load_changing(account)?).map_err(|e| match account.provider {
+                Provider::ICloud => e,
+                _ => format!("{e} If the second sign-in has ended, open File and mark mail in Settings, stop changes and allow them again."),
+            })?,
         };
-        let done = work(service.as_mut())?;
+        let done = work(&mut Followed::new(service.as_mut(), store, account))?;
         self.lock().insert(account.id(), service);
         Ok(done)
     }
@@ -77,6 +80,7 @@ fn changer(account: &Account, sign_in: SignIn) -> Result<Box<dyn Service>, Strin
     Ok(match sign_in {
         SignIn::Fastmail(token) => Box::new(jmap::Changer::connect(&token, &account.address)?),
         SignIn::Google(credentials) => Box::new(gmail::Changer::connect(credentials, &account.address)?),
+        SignIn::ICloud(s) => Box::new(icloud::Changer::connect(&s.address, &s.password)?),
     })
 }
 
@@ -192,6 +196,10 @@ fn whose(store: &Store, sign_in: &SignIn) -> Result<(Account, Option<bool>), Str
             let client = gmail::Client::connect(credentials.clone(), |address| store.gmail_cache(&account(address)))?;
             Ok((account(&client.address), None))
         }
+        SignIn::ICloud(s) => {
+            let client = icloud::Client::connect(&s.address, &s.password)?;
+            Ok((Account::new(Provider::ICloud, &client.address), None))
+        }
     }
 }
 
@@ -240,6 +248,20 @@ async fn connect_fastmail(app: AppHandle, token: String) -> Result<Connected, St
     .await
 }
 
+/// `password` is one that Apple made for a single app, not that of the Apple Account.
+#[tauri::command]
+async fn connect_icloud(app: AppHandle, address: String, password: String) -> Result<Connected, String> {
+    background(move || {
+        let busy = app.state::<Busy>();
+        let _guard = busy.start()?;
+        let connected = connect(&store(&app)?, &SignIn::ICloud(ICloudSignIn { address, password: password.trim().to_string() }))?;
+        // The one for changes still has the password from before.
+        app.state::<Changers>().lock().remove(&connected.account);
+        Ok(connected)
+    })
+    .await
+}
+
 /// The dashboard offers the link too, in case no browser opens.
 fn show_sign_in(app: &AppHandle, url: &str) {
     let _ = app.emit("sign-in-link", url);
@@ -264,7 +286,8 @@ fn cancel_sign_in() {
     CANCEL_SIGN_IN.store(true, Ordering::SeqCst);
 }
 
-/// Opens a listed message in Fastmail or Gmail, in the browser.
+/// Opens a listed message in its mail service, in the browser. For iCloud that is
+/// only the mailbox.
 #[tauri::command]
 fn open_message(listed: State<Listed>, account: String, id: String) -> Result<(), String> {
     let address = listed.lock().get(&(account, id)).map(|m| m.web_address.clone()).ok_or(NOT_LISTED)?;
@@ -371,7 +394,8 @@ async fn file_message(app: AppHandle, account: String, id: String, place: Place)
 }
 
 /// Saves a second sign-in, which can change the account's mail. For Fastmail that
-/// is `token`. For Gmail, Google's page opens in the browser.
+/// is `token`. For Gmail, Google's page opens in the browser. iCloud needs none, so
+/// there it is only the person's yes.
 #[tauri::command]
 async fn allow_changes(app: AppHandle, account: String, token: String) -> Result<(), String> {
     CANCEL_SIGN_IN.store(false, Ordering::SeqCst);
@@ -386,6 +410,7 @@ async fn allow_changes(app: AppHandle, account: String, token: String) -> Result
                 let cancelled = || CANCEL_SIGN_IN.load(Ordering::SeqCst);
                 SignIn::Google(google::sign_in_to_change(&reading, |url| show_sign_in(&app, url), cancelled)?)
             }
+            same @ SignIn::ICloud(_) => same,
         };
         start_changes(&app, &store, &account, &sign_in)
     })
@@ -556,6 +581,7 @@ async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<
         let mut mailbox = match accounts::load(&account)? {
             SignIn::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, &others, progress)?,
             SignIn::Google(c) => gmail::Client::connect(c, |_| store.gmail_cache(&account))?.scan(limit, &others, progress)?,
+            SignIn::ICloud(s) => icloud::Client::connect(&s.address, &s.password)?.scan(limit, &others, progress)?,
         };
         progress("Comparing links with lists of scam sites", 0, 0);
         store.bad_sites().compare(&mut mailbox);
@@ -585,6 +611,7 @@ fn main() {
             carry_over,
             connect_fastmail,
             connect_gmail,
+            connect_icloud,
             cancel_sign_in,
             open_message,
             mark_known,

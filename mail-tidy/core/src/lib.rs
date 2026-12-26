@@ -1,20 +1,24 @@
-//! Mail logic with no UI. `jmap` reads Fastmail and `gmail` reads Gmail; both
-//! produce a `Mailbox`, and everything after is shared. The only changes to mail
-//! are those in `filing`, made with a separate sign-in. `ai` is off unless the
-//! person turned it on.
+//! Mail logic with no UI. `jmap` reads Fastmail, `gmail` reads Gmail and `icloud`
+//! reads iCloud Mail; each produces a `Mailbox`, and everything after is shared.
+//! The only changes to mail are those in `filing`, once the person allowed them.
+//! `ai` is off unless the person turned it on.
 
 pub mod accounts;
 pub mod ai;
 pub mod analyze;
 mod automated;
 pub mod bad_sites;
+mod carddav;
 mod companies;
 mod download;
 pub mod filing;
 pub mod gmail;
 pub mod google;
+pub mod icloud;
+mod imap;
 pub mod jmap;
 pub mod marks;
+pub mod moved;
 pub mod overview;
 pub mod phishing;
 mod qr;
@@ -42,7 +46,7 @@ use std::path::Path;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
-    /// Fastmail's web address needs it. Empty for Gmail.
+    /// Fastmail's web address needs it. Empty for the others.
     pub thread_id: String,
     pub from_name: String,
     /// Lowercased. Empty when the message has no usable From address.
@@ -141,13 +145,14 @@ pub enum Provider {
     #[default]
     Fastmail,
     Gmail,
+    ICloud,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Mailbox {
     pub provider: Provider,
     pub account: String,
-    /// Names the account in web addresses: Fastmail's account id, or the Gmail address.
+    /// Names the account in web addresses: Fastmail's account id, or the address.
     pub web_account: String,
     /// Kept mail, Trash and Spam, told apart by `trashed` and `spam`.
     pub messages: Vec<Message>,

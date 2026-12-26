@@ -34,12 +34,14 @@
 <dialog id="connect-dialog" aria-labelledby="connect-title">
   <form id="connect-form" method="dialog">
     <h2 id="connect-title">Connect your mail</h2>
-    <p>The app asks for read-only access. It can look at mail, but not change it. If you want it to file messages for you, you can allow that later in Settings. To look for scams, it reads the text of recent unread messages, and looks for QR codes in pictures from people you don't know.</p>
+    <p id="connect-access"></p>
+    <p>To look for scams, it reads the text of recent unread messages, and looks for QR codes in pictures from people you don't know.</p>
     <p id="connect-from-setup">Already use Mail Tidy on another computer? <button type="button" id="connect-open-setup" class="quiet">Open a setup file</button></p>
     <fieldset class="pick">
       <legend>Mail service</legend>
       <label><input type="radio" name="service" value="fastmail" checked> Fastmail</label>
       <label><input type="radio" name="service" value="gmail"> Gmail</label>
+      <label><input type="radio" name="service" value="icloud"> iCloud Mail</label>
     </fieldset>
 
     <div id="for-fastmail">
@@ -63,6 +65,18 @@
       </ol>
       <label class="field" for="client-file">Google client file</label>
       <input id="client-file" type="file" accept=".json,application/json">
+    </div>
+
+    <div id="for-icloud" hidden>
+      <ol>
+        <li>Go to account.apple.com and sign in. Your Apple Account needs two-factor authentication.</li>
+        <li>Under Sign-In and Security, open App-Specific Passwords.</li>
+        <li>Generate a password for Mail Tidy. Copy it and paste it here.</li>
+      </ol>
+      <label class="field" for="icloud-address">iCloud Mail address</label>
+      <input id="icloud-address" type="email" autocomplete="off" spellcheck="false" placeholder="name@icloud.com">
+      <label class="field" for="icloud-password">App-specific password</label>
+      <input id="icloud-password" type="password" autocomplete="off" spellcheck="false">
     </div>
 
     <label class="field" for="limit">How much mail to read</label>
@@ -117,7 +131,7 @@
   <p id="changes-account" class="addr"></p>
 
   <form id="changes-form">
-    <p>When you press a button, Mail Tidy can move a message into one of your folders or mark it as read. It needs a second sign-in for that. The first one stays as it is and only reads.</p>
+    <p>When you press a button, Mail Tidy can move a message into one of your folders or mark it as read. <span id="changes-second">It needs a second sign-in for that. The first one stays as it is and only reads.</span></p>
     <div id="changes-fastmail">
       <ol>
         <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
@@ -135,6 +149,9 @@
         <li>Click Allow here, and sign in on the page that opens with the address above.</li>
       </ol>
       <p>Google's permission also covers writing and sending mail. Mail Tidy never does either.</p>
+    </div>
+    <div id="changes-icloud">
+      <p>For iCloud Mail this uses the password you already gave, because Apple has none that can only read. Mail Tidy never deletes or sends mail.</p>
     </div>
     <div id="changes-waiting" class="notice" role="status" hidden>
       <p>Finish signing in with Google in your browser.</p>

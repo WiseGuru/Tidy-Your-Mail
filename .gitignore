@@ -8,6 +8,9 @@
 # Repo
 !/.gitignore
 !/CLAUDE.md
+!/.docs-sync.json
+!/.dash-cleaner.json
+!/.local-review.json
 !/Brand Email Rules for an Older-Adult Scam Warning App_ Sending Domains, Never-Do Statements and Scam Patterns.md
 !/Spam, Phishing and Junk Detection for Mail Tidy_ What Exists, What to Build, and What to Avoid.md
 !/docs/

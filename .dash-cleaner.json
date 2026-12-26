@@ -1,0 +1,15 @@
+{
+  "//": "Scope and rulings for the dash-cleaner skill. The paths are the same as in .local-review.json: change both together. What is left out is generated.",
+  "codePaths": [
+    ".",
+    ":(exclude)*.md",
+    ":(exclude)mail-tidy/ui/sample-report.js",
+    ":(exclude)mail-tidy/core/Cargo.lock",
+    ":(exclude)mail-tidy/src-tauri/Cargo.lock",
+    ":(exclude)mail-tidy/package-lock.json"
+  ],
+  "docPaths": [
+    "*.md"
+  ],
+  "allow": []
+}

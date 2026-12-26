@@ -80,7 +80,7 @@ fn tidy(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn visible_text(html: &str) -> String {
+pub(crate) fn visible_text(html: &str) -> String {
     read(html).text
 }
 

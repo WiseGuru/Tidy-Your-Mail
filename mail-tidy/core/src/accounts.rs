@@ -10,6 +10,7 @@ use crate::bad_sites;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
 use crate::marks::Mark;
+use crate::moved;
 use crate::review;
 use crate::{write_private, Mailbox, People, Provider};
 use chrono::{DateTime, Utc};
@@ -105,7 +106,7 @@ impl Store {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());
@@ -113,6 +114,7 @@ impl Store {
         self.forget_cleared_messages(account)?;
         self.forget_set_aside(account)?;
         self.forget_filing(account)?;
+        self.forget_moved(account)?;
         self.save_list(&left)
     }
 
@@ -148,7 +150,8 @@ impl Store {
         self.folder.join(format!("mailbox-{}.json", account.id()))
     }
 
-    pub fn save_mailbox(&self, account: &Account, mailbox: Mailbox, checked_at: DateTime<Utc>) -> Result<(), String> {
+    pub fn save_mailbox(&self, account: &Account, mut mailbox: Mailbox, checked_at: DateTime<Utc>) -> Result<(), String> {
+        self.restore_ids(account, &mut mailbox.messages);
         let saved = SavedMailbox { checked_at, findings_version: FINDINGS_VERSION, mailbox };
         let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
         write_private(&self.mailbox_file(account), &bytes).map_err(|e| format!("Mail was checked, but the results couldn't be saved: {e}"))

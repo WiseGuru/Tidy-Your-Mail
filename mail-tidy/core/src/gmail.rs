@@ -646,8 +646,8 @@ impl Service for Changer {
         Ok(answer["id"].as_str().unwrap_or_default().to_string())
     }
 
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<(), String> {
-        self.change(&Change::Label { message, add, remove }).map(drop)
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
+        self.change(&Change::Label { message, add, remove }).map(|_| None)
     }
 
     fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {

@@ -1,5 +1,6 @@
-//! Builds the address that opens a message in Fastmail's or Gmail's own web
-//! page. Neither service documents these formats: see FR-4 in docs/ROADMAP.md.
+//! Builds the address that opens a message in the mail service's own web page.
+//! Neither Fastmail nor Gmail documents these formats: see FR-4 in docs/ROADMAP.md.
+//! For iCloud none is known, so the address opens the mailbox: see FR-6 there.
 
 use crate::{Mailbox, Message, Provider};
 use reqwest::Url;
@@ -27,6 +28,7 @@ pub(crate) fn address(mailbox: &Mailbox, m: &Message) -> Option<String> {
             url.query_pairs_mut().append_pair("authuser", &mailbox.web_account);
             url
         }
+        Provider::ICloud => Url::parse("https://www.icloud.com/mail/").ok()?,
     };
     if mailbox.provider == Provider::Gmail {
         // "All mail" leaves Spam out.
@@ -55,6 +57,8 @@ mod tests {
         assert_eq!(address(&gmail, &m).unwrap(), "https://mail.google.com/mail/?authuser=a%2Bb%40gmail.example#all/18c");
         m.spam = true;
         assert!(address(&gmail, &m).unwrap().ends_with("#spam/18c"));
+        let icloud = mailbox(Provider::ICloud, "pat@icloud.com");
+        assert_eq!(address(&icloud, &message("0a1b-7-12", "")).unwrap(), "https://www.icloud.com/mail/");
     }
 
     #[test]

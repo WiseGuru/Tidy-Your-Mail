@@ -14,9 +14,10 @@ use mail_tidy_core::ai::run::{Model, Waiting, Watch};
 use mail_tidy_core::ai::settings::{is_gguf, Choice, Service, Settings};
 use mail_tidy_core::ai::usage::Summary;
 use mail_tidy_core::setup::RemoteAi;
+use mail_tidy_core::moved::FollowedSources;
 use mail_tidy_core::source::{Header, Sources};
 use mail_tidy_core::urlscan::{self, LookUp};
-use mail_tidy_core::{gmail, jmap};
+use mail_tidy_core::{gmail, icloud, jmap};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -323,11 +324,13 @@ pub fn remove_every_key(store: &Store) -> Result<(), String> {
     places.iter().try_for_each(|place| accounts::remove_ai_key(place))
 }
 
-fn mail(store: &Store, account: &Account) -> Result<Box<dyn Sources>, String> {
-    Ok(match accounts::load(account)? {
+fn mail(store: &Store, account: &Account) -> Result<FollowedSources, String> {
+    let mail: Box<dyn Sources> = match accounts::load(account)? {
         SignIn::Fastmail(token) => Box::new(jmap::Client::connect(&token)?),
         SignIn::Google(c) => Box::new(gmail::Client::connect(c, |_| store.gmail_cache(account))?),
-    })
+        SignIn::ICloud(s) => Box::new(icloud::Client::connect(&s.address, &s.password)?),
+    };
+    FollowedSources::new(mail, store, account)
 }
 
 #[derive(Clone, Serialize)]
@@ -377,7 +380,7 @@ pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
         // One account's sign-in failing doesn't stop the others.
         let mut problems: Vec<String> = Vec::new();
         for (account, new) in waiting {
-            let result = mail(&store, &account).and_then(|mut mail| new.read(&store, &model, mail.as_mut(), look_up, now, &watch));
+            let result = mail(&store, &account).and_then(|mut mail| new.read(&store, &model, &mut mail, look_up, now, &watch));
             if let Err(why) = result {
                 if !problems.contains(&why) {
                     problems.push(why);

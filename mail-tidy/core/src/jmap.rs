@@ -54,8 +54,14 @@ fn trusted(url: &Url) -> bool {
 }
 
 /// Fastmail serves what people send from a host of its own, apart from its website.
+/// Its name can start with the place that keeps the account, as in `phl-www`.
 fn trusted_for_downloads(url: &Url) -> bool {
-    trusted(url) || url.scheme() == "https" && url.host_str() == Some("www.fastmailusercontent.com")
+    let is_place = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
+    let for_files = |host: &str| {
+        let place = host.strip_suffix("www.fastmailusercontent.com");
+        place.is_some_and(|place| place.is_empty() || place.strip_suffix('-').is_some_and(is_place))
+    };
+    trusted(url) || url.scheme() == "https" && url.host_str().is_some_and(for_files)
 }
 
 fn body(response: Result<Response, reqwest::Error>) -> Result<Value, String> {
@@ -538,8 +544,8 @@ impl Service for Changer {
         Ok(answer["created"][NEW_FOLDER]["id"].as_str().unwrap_or_default().to_string())
     }
 
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<(), String> {
-        self.change(Change::Relocate { message, add, remove }).map(drop)
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
+        self.change(Change::Relocate { message, add, remove }).map(|_| None)
     }
 
     fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
@@ -794,8 +800,11 @@ pub(crate) mod tests {
     #[test]
     fn pictures_are_only_downloaded_from_fastmail() {
         let trusts = |url: &str| trusted_for_downloads(&Url::parse(url).unwrap());
-        assert!(trusts("https://www.fastmailusercontent.com/jmap/download/a/b/c") && trusts("https://api.fastmail.com/x"));
-        for bad in ["http://www.fastmailusercontent.com/x", "https://evil.fastmailusercontent.com/x", "https://fastmailusercontent.com.evil.example/x", "https://evil.example/x"] {
+        for good in ["https://www.fastmailusercontent.com/jmap/download/a/b/c", "https://phl-www.fastmailusercontent.com/jmap/download/a/b/c", "https://api.fastmail.com/x"] {
+            assert!(trusts(good), "{good}");
+        }
+        for bad in ["http://www.fastmailusercontent.com/x", "http://phl-www.fastmailusercontent.com/x", "https://evilwww.fastmailusercontent.com/x", "https://-www.fastmailusercontent.com/x",
+            "https://a.phl-www.fastmailusercontent.com/x", "https://evil.fastmailusercontent.com/x", "https://fastmailusercontent.com.evil.example/x", "https://evil.example/x"] {
             assert!(!trusts(bad), "{bad}");
         }
         assert!(!trusted(&Url::parse("https://www.fastmailusercontent.com/x").unwrap()), "mail itself never comes from there");

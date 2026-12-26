@@ -1,6 +1,6 @@
 # Mail Tidy
 
-An app for Mac and Linux that looks at your Fastmail and Gmail accounts and suggests what to read, what could go, and which rules would help. It also points out possible scams, likely spam, and real mail that landed in Spam. It only reads your mail, unless you [let it file messages and mark them as read](#file-and-mark-mail). It never deletes or sends mail.
+An app for Mac and Linux that looks at your Fastmail, Gmail and iCloud Mail accounts and suggests what to read, what could go, and which rules would help. It also points out possible scams, likely spam, and real mail that landed in Spam. It only reads your mail, unless you [let it file messages and mark them as read](#file-and-mark-mail). It never deletes or sends mail.
 
 ## Build it on an Apple Silicon MacBook
 
@@ -62,6 +62,19 @@ Gmail, with the client file described in the next section. A full Trash can take
 cargo run --manifest-path core/Cargo.toml --example live_check gmail ~/path/to/client.json
 ```
 
+iCloud Mail, with your address and an [app-specific password](#connect-icloud-mail). The password isn't shown as you paste it. This also prints how iCloud's server works, which the app relies on but Apple doesn't describe:
+
+```bash
+read -rsp "App-specific password: " P; echo
+printf %s "$P" | cargo run --manifest-path core/Cargo.toml --example live_check icloud you@icloud.com; unset P
+```
+
+To see the same kind of counts for everything the app itself read at its last check, give it the app's data folder. It needs no sign-in, contacts no service and changes nothing. On Linux:
+
+```bash
+cargo run --manifest-path core/Cargo.toml --example live_check saved ~/.local/share/app.mailtidy.desktop
+```
+
 ## Connect Gmail with your own Google Cloud project
 
 A project set up for another mail app, such as Penguin Mail, works. Make a separate client in it:
@@ -79,6 +92,21 @@ Good to know:
 - Removing the app's access in your Google Account signs out every app that uses the same project. Disconnect in Mail Tidy only removes the sign-in from this computer.
 - Google limits reading to about 250 messages a minute at the pace this app uses. Reading a message's text costs three times as much, so checking 300 messages for scams takes about four minutes. What was read is remembered in a private file so later checks are quick, and a stopped scan picks up where it left off.
 - Once the app is connected, delete the downloaded JSON file or keep it somewhere private.
+
+## Connect iCloud Mail
+
+1. Go to [account.apple.com](https://account.apple.com) and sign in. Your Apple Account needs two-factor authentication.
+2. Under Sign-In and Security, open App-Specific Passwords, and generate one for Mail Tidy.
+3. In Mail Tidy, choose Connect your mail, then iCloud Mail. Type your iCloud Mail address and paste the password.
+
+Good to know:
+
+- **The password allows more than reading.** Apple has no read-only sign-in, so whoever has this password can also change, delete and send mail, and change your contacts. Mail Tidy only reads, unless you let it [file mail and mark it as read](#file-and-mark-mail). To end the password, press Remove next to it in your Apple Account.
+- **A new password for your Apple Account ends it too.** Then make a new app-specific one, and choose Sign in again in Settings.
+- **Open iCloud Mail opens your mailbox, not the message.** No address that opens a single message is known, so the app tells you the subject to look for.
+- **With a domain of your own in iCloud,** type your address that ends in icloud.com, me.com or mac.com. If you have several of those, type your main one, not an alias.
+- **An Apple Account from work or school** has no iCloud Mail, so it can't be connected.
+- **If you move a message to another folder yourself,** the app sees it as a new one. If you had pressed Done, Later or Not a scam on it, do that again.
 
 ## Several accounts and Settings
 
@@ -108,7 +136,7 @@ Settings also has:
 In Settings, under Move to another computer, choose Save setup. Then choose Open setup in Mail Tidy on the other computer. The file has your accounts' addresses, everything you marked or cleared, the folders you file into, and your colors, text size and reading limits. It never holds any mail.
 
 - **A password protects the file.** It needs at least 12 characters, and it can't be reset.
-- **Sign-ins and keys are left out unless you tick the box.** Without them, you sign in to each account again. With them, anyone who has the file and its password can read your mail, and change it if you allowed [filing](#file-and-mark-mail). Delete the file once you've used it.
+- **Sign-ins and keys are left out unless you tick the box.** Without them, you sign in to each account again. With them, anyone who has the file and its password can read your mail. They can also change it if you allowed [filing](#file-and-mark-mail) in Fastmail or Gmail, and in [iCloud](#connect-icloud-mail) always. Delete the file once you've used it.
 - **Opening a file only adds.** What you already chose on that computer stays. You see what is in the file first.
 - **Each sign-in is tried before it is saved**, so the computer has to be online. If one doesn't work, the app says so, and you can sign in again.
 - **Only open a file you saved yourself.** Someone else's could mark their own address as known.
@@ -172,7 +200,7 @@ Choosing No AI deletes everything it wrote. The totals of what you used stay unt
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`) or Gmail (`gmail.rs`, `google.rs`), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), files mail (`filing.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 | `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
@@ -195,16 +223,17 @@ The pages fill the window. In a narrow one, or with large text, the chosen messa
 - **Mark as read** and **File** are there if you [allow them](#file-and-mark-mail). Mark as read takes the place of Done.
 - **Cleared** lists what you took off the list, with a button to put each one back.
 
-Done and Later are saved on this computer and change only this app's list. The message stays where it is in Fastmail or Gmail, and stays unread there until you open it. If the app later finds signs of a scam in a message you cleared, it still shows it under "Possible scams".
+Done and Later are saved on this computer and change only this app's list. The message stays where it is in your mail service, and stays unread there until you open it. If the app later finds signs of a scam in a message you cleared, it still shows it under "Possible scams".
 
 Each account shows up to 200 messages in each group. When there are more, Alerts says so, and clearing some brings up the rest.
 
 ## File and mark mail
 
-The app can move a message into one of your folders, and mark one as read, in Fastmail or Gmail itself. This is off until you allow it for an account: in Settings, choose File and mark mail. It needs a second sign-in, because the first can only read.
+The app can move a message into one of your folders, and mark one as read, in the mail service itself. This is off until you allow it for an account: in Settings, choose File and mark mail. Fastmail and Gmail need a second sign-in for it, because the first can only read.
 
 - **Fastmail:** a second JMAP token that includes Email and isn't read-only. Fastmail lets such a token delete mail too. The app has no way to ask for that.
 - **Gmail:** Google's sign-in opens once more. `gmail.modify` has to be added in your Google Cloud project first ([step 2](#connect-gmail-with-your-own-google-cloud-project)). Google's permission also covers writing and sending mail. The app has no way to do either.
+- **iCloud Mail:** nothing more to sign in with. The password you gave already allows it, and the app starts to use it for this only once you click Allow.
 
 **Choose your folders once.** Pick a folder such as Bills, then where in it mail goes: straight in, by year, or by year and month. The app suggests the way that folder is already laid out. Month folders can be named like `03`, `March`, `Mar`, `2026-03`, `03 March` or `03 - March`, in English.
 
@@ -220,7 +249,7 @@ The app can move a message into one of your folders, and mark one as read, in Fa
 
 The app says "Filed" or "Marked as read" only after the mail service confirms it. If something goes wrong, the message comes back to the list with the reason. Undo and Put back also reverse the change in the mail service, unless the message was moved since. After the next check, a message you marked as read is no longer listed anywhere in the app.
 
-Stop changes deletes the second sign-in from this computer. To end it completely, also remove the token in Fastmail, or the app's access in your Google Account.
+Stop changes deletes the second sign-in from this computer. To end it completely, also remove the token in Fastmail, or the app's access in your Google Account. For iCloud, the app goes back to only reading.
 
 ## Colors, Trash and Keep
 
@@ -280,7 +309,7 @@ Any other alert stays under "Not sure" or "Possible scams". Even here, don't use
 
 **Not spam.** Press Not spam under "Looks like spam", and that address is never listed there again. Its mail is still checked for scams.
 
-These marks count in every account and take effect right away. They change only this app's lists: nothing moves in Fastmail or Gmail, and nobody is told. Remove one at the bottom of "Possible scams" or "Could go".
+These marks count in every account and take effect right away. They change only this app's lists: nothing moves in your mail service, and nobody is told. Remove one at the bottom of "Possible scams" or "Could go".
 
 **Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason. One strong sign or two weaker ones list the message under "Possible scams". A single weaker sign is added to the reasons of a message that was already listed.
 
@@ -331,16 +360,16 @@ Mail from government addresses, mail that mentions something like a bill or an a
 
 ## Things that must stay true
 
-- Mail is read with a sign-in that is only used for reading. In `core/src/jmap.rs`, `Client` refuses any request not listed in `READ_METHODS`, apart from downloading a picture. In `core/src/gmail.rs`, it only sends GET requests, and its sign-in only asks for read-only permissions.
-- Mail changes only when the person presses a button, in an account where they allowed it. `Changer`, in the same two files, can only move one message, mark one as read or unread, or make one folder. It can't delete or send.
-- Tokens go only to Fastmail or Google, over HTTPS. A key for an AI service goes only to the address it was saved for.
+- Mail is read with code that can't ask for a change and, except in iCloud, with a sign-in that is only used for reading. In `core/src/jmap.rs`, `Client` refuses any request not listed in `READ_METHODS`, apart from downloading a picture. In `core/src/gmail.rs`, it only sends GET requests, and its sign-in only asks for read-only permissions. In `core/src/imap.rs`, `Reader` can only ask what `Question` lists, and in `core/src/carddav.rs`, only what `Ask` lists.
+- Mail changes only when the person presses a button, in an account where they allowed it. `Changer`, in `jmap.rs`, `gmail.rs` and `icloud/change.rs`, can only move one message, mark one as read or unread, or make one folder. It can't delete or send.
+- A sign-in goes only to the service it is for, over an encrypted connection. A key for an AI service goes only to the address it was saved for.
 - The dashboard can save or remove a sign-in or key, but cannot read it back.
 - No AI model reads mail until the person chooses one and, if mail would leave their network, agrees to where it goes. A model's answer never moves, deletes or marks mail, and never removes a warning.
 - The dashboard can only open, check, mark or file something from the lists it was last given, and can only name an account that is connected. It never supplies an address, a date or a folder's name.
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
-It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. It also saves what you mark as known, not a scam or not spam, which messages you cleared, and the folders you file into, with the one last used for each sender. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
+It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. For iCloud, which has no previews, the app reads the first lines of each message itself, and doesn't keep more than the preview. It also saves what you mark as known, not a scam or not spam, which messages you cleared, the folders you file into, with the one last used for each sender, and for iCloud which messages it moved. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
 
 - **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
 - **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.

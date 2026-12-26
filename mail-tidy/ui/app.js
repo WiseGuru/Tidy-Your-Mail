@@ -19,7 +19,42 @@ const isConnected = () => Boolean(report) && !report.sample;
 const hasResults = () => Boolean(report) && report.accounts.some((a) => a.checked_at);
 const hasSeveral = () => report.accounts.length > 1;
 const accountOf = (item) => report.accounts.find((a) => a.id === item.account);
-const mailName = (account) => (account.provider === "gmail" ? "Gmail" : "Fastmail");
+const READ_ONLY_ACCESS = "The app asks for read-only access. It can look at mail, but not change it. If you want it to file messages for you, you can allow that later in Settings.";
+const STOP_SECOND_SIGN_IN = "The second sign-in will be deleted from this computer. Your folder choices are kept.";
+/* What differs between the mail services. `open` is what its button does. `stop` and `stopped` are about ending changes. */
+const SERVICES = {
+  fastmail: {
+    name: "Fastmail", open: "Open in Fastmail",
+    access: READ_ONLY_ACCESS,
+    rescue: "To rescue it, open it in Fastmail and choose Not spam.",
+    noRules: "Fastmail doesn't offer a way for apps to add rules, so you add the ones you like yourself.",
+    stop: STOP_SECOND_SIGN_IN,
+    stopped: "To end the sign-in itself, remove it in Fastmail too.",
+    makeRule: "Click Create rule beside the search bar and choose the action shown here.",
+    actions: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters" },
+  },
+  gmail: {
+    name: "Gmail", open: "Open in Gmail",
+    access: READ_ONLY_ACCESS,
+    rescue: "To rescue it, open it in Gmail and choose Not spam. Gmail deletes spam after 30 days.",
+    noRules: "Gmail calls these filters. This version can't add them, so you add the ones you like yourself.",
+    stop: STOP_SECOND_SIGN_IN,
+    stopped: "To end the sign-in itself, remove it in your Google Account too.",
+    makeRule: "Open the search options in the search bar, click Create filter and choose the action shown here.",
+    actions: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters" },
+  },
+  icloud: {
+    name: "iCloud Mail", open: "Open iCloud Mail",
+    access: "Mail Tidy only reads your mail and contacts, unless you let it file messages later in Settings. Apple has no read-only sign-in, so this password would also let an app delete and send mail, and change your contacts. Mail Tidy never does any of that.",
+    rescue: "To rescue it, open iCloud Mail, look in Junk and move it to your inbox.",
+    noRules: "This version can't add rules to iCloud Mail, so you add the ones you like yourself.",
+    stop: "Mail Tidy will only read this mail again. Your folder choices are kept.",
+    stopped: "It still reads it.",
+    actions: { trash: "Move it to Trash", folder: "Move it to a folder, such as Newsletters" },
+  },
+};
+const serviceOf = (account) => SERVICES[account.provider];
+const mailName = (account) => serviceOf(account).name;
 const mailNames = () => [...new Set(report.accounts.map(mailName))].join(" or ");
 
 function el(tag, props = {}, ...children) {
@@ -82,9 +117,12 @@ const days = (iso) => Math.floor((Date.now() - new Date(iso)) / 86400000);
 
 function openButton(item) {
   if (!item.id) return null;
-  const label = `Open in ${mailName(accountOf(item))}`;
+  const account = accountOf(item);
+  const label = serviceOf(account).open;
   return el("button", { "aria-label": `${label}: ${item.subject || "(no subject)"}`, onclick: async () => {
-    try { await invoke("open_message", { account: item.account, id: item.id }); } catch (e) { toast(String(e)); }
+    try { await invoke("open_message", { account: item.account, id: item.id }); } catch (e) { return toast(String(e)); }
+    // No address is known that opens one message there.
+    if (account.provider === "icloud") toast(`In iCloud Mail, look for "${item.subject || "(no subject)"}"`);
   } }, label);
 }
 
@@ -288,9 +326,7 @@ const REVIEW = [
   { kind: "urgent", list: "read_urgent", title: "Act soon",
     advice: () => "The sender's address checks out, but scams copy alerts like this one. Don't use its links. Open the company's app, type its web address yourself, or call the number on your card or bill." },
   { kind: "rescue", list: "spam_rescues", title: "Found in Spam",
-    advice: (item) => (mailName(accountOf(item)) === "Gmail"
-      ? "This looks genuine. To rescue it, open it in Gmail and choose Not spam. Gmail deletes spam after 30 days."
-      : "This looks genuine. To rescue it, open it in Fastmail and choose Not spam.") },
+    advice: (item) => `This looks genuine. ${serviceOf(accountOf(item)).rescue}` },
   { kind: "check", list: "read_check", title: "Not sure",
     advice: () => "This may matter, but look carefully. If it asks for money, a password or a quick decision, don't use its links. Go to the company's website or call them." },
   { kind: "service", list: "read_services", title: "Services you use",
@@ -715,11 +751,6 @@ function wantedRules(account) {
   return account.rules.filter((r) => c[r.from_email] !== "keep" && (r.basis !== "volume" || c[r.from_email] === "go"));
 }
 
-const ACTIONS = {
-  fastmail: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters" },
-  gmail: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters" },
-};
-
 function rulesView() {
   const count = report.accounts.reduce((n, a) => n + wantedRules(a).length, 0);
   if (!count) return [el("h2", {}, "No rules to suggest"),
@@ -733,24 +764,24 @@ function rulesView() {
 /* Rules are made inside each mail service, so each account has its own steps. */
 function accountRules(account, rules) {
   if (!rules.length) return [];
-  const gmail = account.provider === "gmail";
+  const service = serviceOf(account);
+  // Only iCloud makes its rules from an address, not from a search.
+  const bySender = account.provider === "icloud";
+  const what = bySender ? "address" : "search";
+  const steps = bySender
+    ? ["Click Copy address next to a rule below.", "On icloud.com/mail, click the Settings button at the top of the mailbox list, then Settings, then Rules. Click Add.",
+      "Choose that the rule is for mail from this sender, and paste the address.", "Choose the action shown here, and add the rule."]
+    : ["Click Copy search next to a rule below.", `Paste it into the search bar in ${service.name} and check the results.`, service.makeRule];
   return [
     accountHeading(account),
-    el("p", { class: "lede" }, gmail
-      ? "Gmail calls these filters. This version can't add them, so you add the ones you like yourself."
-      : "Fastmail doesn't offer a way for apps to add rules, so you add the ones you like yourself."),
-    el("ol", { class: "steps" },
-      el("li", {}, "Click Copy search next to a rule below."),
-      el("li", {}, `Paste it into the search bar in ${mailName(account)} and check the results.`),
-      el("li", {}, gmail
-        ? "Open the search options in the search bar, click Create filter and choose the action shown here."
-        : "Click Create rule beside the search bar and choose the action shown here.")),
+    el("p", { class: "lede" }, service.noRules),
+    el("ol", { class: "steps" }, ...steps.map((step) => el("li", {}, step))),
     cards(rules.map((r) => el("article", { class: "item" },
       ...sender(r.from_name, r.from_email),
-      el("p", { class: "subject" }, `Action to choose: ${ACTIONS[account.provider][r.action]}`),
+      el("p", { class: "subject" }, `Action to choose: ${service.actions[r.action]}`),
       el("p", {}, `${r.reason} ${plural(r.recent_count, "email")} came in the last 90 days.`),
-      el("div", { class: "choose" }, el("span", { class: "search" }, r.search),
-        el("button", { "aria-label": `Copy search for ${r.from_name}`, onclick: () => copy(r.search, "Search copied") }, "Copy search"))))),
+      el("div", { class: "choose" }, el("span", { class: "search" }, bySender ? r.from_email : r.search),
+        el("button", { "aria-label": `Copy ${what} for ${r.from_name}`, onclick: () => copy(bySender ? r.from_email : r.search, bySender ? "Address copied" : "Search copied") }, `Copy ${what}`))))),
   ];
 }
 
@@ -898,8 +929,12 @@ let aiReading = null;
 let aiAgain = false;
 /* Why it had to stop, for the Alerts page. */
 let aiProblem = "";
+/* A model is being set up, and mail was to be read meanwhile. Only one model runs at a time. */
+let settingUpAi = false;
+let readAfterSetup = false;
 async function readWithAi() {
   if (!isConnected()) return;
+  if (settingUpAi) { readAfterSetup = true; return; }
   if (aiReading) { aiAgain = true; return; }
   do {
     aiAgain = false;
@@ -975,18 +1010,18 @@ const LIMITS = {
   fastmail: [["2000", "Newest 2,000 messages"], ["10000", "Newest 10,000 messages"], ["50000", "Newest 50,000 messages (slower)"]],
   gmail: [["2000", "Newest 2,000 messages (about 10 minutes)"], ["10000", "Newest 10,000 messages (about 45 minutes)"], ["50000", "Newest 50,000 messages (over 3 hours)"]],
 };
+LIMITS.icloud = LIMITS.fastmail;
 const limitOptions = (provider) => LIMITS[provider].map(([value, label]) => el("option", { value }, label));
 let signInLink = "";
 let connecting = false;
 const service = () => document.querySelector("input[name=service]:checked").value;
 
 function showService() {
-  const gmail = service() === "gmail";
-  $("for-gmail").hidden = !gmail;
-  $("for-fastmail").hidden = gmail;
+  for (const name of Object.keys(SERVICES)) $(`for-${name}`).hidden = name !== service();
+  $("connect-access").textContent = SERVICES[service()].access;
   $("connect-error").textContent = "";
   $("limit").replaceChildren(...limitOptions(service()));
-  $("limit").value = gmail ? "2000" : "10000";
+  $("limit").value = service() === "gmail" ? "2000" : "10000";
 }
 function setConnecting(on) {
   connecting = on;
@@ -995,6 +1030,8 @@ function setConnecting(on) {
   document.querySelectorAll("#connect-form input, #connect-form select").forEach((i) => { i.disabled = on; });
   if (!on) $("waiting").hidden = true;
 }
+
+const forgetTyped = () => { $("token").value = $("icloud-password").value = ""; };
 
 $("connect-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1008,12 +1045,14 @@ $("connect-form").addEventListener("submit", async (event) => {
   setConnecting(true);
   let added;
   try {
-    added = service() === "gmail"
-      ? await invoke("connect_gmail", { clientFile: await file.text() })
-      : await invoke("connect_fastmail", { token: $("token").value });
+    added = await {
+      fastmail: () => invoke("connect_fastmail", { token: $("token").value }),
+      gmail: async () => invoke("connect_gmail", { clientFile: await file.text() }),
+      icloud: () => invoke("connect_icloud", { address: $("icloud-address").value, password: $("icloud-password").value }),
+    }[service()]();
   } catch (e) {
     $("connect-error").textContent = String(e);
-    $("token").value = "";
+    forgetTyped();
     return;
   } finally { setConnecting(false); }
   saveLimit(added.account, $("limit").value);
@@ -1026,7 +1065,7 @@ $("connect-form").addEventListener("submit", async (event) => {
 $("connect-cancel").addEventListener("click", () => $("connect-dialog").close());
 $("connect-dialog").addEventListener("close", () => {
   if (connecting) invoke("cancel_sign_in");
-  $("token").value = "";
+  forgetTyped();
   $("client-file").value = "";
   $("connect-error").textContent = "";
 });
@@ -1035,10 +1074,11 @@ for (const id of ["copy-link", "changes-copy-link"]) $(id).addEventListener("cli
   try { await navigator.clipboard.writeText(signInLink); $(id).textContent = "Link copied"; }
   catch { $(id).textContent = "Couldn't copy the link"; }
 });
-/* `provider` is set when signing in again to an account of that service. */
-function openConnect(provider = "fastmail") {
+/* `provider` and `address` are set when signing in again to an account. */
+function openConnect(provider = "fastmail", address = "") {
   if (!tauri) return toast("Connecting works in the app, not in a browser");
   document.querySelector(`input[name=service][value=${provider}]`).checked = true;
+  $("icloud-address").value = provider === "icloud" ? address : "";
   showService();
   $("connect-dialog").showModal();
 }
@@ -1063,7 +1103,7 @@ function accountSettings(account) {
     say(saveLimit(account.id, limit.value) ? "Saved. It applies the next time mail is checked." : "Couldn't save that choice.");
   } }, ...limitOptions(account.provider));
   limit.value = savedLimit(account.id);
-  const signIn = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openConnect(account.provider); } }, "Sign in again");
+  const signIn = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openConnect(account.provider, account.address); } }, "Sign in again");
   const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam go too." : "";
   const disconnect = askFirst("Disconnect", `Its sign-ins, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
   const changes = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openChanges(account.id); } }, "File and mark mail");
@@ -1114,11 +1154,13 @@ function showChanges() {
   $("changes-account").textContent = `${mailName(account)}: ${account.address}`;
   $("changes-form").hidden = account.changes;
   $("changes-setup").hidden = $("changes-close").hidden = !account.changes;
-  $("changes-fastmail").hidden = account.provider === "gmail";
+  $("changes-fastmail").hidden = account.provider !== "fastmail";
   $("changes-gmail").hidden = account.provider !== "gmail";
+  $("changes-icloud").hidden = account.provider !== "icloud";
+  $("changes-second").hidden = account.provider === "icloud";
   if (!account.changes) return;
-  $("changes-stop").replaceChildren(askFirst("Stop changes", "The second sign-in will be deleted from this computer. Your folder choices are kept.", "Yes, stop", async () => {
-    if (await changeSetup("stop_changes", {})) sayChanges(`Mail Tidy can't change this mail any more. To end the sign-in itself, remove it in ${account.provider === "gmail" ? "your Google Account" : "Fastmail"} too.`);
+  $("changes-stop").replaceChildren(askFirst("Stop changes", serviceOf(account).stop, "Yes, stop", async () => {
+    if (await changeSetup("stop_changes", {})) sayChanges(`Mail Tidy can't change this mail any more. ${serviceOf(account).stopped}`);
   }).box);
   showTopics();
   if (!folders.length) loadFolders();
@@ -1330,13 +1372,18 @@ function aiDraft() {
 }
 /* Holds the form still while the app works on it. */
 async function aiWork(status, work) {
+  settingUpAi = true;
   const buttons = $("ai-form").querySelectorAll("button:not(#ai-cancel), input, select");
   buttons.forEach((b) => { b.disabled = true; });
   $("ai-error").textContent = "";
   $("ai-status").textContent = status;
   try { $("ai-status").textContent = await work() || ""; }
   catch (e) { $("ai-status").textContent = ""; $("ai-error").textContent = String(e); }
-  finally { buttons.forEach((b) => { b.disabled = false; }); }
+  finally {
+    buttons.forEach((b) => { b.disabled = false; });
+    settingUpAi = false;
+    if (readAfterSetup) { readAfterSetup = false; readWithAi(); }
+  }
 }
 $("open-ai").addEventListener("click", async () => {
   await showAiState();

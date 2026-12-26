@@ -11,6 +11,7 @@ use crate::ai::client::server_address;
 use crate::ai::settings::{Choice, Service};
 use crate::filing::Filing;
 use crate::marks::Mark;
+use crate::moved::Moved;
 use crate::review::{Reviewed, SetAside};
 use crate::web::plain;
 use crate::{clean_address, clean_text, write_private};
@@ -44,6 +45,9 @@ pub struct Setup {
     pub accounts: Vec<Account>,
     marks: BTreeMap<Mark, BTreeSet<String>>,
     set_aside: Reviewed,
+    /// Missing from files made before the app could move iCloud mail.
+    #[serde(default)]
+    moved: Moved,
     /// By account id.
     filing: BTreeMap<String, Filing>,
     /// What the window keeps for itself.
@@ -146,6 +150,7 @@ impl Setup {
             marked.retain(|name| if *mark == Mark::MessageNotScam { names_a_message(name) } else { !name.is_empty() && clean_address(name) == *name });
         }
         self.set_aside.retain(|key, _| names_a_message(key));
+        self.moved.retain(|key, now| names_a_message(key) && plain(now).is_some());
         for state in self.set_aside.values_mut() {
             if let SetAside::Filed { path, .. } = state {
                 *path = clean_text(path, MAX_FOLDER_PATH);
@@ -235,7 +240,7 @@ impl Store {
         for account in &accounts {
             filing.insert(account.id(), self.filing(account)?);
         }
-        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, filing, window, secrets })
+        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, moved: self.all_moved()?, filing, window, secrets })
     }
 
     /// Adds the setup to what is here. Sign-ins and the AI are left to the app,
@@ -250,6 +255,7 @@ impl Store {
         for (mark, marked) in &setup.marks {
             self.add_marks(*mark, marked.clone())?;
         }
+        self.add_moved(setup.moved.clone())?;
         self.add_set_aside(setup.set_aside.clone())
     }
 }
@@ -283,6 +289,7 @@ mod tests {
         store.mark_sender(Mark::NotSpam, "news@shop.example").unwrap();
         store.mark_not_scam(&a.id(), "M1", Some("shop@x.example")).unwrap();
         store.set_aside(&a.id(), "M2", Some(SetAside::Done)).unwrap();
+        store.add_moved([(format!("{} M2", a.id()), "M7".to_string())].into()).unwrap();
         let filing = json!({ "allowed": true, "topics": [topic("F1", Layout::Year)], "last": { "bank@x.example": "F1" } });
         store.add_filing(&a, &serde_json::from_value(filing).unwrap()).unwrap();
         store.allow_changes(&a, true).unwrap();
@@ -310,6 +317,7 @@ mod tests {
             assert_eq!(to.marks(mark).unwrap(), from.marks(mark).unwrap(), "{mark:?}");
         }
         assert_eq!(to.state(&a.id(), "M2").unwrap(), Some(SetAside::Done));
+        assert_eq!(to.all_moved().unwrap(), from.all_moved().unwrap());
         let filing = to.filing(&a).unwrap();
         assert_eq!((filing.topics, filing.last), (from.filing(&a).unwrap().topics, from.filing(&a).unwrap().last));
         assert!(!filing.allowed, "changing mail needs its own sign-in on this computer");
@@ -394,6 +402,7 @@ mod tests {
                 format!("{id} M1"): { "state": "filed", "path": "Bills\u{202e}\n2026", "change": { "from": ["in"], "to": "F1" } },
                 "0000 M2": { "state": "done" }
             },
+            "moved": { format!("{id} M1"): "M9", format!("{id} M2"): "../M9", "0000 M3": "M9" },
             "filing": {
                 &id: { "allowed": true, "topics": [topic("F1", Layout::Year), topic("../F2", Layout::Year)], "last": { "ok@x.example": "F1", "no@x.example": "F3", "bad one": "F1" } },
                 "0000": { "allowed": true, "topics": [], "last": {} }
@@ -413,6 +422,7 @@ mod tests {
         assert_eq!(store.marks(Mark::MessageNotScam).unwrap(), [format!("{id} M1")].into());
         assert!(matches!(store.state(&id, "M1").unwrap(), Some(review::SetAside::Filed { path, .. }) if path == "Bills 2026"));
         assert_eq!(store.all_set_aside().unwrap().len(), 1);
+        assert_eq!(store.all_moved().unwrap(), [(format!("{id} M1"), "M9".to_string())].into());
         let filing = store.filing(&setup.accounts[0]).unwrap();
         assert!(!filing.allowed && filing.topics.len() == 1 && filing.last.keys().eq(["ok@x.example"]), "{filing:?}");
     }
