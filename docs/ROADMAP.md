@@ -91,6 +91,7 @@ Current version: **0.3.0**.
 | FR-20 | [Read and answer mail on an Android phone](#fr-20-read-and-answer-mail-on-an-android-phone) | 2026-12-25 | In progress; stages in [android-plan.md](android-plan.md) |
 | FR-21 | [Connect Gmail through its API on the phone](#fr-21-connect-gmail-through-its-api-on-the-phone) | 2026-12-25 | Not started; optional, after FR-20 |
 | FR-22 | [Flag what a message is](#fr-22-flag-what-a-message-is) | 2026-12-26 | Built; waits for a check with real accounts |
+| FR-23 | [Move secrets out of contacts](#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | Not started; ready to build the scan |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -153,7 +154,7 @@ Also scan the Spam folder and list messages that look genuine, so the person can
 **Built.** The rules are in the [README](../mail-tidy/README.md#how-it-decides). **Left to do:** see on a real account whether it finds real mail, and nothing else.
 
 - **A matching address isn't proof.** From can be forged, and Spam is where forgeries land, so only a passed sender check counts, and one sign from [FR-3](#fr-3-flag-possible-phishing) rules a message out.
-- **A sensitive topic isn't evidence**, since scams are written to look like bills and account alerts.
+- **A sensitive topic isn't evidence**, since scams are written to look like bills and account alerts. It only narrows: list mail from a sender the person doesn't know needs one on top of the evidence, because on a real account nearly everything listed was genuine advertising.
 - **Spam stays out of everything else** through its own mark on `Message`, so it can't change the reading list, delete groups, rules, counts or habits.
 - **A sender without a DMARC record can still pass**, if the message carries a valid signature from the domain in its From address. That is the same proof.
 
@@ -343,7 +344,7 @@ The owner decided on 2026-12-25:
 Why it works as it does:
 
 - **Services come last.** Before "Not sure", they would push down mail from a person the app doesn't know yet.
-- **For contacts and people written to, only a role address makes a service.** How often someone writes, or that they write through a mailing list, says nothing about whether they are a person. A company in the contacts with an unusual address therefore stays among people. To fix one, add its role word to `OFFICE_ROLES` in `automated.rs`, never its name.
+- **For contacts and people written to, only a role address makes a service.** How often someone writes, or that they write through a mailing list, says nothing about whether they are a person. A company in the contacts with an unusual address therefore stays among people, unless it only sends list mail that the person usually deletes and never answered: what the person does with the mail does say something. To fix another, add its role word to `OFFICE_ROLES` in `automated.rs`, never its name.
 - **`OFFICE_ROLES` is apart from `ROLES`**, because `ROLES` also decides what may be suggested for deletion.
 - **An alert's wording earns it nothing.** Scammers write exactly these alerts, so the sender decides whether one goes under "Act soon". A known company's alert that isn't confirmed goes under "Not sure", not to the bottom with services.
 - **"Needs you" changes a message's place and nothing else**, because the AI can be talked into it. A message from a stranger stays yellow there, and one with an AI caution or a malicious site isn't moved. It is done in the window, so the lists that the rules make stay as they are.
@@ -404,3 +405,37 @@ Why it works as it does:
 - **Sites that many senders share are the risk.** Two things keep them out: a list of common ones (`MAILING_SERVICES`), and mail from companies the person has a history with, which shows that a site is shared. If a real newsletter is listed as a possible scam for its site, add the service it is sent with to that list.
 - **A friend's link to such a site is only a weaker sign.** Their account may be broken into, but they may also be passing the link on to ask about it.
 - **"Mark as scam" and "Mark as spam" stand beside the other buttons** under "Read these", because the owner looked for them there and didn't expect them behind Flag….
+
+## FR-23: Move secrets out of contacts
+
+Find contacts that hold passwords, Social Security numbers or other secrets, copy those to 1Password, and then remove them from the contact.
+
+The owner decided on 2026-12-26 that the app may remove a secret from a contact, but only when both are true:
+
+1. **The app has verified the record in 1Password.** It reads the saved item back and compares it with what the contact holds.
+2. **The person has ticked a box** saying they confirmed that it is there.
+
+**Build it in three steps**, each useful without the next:
+
+1. **Scan.** Request notes, custom fields, names and phone numbers besides email addresses, in `Client` in `jmap.rs` and `contacts` in `gmail.rs`. The sign-ins for reading should already allow this. Then see how many false alarms real contacts give.
+2. **Copy to 1Password**, with its command-line tool `op`. The person reviews each find, picks a vault and presses a button. Its [SDKs](https://developer.1password.com/docs/sdks/desktop-app-integrations) that sign in through the desktop app are for Go, JavaScript and Python, and the core is Rust.
+3. **Remove from the contact**, under the two conditions above.
+
+**What to look for:** Social Security and card numbers, and values labeled as a password, PIN, passport or account number. That includes a contact made only to hold one, such as "Bank PIN" with the PIN as its phone number. Birthdays, home addresses and ordinary phone numbers aren't flagged. A password without a label will sometimes be missed.
+
+**Traps:**
+
+- **The scan must not create a new copy of the secret.** Keep it in memory only: never in `mailbox-<id>.json`, a log, a setup file or an AI request. The window gets the contact's name, the kind of secret and a masked value.
+- **Never pass a secret as a command argument**, where other programs can see it. `op` can [create an item from standard input](https://www.1password.dev/cli/reference/management-commands/item). Test that first, since [an older version failed at it](https://1password.community/discussion/130246/1password-cli-2-error-creating-with-json).
+- **The box starts unticked, and counts for one record**, not for a whole list. If the read-back fails or differs, it can't be ticked.
+- **Read the contact again right before changing it**, and stop if it changed since the scan. Remove only the text that was found, and leave the rest of the contact as it was.
+- **Removing can't be undone from the app**, because it keeps no copy. The one in 1Password is what is left, which is why both conditions matter.
+- **Copies can remain** on synced phones and in backups. Say so, and suggest changing an exposed password.
+- **Without 1Password or `op`, the scan still works** and says what it found.
+
+**To settle before step 3:**
+
+- **The sign-in.** The app can't change contacts today: `Changer` covers mail only, and Google's sign-in for changes asks only for `gmail.modify`. Check what each service offers, keep it optional and apart from the sign-in for reading, and file what it allows beyond this as a security finding, as [S-3](closed/s-3.md) did for mail.
+- **A contact made only to hold a secret.** Removing the secret leaves a nearly empty contact. Whether the app may delete it is for the owner to decide. Until then it doesn't.
+
+When step 3 ships, update what the app may change in [SECURITY.md](SECURITY.md#what-is-protected), the [README](../mail-tidy/README.md#things-that-must-stay-true) and `CLAUDE.md`.

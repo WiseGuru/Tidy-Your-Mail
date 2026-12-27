@@ -904,9 +904,11 @@ pub(crate) mod tests {
                     _ => "\"Shop, Inc\" <News@Shop.example>",
                 };
                 let auth = if id == "k1" { "mx.google.com; dmarc=fail" } else { "mx.google.com; dmarc=pass" };
+                // An advertisement in Spam wouldn't be read.
+                let subject = if id.starts_with('j') { "Your order has shipped" } else { "Hi" };
                 let marker = if id == "k1" { "x-other" } else { "list-id" };
                 (200, json!({ "id": id, "snippet": "It&#39;s here &amp;lt;", "internalDate": Utc::now().timestamp_millis().to_string(),
-                    "payload": { "headers": [{ "name": "From", "value": from }, { "name": "Subject", "value": "Hi" }, { "name": marker, "value": "x" },
+                    "payload": { "headers": [{ "name": "From", "value": from }, { "name": "Subject", "value": subject }, { "name": marker, "value": "x" },
                         { "name": "Authentication-Results", "value": auth }, { "name": "Authentication-Results", "value": "mx.google.com; dmarc=pass" }] } }))
             }
         }

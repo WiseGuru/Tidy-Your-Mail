@@ -4,7 +4,7 @@
 //! `analyze::Sorter` decides, as it does for the desktop. What the desktop lists
 //! nowhere is in `Group::Rest`.
 
-use crate::analyze::{could_be_listed, is_old, spam_rescues, Place, Placed, Sorter, SpamSigns};
+use crate::analyze::{could_be_listed, habits_since, is_old, spam_rescues, Place, Placed, Sorter, SpamSigns};
 use crate::automated::Senders;
 use crate::phishing::Known;
 use crate::{DateTime, Mailbox, Message, ReadItem, Utc};
@@ -49,7 +49,7 @@ pub fn sort(mailbox: &Mailbox, inbox: &HashSet<String>, now: DateTime<Utc>) -> V
     let (spam, messages): (Vec<&Message>, Vec<&Message>) = mailbox.messages.iter().partition(|m| m.spam);
     let known = Known::new(&mailbox.messages, &mailbox.people, now);
     let senders = Senders::new(&messages);
-    let sorter = Sorter { mailbox, known: &known, senders: &senders };
+    let sorter = Sorter::new(mailbox, &messages, &known, &senders, habits_since(&messages, now));
     let spam_signs = SpamSigns::new(&sorter, &messages, now);
 
     let in_inbox = messages.iter().filter(|m| inbox.contains(&m.id)).map(|m| {
@@ -116,6 +116,23 @@ mod tests {
             let suspected = group == Group::PossibleScams;
             assert_eq!((item.can_clear, item.can_file, item.can_set_aside), (suspected, !suspected, !suspected), "{name}");
         });
+    }
+
+    #[test]
+    fn a_newsletter_in_her_contacts_that_she_deletes_is_with_services() {
+        const LETTER: &str = "access@paper.example";
+        let mail = |from: &str, trashed: bool, days: i64| Message {
+            id: format!("{from}{days}"), from_email: from.into(), auth: Auth::Pass, bulk: true, trashed, received_at: now() - Duration::days(days), ..Default::default()
+        };
+        let group = |deleted: i64| {
+            let mut messages: Vec<Message> = (1..=10).map(|n| mail("other@shop.example", true, n)).collect();
+            messages.extend((1..=10).map(|n| mail(LETTER, n <= deleted, n)));
+            messages.push(mail(LETTER, false, 0));
+            let mut mailbox = Mailbox { messages, ..Default::default() };
+            mailbox.people.contacts.insert(LETTER.into());
+            group_of_last(&mailbox).0
+        };
+        assert_eq!((group(9), group(2)), (Group::Services, Group::Contacts));
     }
 
     #[test]

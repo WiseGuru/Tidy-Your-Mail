@@ -52,7 +52,7 @@ This reads the newest 100 messages, Trash, Spam and who you write to, and the te
 Fastmail, with a read-only JMAP token that includes Email and Contacts. The token isn't shown as you paste it:
 
 ```bash
-read -rsp "Fastmail token: " T; echo
+printf "Fastmail token: "; read -rs T; echo
 printf %s "$T" | cargo run --manifest-path core/Cargo.toml --example live_check fastmail; unset T
 ```
 
@@ -171,7 +171,7 @@ This is off until you choose a model in Settings, under AI reading:
 | My own server | The address of Ollama, llama.cpp or another server that works like OpenAI's | To that server |
 | A remote service | An account and API key at Fireworks, Claude or another that works like OpenAI's | To that company, over an encrypted connection |
 
-The app tries the model on a practice message, and saves your choice only if that works. A model file runs on the graphics card if it can, and otherwise on the processor, which is much slower. Get model files from a source you trust. On an Intel Mac, only the other two choices work.
+The app tries the model on a practice message, and saves your choice only if that works. A model file runs on the graphics card if it can, and otherwise on the processor, which is much slower. Get model files from a source you trust. On an Intel Mac, or one with a macOS older than 13.3, only the other two choices work.
 
 **Which model to choose.** Of 24 models [compared](../docs/AI_BENCHMARK.md), these did best for what they need:
 
@@ -289,6 +289,7 @@ Mail from personal providers such as gmail.com never counts unless it is marked.
 **Services you use.** Notices from companies and other organizations, kept apart so that they don't crowd out mail from people. A message is here if it comes from one of these:
 
 - Someone you know, if the address is a role such as `billing@`, `support@` or `noreply@`. That includes addresses in your contacts. A sender you only marked as known also counts if its mail looks like mailing list mail.
+- A newsletter in your contacts that you usually delete, if it only ever sends mailing list mail and you never wrote to it, answered it or marked it as known. Addresses at personal providers such as gmail.com stay with your contacts.
 - A sender you have a history with: three or more confirmed messages from that company that you opened and kept, the oldest at least 30 days old. The message itself must be confirmed and show no sign of a scam.
 
 A person who writes from their own address at such a company isn't a service.
@@ -374,7 +375,7 @@ Signs aren't proof, and a message without any isn't proven safe.
 
 Mail from government addresses, mail that mentions something like a bill or an appointment, and possible scams are never listed here, unless you flagged them as spam yourself.
 
-**Found in Spam.** A message is listed only if the mail service confirmed the sender's address, the app has read its text and found no sign of a scam, and you know the sender or have kept more of their mail than you deleted. An important-sounding subject doesn't count, because scams have those too.
+**Found in Spam.** A message is listed only if the mail service confirmed the sender's address, the app has read its text and found no sign of a scam, and you know the sender or have kept more of their mail than you deleted. Mailing list mail from a sender you don't know must also be about something that may matter, by the same rule as under "Not sure", so sales and newsletters stay in Spam. An important-sounding subject is never enough by itself, because scams have those too.
 
 ## Things that must stay true
 

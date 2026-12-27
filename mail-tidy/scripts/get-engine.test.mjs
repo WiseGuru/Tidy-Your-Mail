@@ -11,6 +11,12 @@ test("keeps the server, each library once under the name it is loaded by, and th
   assert.deepEqual(wanted(["llama-server.exe", "llama.exe", "llama.dll", "llama-cli-impl.dll", "LICENSE-LLVM-OpenMP"]), ["llama-server.exe", "llama.dll", "LICENSE-LLVM-OpenMP"]);
 });
 
+test("keeps the rpc library on a Mac, where the server doesn't start without it", () => {
+  assert.deepEqual(wanted([
+    "llama-server", "ggml-rpc-server", "libggml-rpc.dylib", "libggml-rpc.1.dylib", "libggml-rpc.1.3.0.dylib",
+  ]), ["llama-server", "libggml-rpc.1.dylib"]);
+});
+
 test("a download that isn't the known one is refused", () => {
   assert.throws(() => verify(Buffer.from("x"), FILES["aarch64-apple-darwin"][1]), /known hash/);
   verify(Buffer.from("x"), "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881");
