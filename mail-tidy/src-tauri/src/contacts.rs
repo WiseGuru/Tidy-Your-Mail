@@ -1,12 +1,14 @@
-//! The window's side of moving secrets out of contacts. The window names a find
-//! or a vault that it was given here, and never gets or gives a secret. The rules
-//! for removing one are in `mail_tidy_core::contacts`.
+//! The window's side of moving secrets out of contacts. The window names a contact
+//! or a vault that it was given here. It gets a secret only from `reveal_contact`,
+//! `contact_texts` and `review_edits`, when the person asks to see it. The rules
+//! for changing a contact are in `mail_tidy_core::contacts`.
 
 use crate::accounts::{self, SignIn};
 use crate::{background, show_sign_in, store, Busy, CANCEL_SIGN_IN};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::contacts::onepassword::{Failure, Op, Vault};
-use mail_tidy_core::contacts::{Cards, ContactChanger, Finds, Listed};
+use mail_tidy_core::contacts::secrets::Kind;
+use mail_tidy_core::contacts::{Cards, ContactChanger, Editable, Finds, Listed, Outcome, Review};
 use mail_tidy_core::{gmail, google, icloud, jmap};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -14,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Manager};
 
 /// What the last check found, only in memory. It stays locked while 1Password asks
-/// the person, so two requests can't work on the same find.
+/// the person, so two requests can't work on the same contact.
 #[derive(Default)]
 pub struct Found(Mutex<State>);
 
@@ -85,11 +87,6 @@ pub async fn check_contacts(app: AppHandle) -> Result<Checked, String> {
     .await
 }
 
-#[tauri::command]
-pub async fn contact_finds(app: AppHandle) -> Result<Vec<Listed>, String> {
-    background(move || Ok(app.state::<Found>().lock().finds.list())).await
-}
-
 /// The vaults to choose from. 1Password asks the person first.
 #[tauri::command]
 pub async fn password_vaults(app: AppHandle) -> Result<Vec<Vault>, String> {
@@ -101,9 +98,56 @@ pub async fn password_vaults(app: AppHandle) -> Result<Vec<Vault>, String> {
     .await
 }
 
+/// Does something with the finds that needs neither 1Password nor the internet.
+async fn with_finds<T: Send + 'static>(app: AppHandle, act: impl FnOnce(&mut Finds) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    background(move || act(&mut app.state::<Found>().lock().finds)).await
+}
+
+#[tauri::command]
+pub async fn contact_finds(app: AppHandle) -> Result<Vec<Listed>, String> {
+    with_finds(app, |finds| Ok(finds.list())).await
+}
+
+/// The contact with its secrets. Only when the person presses Show.
+#[tauri::command]
+pub async fn reveal_contact(app: AppHandle, id: u32) -> Result<Listed, String> {
+    with_finds(app, move |finds| finds.reveal(id)).await
+}
+
+/// The contact's text, to edit. Only when the person presses Edit.
+#[tauri::command]
+pub async fn contact_texts(app: AppHandle, id: u32) -> Result<Vec<Editable>, String> {
+    with_finds(app, move |finds| finds.texts(id)).await
+}
+
+/// `start` and `end` are where the person's selection is in the field's text.
+#[tauri::command]
+pub async fn highlight_text(app: AppHandle, id: u32, field: usize, start: usize, end: usize) -> Result<(), String> {
+    with_finds(app, move |finds| finds.highlight(id, field, start, end)).await
+}
+
+#[tauri::command]
+pub async fn label_part(app: AppHandle, id: u32, part: u32, kind: Kind) -> Result<(), String> {
+    with_finds(app, move |finds| finds.label(id, part, kind)).await
+}
+
+#[tauri::command]
+pub async fn drop_part(app: AppHandle, id: u32, part: u32) -> Result<(), String> {
+    with_finds(app, move |finds| finds.drop_part(id, part)).await
+}
+
+#[tauri::command]
+pub async fn hide_contact(app: AppHandle, id: u32) -> Result<(), String> {
+    with_finds(app, move |finds| {
+        finds.hide(id);
+        Ok(())
+    })
+    .await
+}
+
 /// `account` and `vault` are ids from `password_vaults`.
 #[tauri::command]
-pub async fn save_secret(app: AppHandle, id: u32, account: String, vault: String) -> Result<(), String> {
+pub async fn save_parts(app: AppHandle, id: u32, account: String, vault: String) -> Result<(), String> {
     background(move || {
         let found = app.state::<Found>();
         let mut found = found.lock();
@@ -114,29 +158,46 @@ pub async fn save_secret(app: AppHandle, id: u32, account: String, vault: String
     .await
 }
 
+/// `confirmed` is the box that the person ticked for this item.
 #[tauri::command]
-pub async fn hide_find(app: AppHandle, id: u32) -> Result<(), String> {
-    background(move || {
-        app.state::<Found>().lock().finds.hide(id);
+pub async fn stage_removal(app: AppHandle, id: u32, item: u32, confirmed: bool) -> Result<(), String> {
+    with_finds(app, move |finds| finds.stage_removal(id, item, confirmed)).await
+}
+
+/// `texts` has the number of each field that the person changed, and its new text.
+#[tauri::command]
+pub async fn stage_edit(app: AppHandle, id: u32, texts: Vec<(usize, String)>) -> Result<(), String> {
+    with_finds(app, move |finds| finds.stage_edit(id, &texts)).await
+}
+
+/// Forgets the unsaved changes to one contact, or to all.
+#[tauri::command]
+pub async fn discard_edits(app: AppHandle, id: Option<u32>) -> Result<(), String> {
+    with_finds(app, move |finds| {
+        finds.discard(id);
         Ok(())
     })
     .await
 }
 
-/// `confirmed` is the box that the person ticked for this one.
+/// What `save_edits` would do. `reveal` is for when the person presses Show.
 #[tauri::command]
-pub async fn remove_secret(app: AppHandle, id: u32, confirmed: bool) -> Result<(), String> {
+pub async fn review_edits(app: AppHandle, reveal: bool) -> Result<Review, String> {
+    with_finds(app, move |finds| Ok(finds.review(reveal))).await
+}
+
+/// Saves the changes that `review_edits` gave this `token` for.
+#[tauri::command]
+pub async fn save_edits(app: AppHandle, token: u32) -> Result<Vec<Outcome>, String> {
     background(move || {
         let found = app.state::<Found>();
         let mut found = found.lock();
         let store = store(&app)?;
-        let account = store.find(found.finds.account_of(id)?)?;
-        allowed(&store, &account)?;
-        found.finds.remove(id, confirmed, &op()?, || {
-            // Asked again, because 1Password may have kept the person busy for a while.
-            allowed(&store, &account)?;
+        let connect = |id: &str| {
+            let account = store.find(id)?;
             changer(&account, accounts::load_changing_contacts(&account)?)
-        })
+        };
+        found.finds.apply(token, Op::installed().as_ref(), |id| allowed(&store, &store.find(id)?), connect)
     })
     .await
 }

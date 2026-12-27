@@ -26,7 +26,7 @@ mod tests {
     use chrono::{Duration, Utc};
     use crate::accounts::{tests::TempStore, Account};
     use crate::carddav::tests::fake_contacts;
-    use crate::filing::{file, unfile, Filed, Filing, Layout, Place, Topic};
+    use crate::filing::{file, put, unfile, Filed, Filing, Layout, Place, Put, Topic};
     use crate::imap::tests::{fake_service, Log};
     use crate::moved::Followed;
     use crate::{Mailbox, Message, Provider};
@@ -142,6 +142,24 @@ mod tests {
         assert!(unfile(&mut followed, &first, filed.change()).unwrap());
         assert_eq!((uids(&mail, "INBOX").len(), uids(&mail, "Bills/2026").len()), (2, 0));
         assert!(into_bills(&mut Followed::new(&mut service, &store, &account), &first).is_ok(), "and filed again");
+    }
+
+    #[test]
+    fn a_message_goes_to_trash_or_out_of_junk_and_comes_back() {
+        let (servers, mail, _) = fake_icloud(|_| None);
+        mail.lock().unwrap().insert("Junk".into(), [(9, Vec::new())].into());
+        let store = TempStore::new("icloud-put");
+        let account = Account::new(Provider::ICloud, "pat@icloud.com");
+        let mut service = changer(&servers);
+        let count = |folder: &str| uids(&mail, folder).len();
+        for (start, to, path, target) in [(id("INBOX", 7, 5), Put::Trash, "Deleted Messages", "Deleted Messages"), (id("Junk", 7, 9), Put::Inbox, "Inbox", "INBOX")] {
+            let mut followed = Followed::new(&mut service, &store, &account);
+            let before = count(target);
+            let filed = put(&mut followed, &start, to).unwrap();
+            assert_eq!((filed.path.as_str(), count(target)), (path, before + 1));
+            assert!(unfile(&mut followed, &start, filed.change()).unwrap());
+            assert_eq!((count(target), count("INBOX"), count("Junk")), (before, 2, 1));
+        }
     }
 
     #[test]

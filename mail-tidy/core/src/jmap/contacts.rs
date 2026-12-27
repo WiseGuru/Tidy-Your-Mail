@@ -1,9 +1,9 @@
 //! Fastmail's contacts (RFC 9610, 9553): reading them for `contacts::secrets`, and
-//! taking a secret out of one.
+//! changing one.
 
 use super::*;
-use crate::contacts::secrets::{Card, Field, Find, Place};
-use crate::contacts::{Cards, ContactChanger, CHANGED_SINCE, NOT_CONFIRMED};
+use crate::contacts::secrets::{Card, Field, Place};
+use crate::contacts::{holds, Cards, Change, ContactChanger, Edit, CHANGED_SINCE, NOT_CONFIRMED};
 
 const PROPERTIES: &[&str] = &["id", "name", "nicknames", "organizations", "notes", "phones", "vCardProps"];
 
@@ -24,21 +24,105 @@ fn card(v: &Value) -> Option<Card> {
         .chain(each("nicknames").map(|(_, n)| string(&n["name"])))
         .chain(each("organizations").map(|(_, o)| string(&o["name"])));
     let mut fields = Vec::new();
+    let mut name = |key: String, label: &str, text: &Value, editable: bool| {
+        if !string(text).trim().is_empty() {
+            fields.push(Field { place: Place::Name, key, label: label.into(), text: string(text), editable });
+        }
+    };
+    // These repeat the name in a form that the app can't keep in step.
+    let is_plain = |v: &Value| ["sortAs", "phoneticSystem", "phoneticScript"].iter().all(|k| v[k].is_null());
+    let components = v["name"]["components"].as_array().map_or(&[][..], Vec::as_slice);
+    let can_change = is_plain(&v["name"]) && components.iter().all(|c| c["phonetic"].is_null());
+    for (i, part) in components.iter().enumerate().filter(|(_, c)| c["kind"] != "separator") {
+        name(format!("part:{i}"), label(&part["kind"]), &part["value"], can_change);
+    }
+    if components.is_empty() {
+        name("full".into(), "Name", &v["name"]["full"], can_change);
+    }
+    for (key, nickname) in each("nicknames") {
+        name(format!("nicknames:{key}"), "Nickname", &nickname["name"], true);
+    }
+    for (key, company) in each("organizations") {
+        name(format!("organizations:{key}"), "Company", &company["name"], is_plain(company));
+    }
     for (key, note) in each("notes") {
-        fields.push(Field { place: Place::Note, key: key.clone(), label: String::new(), text: string(&note["note"]), removable: true });
+        fields.push(Field { place: Place::Note, key: key.clone(), label: String::new(), text: string(&note["note"]), editable: true });
     }
     for (key, phone) in each("phones") {
-        fields.push(Field { place: Place::Phone, key: key.clone(), label: string(&phone["label"]), text: string(&phone["number"]), removable: true });
+        fields.push(Field { place: Place::Phone, key: key.clone(), label: string(&phone["label"]), text: string(&phone["number"]), editable: true });
     }
     // Written as [name, parameters, type, value]. The app doesn't know them well enough to change one.
     for (i, custom) in v["vCardProps"].as_array().into_iter().flatten().enumerate() {
         let label = string(&custom[0]).trim_start_matches("x-").replace('-', " ");
-        fields.push(Field { place: Place::Custom, key: i.to_string(), label, text: string(&custom[3]), removable: false });
+        fields.push(Field { place: Place::Custom, key: i.to_string(), label, text: string(&custom[3]), editable: false });
     }
     Some(Card { id: v["id"].as_str()?.into(), name: names.into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default(), fields })
 }
 
-/// Takes secrets out of contacts, with a token of its own. `ContactCard/set` can
+fn label(kind: &Value) -> &'static str {
+    match kind.as_str() {
+        Some("title") => "Title",
+        Some("given") => "First name",
+        Some("given2") => "Middle name",
+        Some("surname") => "Last name",
+        Some("surname2") => "Second last name",
+        Some("credential" | "generation") => "Suffix",
+        _ => "Name",
+    }
+}
+
+/// What to send for the changes, by the path of what each replaces.
+fn patch(contact: &Value, changes: &[Change]) -> Result<serde_json::Map<String, Value>, Problem> {
+    const ODD_ID: &str = "Fastmail sent an unexpected id, so nothing was changed.";
+    let mut patch = serde_json::Map::new();
+    let mut components = contact["name"]["components"].as_array().cloned().unwrap_or_default();
+    let before = components.clone();
+    for change in changes {
+        let new = change.new.as_ref();
+        let (all, one, key) = match (change.place, change.key.split_once(':')) {
+            (Place::Note, _) => ("notes", "note", change.key.as_str()),
+            (Place::Phone, _) => ("phones", "number", change.key.as_str()),
+            (Place::Name, Some((all @ ("nicknames" | "organizations"), key))) => (if all == "nicknames" { "nicknames" } else { "organizations" }, "name", key),
+            (Place::Name, None) => {
+                patch.insert("name/full".into(), json!(new));
+                continue;
+            }
+            (Place::Name, Some(("part", i))) => {
+                let part = i.parse().ok().and_then(|i: usize| components.get_mut(i)).ok_or(CHANGED_SINCE)?;
+                part["value"] = json!(new);
+                continue;
+            }
+            _ => return Err("The app can't change this part of a contact.".into()),
+        };
+        let key = plain(key).ok_or(ODD_ID)?;
+        // A company can have departments, which stay.
+        let has_more = all == "organizations" && !contact[all][key]["units"].is_null();
+        match new {
+            None if !has_more => patch.insert(format!("{all}/{key}"), Value::Null),
+            _ => patch.insert(format!("{all}/{key}/{one}"), json!(new)),
+        };
+    }
+    if components != before {
+        // A part that goes takes the separator before it, or else the one after it.
+        while let Some(at) = components.iter().position(|c| c["value"].is_null()) {
+            components.remove(at);
+            let is_separator = |at: usize| components.get(at).is_some_and(|c| c["kind"] == "separator");
+            if let Some(at) = [at.wrapping_sub(1), at].into_iter().find(|at| is_separator(*at)) {
+                components.remove(at);
+            }
+        }
+        // `full` says the same again, and is made from these when it isn't there.
+        let mut name = contact["name"].clone();
+        if let Some(name) = name.as_object_mut() {
+            name.remove("full");
+            name.insert("components".into(), json!(components));
+        }
+        patch.insert("name".into(), if components.is_empty() { Value::Null } else { name });
+    }
+    Ok(patch)
+}
+
+/// Changes contacts, with a token of its own. `ContactCard/set` can
 /// also make and delete contacts, so what is sent is built here and never passed in.
 pub struct Editor(Client);
 
@@ -63,7 +147,7 @@ impl Editor {
 
     /// The contact as it is now, and the state of all contacts, which any change moves on.
     fn look(&self, account: &str, id: &str) -> Result<(Value, String), Problem> {
-        let answer = self.0.call(json!([["ContactCard/get", { "accountId": account, "ids": [id], "properties": ["id", "notes", "phones"] }, "g"]]))?;
+        let answer = self.0.call(json!([["ContactCard/get", { "accountId": account, "ids": [id], "properties": PROPERTIES }, "g"]]))?;
         let contact = answer[0]["list"][0].clone();
         if contact.is_null() {
             return Err(Problem::new(Kind::Gone, CHANGED_SINCE));
@@ -73,24 +157,12 @@ impl Editor {
 }
 
 impl ContactChanger for Editor {
-    fn take_out(&mut self, find: &Find) -> Result<(), Problem> {
-        let (all, one) = match find.place() {
-            Place::Note => ("notes", "note"),
-            Place::Phone => ("phones", "number"),
-            _ => return Err("The app can't change this part of a contact.".into()),
-        };
+    fn change(&mut self, edit: &Edit) -> Result<Card, Problem> {
         let account = self.0.contacts_account.clone().ok_or("That token can't use contacts.")?;
-        let checked = |id: &str| plain(id).map(str::to_string).ok_or("Fastmail sent an unexpected id, so nothing was changed.");
-        let (id, key) = (checked(&find.card)?, checked(&find.field.key)?);
+        let id = plain(&edit.card).ok_or("Fastmail sent an unexpected id, so nothing was changed.")?.to_string();
         let (contact, state) = self.look(&account, &id)?;
-        if contact[all][&key][one] != find.field.text.as_str() {
-            return Err(CHANGED_SINCE.into());
-        }
-        let rest = find.rest();
-        let patch = match &rest {
-            Some(rest) => json!({ format!("{all}/{key}/{one}"): rest }),
-            None => json!({ format!("{all}/{key}"): null }),
-        };
+        let expected = edit.expected(&card(&contact).ok_or(CHANGED_SINCE)?)?;
+        let patch = patch(&contact, &edit.changes)?;
         let request = json!([["ContactCard/set", { "accountId": account, "ifInState": state, "update": { &id: patch } }, "c"]]);
         let answer = self.0.send(request).map_err(|e| if e.text.contains("stateMismatch") { CHANGED_SINCE.into() } else { e })?;
         if !answer[0]["updated"].as_object().is_some_and(|done| done.contains_key(&id)) {
@@ -101,10 +173,7 @@ impl ContactChanger for Editor {
             }.into());
         }
         let (contact, _) = self.look(&account, &id).map_err(|_| NOT_CONFIRMED)?;
-        if contact[all][&key][one].as_str() != rest.as_deref() {
-            return Err(NOT_CONFIRMED.into());
-        }
-        Ok(())
+        card(&contact).filter(|now| holds(now, &expected)).ok_or_else(|| NOT_CONFIRMED.into())
     }
 }
 
@@ -113,6 +182,7 @@ mod tests {
     use super::super::tests::fake_fastmail_that;
     use super::*;
     use crate::contacts::secrets::find;
+    use crate::contacts::tests::{edit_of, without};
     use std::sync::{Arc, Mutex};
 
     /// One contact, which changes as it is told to. `meddle` can change it before each answer.
@@ -133,8 +203,8 @@ mod tests {
                 _ if arguments["ifInState"] != contact["state"].as_str().unwrap_or("s1") => return json!({ "methodResponses": [["error", { "type": "stateMismatch" }, "c"]] }),
                 _ => {
                     for (path, value) in arguments["update"]["c1"].as_object().unwrap() {
-                        let (parent, last) = path.rsplit_once('/').unwrap();
-                        let parent = contact.pointer_mut(&format!("/{parent}")).unwrap().as_object_mut().unwrap();
+                        let (parent, last) = path.rsplit_once('/').map_or((String::new(), path.as_str()), |(p, l)| (format!("/{p}"), l));
+                        let parent = contact.pointer_mut(&parent).unwrap().as_object_mut().unwrap();
                         if value.is_null() { parent.shift_remove(last); } else { parent.insert(last.into(), value.clone()); }
                     }
                     json!({ "updated": { "c1": null } })
@@ -146,39 +216,77 @@ mod tests {
     fn editor(url: &str) -> Editor {
         Editor::check(Client::open(url, "fmu1-test", false).unwrap(), "pat@fastmail.example").unwrap()
     }
-    fn finds(url: &str) -> Vec<Find> {
-        Client::connect_to(url, "fmu1-test").unwrap().contact_cards().unwrap().cards.iter().flat_map(find).collect()
+    fn read(url: &str) -> Card {
+        Client::connect_to(url, "fmu1-test").unwrap().contact_cards().unwrap().cards.remove(0)
+    }
+    fn change(url: &str, edit: &Edit) -> Result<Card, String> {
+        editor(url).change(edit).map_err(|e| e.text)
+    }
+    fn sent(log: &Mutex<Vec<Value>>) -> Vec<Value> {
+        std::mem::take(&mut *log.lock().unwrap()).into_iter().filter(|r| r["methodCalls"][0][0] == "ContactCard/set").collect()
+    }
+    fn set(patch: Value) -> Value {
+        json!({ "using": [CORE, MAIL, CONTACTS], "methodCalls": [["ContactCard/set", { "accountId": "acc", "ifInState": "s1", "update": { "c1": patch } }, "c"]] })
     }
 
     #[test]
-    fn secrets_are_found_and_taken_out_one_at_a_time() {
+    fn a_contact_is_read_and_only_the_changed_fields_are_sent() {
         let (url, log) = fake_contacts(false, |_, _| {});
-        let found = finds(&url);
-        let places: Vec<_> = found.iter().map(|f| (f.place(), f.value(), f.shown().contact, f.shown().removable)).collect();
-        assert_eq!(places, [
-            (Place::Note, "Sunny24", "Bank PIN".to_string(), true), (Place::Phone, "4821", "Bank PIN".into(), true), (Place::Custom, "123-45-6789", "Bank PIN".into(), false),
+        let card = read(&url);
+        assert_eq!(card.name, "Bank PIN");
+        let fields: Vec<_> = card.fields.iter().map(|f| (f.place, f.label.as_str(), f.text.as_str(), f.editable)).collect();
+        assert_eq!(fields, [
+            (Place::Name, "First name", "Bank", true), (Place::Name, "Last name", "PIN", true), (Place::Note, "", "Likes tea\nPassword: Sunny24", true),
+            (Place::Phone, "", "4821", true), (Place::Phone, "home", "415-555-0132", true), (Place::Custom, "secret", "123-45-6789", false),
         ]);
+        assert_eq!(find(&card).iter().map(|f| f.field).collect::<Vec<_>>(), [2, 3, 5]);
         log.lock().unwrap().clear();
-        editor(&url).take_out(&found[0]).unwrap();
-        editor(&url).take_out(&found[1]).unwrap();
-        assert!(editor(&url).take_out(&found[2]).is_err());
-        let sets: Vec<Value> = log.lock().unwrap().iter().filter(|r| r["methodCalls"][0][0] == "ContactCard/set").cloned().collect();
-        let set = |patch: Value| json!({ "using": [CORE, MAIL, CONTACTS], "methodCalls": [["ContactCard/set", { "accountId": "acc", "ifInState": "s1", "update": { "c1": patch } }, "c"]] });
-        assert_eq!(sets, [set(json!({ "notes/n1/note": "Likes tea\nPassword: " })), set(json!({ "phones/p1": null }))]);
-        assert!(finds(&url).iter().all(|f| f.place() == Place::Custom));
-        // It is gone, so there is nothing left to do.
-        assert_eq!(editor(&url).take_out(&found[0]).unwrap_err().text, CHANGED_SINCE);
+        let edit = without(&card, 2, "Sunny24");
+        let now = change(&url, &edit).ok().unwrap();
+        assert_eq!(sent(&log), [set(json!({ "notes/n1/note": "Likes tea\nPassword: " }))]);
+        assert_eq!(change(&url, &edit).err().unwrap(), CHANGED_SINCE);
+        assert!(change(&url, &without(&now, 5, "123-45-6789")).err().unwrap().contains("can't change"));
+        assert!(sent(&log).is_empty());
+        let now = change(&url, &edit_of(&now, &[(1, ""), (2, "Tea"), (3, ""), (4, "1")])).ok().unwrap();
+        assert_eq!(sent(&log), [set(json!({
+            "notes/n1/note": "Tea", "phones/p1": null, "phones/p2/number": "1", "name": { "components": [{ "kind": "given", "value": "Bank" }] }
+        }))]);
+        assert_eq!(now.fields.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["Bank", "Tea", "1", "123-45-6789"]);
+    }
+
+    #[test]
+    fn a_name_is_changed_whole_or_not_at_all() {
+        let named = |name: Value| {
+            let first = Mutex::new(true);
+            fake_contacts(false, move |_, contact| if std::mem::take(&mut *first.lock().unwrap()) {
+                contact["name"] = name.clone();
+                contact["nicknames"] = json!({ "k1": { "name": "4821" } });
+                contact["organizations"] = json!({ "o1": { "name": "Bank", "units": [{ "name": "Loans" }] } });
+            })
+        };
+        let part = |kind: &str, value: &str| json!({ "kind": kind, "value": value });
+        let (url, log) = named(json!({ "full": "Bank PIN", "isOrdered": false, "components": [part("given", "Bank"), part("surname", "PIN")] }));
+        let card = read(&url);
+        change(&url, &edit_of(&card, &[(1, "Card"), (2, ""), (3, "")])).ok().unwrap();
+        assert_eq!(sent(&log), [set(json!({
+            "name": { "isOrdered": false, "components": [part("given", "Bank"), part("surname", "Card")] }, "nicknames/k1": null, "organizations/o1/name": null
+        }))]);
+        let (url, log) = named(json!({ "full": "Bank PIN" }));
+        change(&url, &edit_of(&read(&url), &[(0, "Bank")])).ok().unwrap();
+        assert_eq!(sent(&log), [set(json!({ "name/full": "Bank" }))]);
+        let (url, _) = named(json!({ "components": [part("given", "Bank")], "sortAs": { "given": "Bank" } }));
+        assert!(!read(&url).fields[0].editable);
     }
 
     #[test]
     fn a_contact_that_changed_stays_as_it_is() {
         let (url, _) = fake_contacts(false, |name, contact| if name == "ContactCard/set" { contact["state"] = json!("s2") });
-        let found = finds(&url);
-        assert_eq!(editor(&url).take_out(&found[0]).unwrap_err().text, CHANGED_SINCE);
-        assert_eq!(finds(&url).len(), 3);
+        let card = read(&url);
+        assert_eq!(change(&url, &without(&card, 2, "Sunny24")).err().unwrap(), CHANGED_SINCE);
+        assert_eq!(read(&url).fields[2].text, card.fields[2].text);
         // A change that isn't there afterwards doesn't count as made.
         let (url, _) = fake_contacts(false, |_, contact| contact["notes"]["n1"]["note"] = json!("Likes tea\nPassword: Sunny24"));
-        assert_eq!(editor(&url).take_out(&finds(&url)[0]).unwrap_err().text, NOT_CONFIRMED);
+        assert_eq!(change(&url, &without(&read(&url), 2, "Sunny24")).err().unwrap(), NOT_CONFIRMED);
     }
 
     #[test]

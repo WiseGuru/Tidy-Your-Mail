@@ -5,7 +5,7 @@
 //! other programs could see it. Nothing that `op` prints is shown or logged:
 //! `Failure` has the app's own words. 1Password asks the person before it answers.
 
-use super::secrets::{Find, Kind};
+use super::secrets::Kind;
 use crate::web::plain;
 use crate::{clean_text, MAX_NAME};
 use serde::Serialize;
@@ -92,6 +92,13 @@ pub struct Vault {
     pub name: String,
 }
 
+/// What one item holds.
+pub(super) struct Entry {
+    /// 1Password doesn't hide titles, so it has no secret in it.
+    pub title: String,
+    pub parts: Vec<(Kind, String)>,
+}
+
 /// An item this app made.
 pub struct Saved {
     vault: Vault,
@@ -140,27 +147,27 @@ impl Op {
         if all.is_empty() { Err(Failure::NoAccount.into()) } else { Ok(all) }
     }
 
-    /// An item that an earlier try made of the same secret.
-    pub(super) fn look_for(&self, vault: &Vault, find: &Find) -> Result<Option<Saved>, String> {
+    /// An item that an earlier try made of the same.
+    pub(super) fn look_for(&self, vault: &Vault, entry: &Entry) -> Result<Option<Saved>, String> {
         let items = self.ask(Ask::OurItems { vault }, b"")?;
-        for item in items.as_array().into_iter().flatten().filter(|item| item["title"] == find.title().as_str()) {
+        for item in items.as_array().into_iter().flatten().filter(|item| item["title"] == entry.title.as_str()) {
             let Some(id) = item["id"].as_str().and_then(plain) else { continue };
             let saved = Saved { vault: vault.clone(), id: id.into() };
-            if self.compare(&saved, find.value())? == Record::Same {
+            if self.compare(&saved, entry)? == Record::Same {
                 return Ok(Some(saved));
             }
         }
         Ok(None)
     }
 
-    pub(super) fn create(&self, vault: &Vault, find: &Find) -> Result<Saved, String> {
-        let made = self.ask(Ask::Create { vault }, item(find).to_string().as_bytes())?;
+    pub(super) fn create(&self, vault: &Vault, entry: &Entry) -> Result<Saved, String> {
+        let made = self.ask(Ask::Create { vault }, item(entry).to_string().as_bytes())?;
         let id = made["id"].as_str().and_then(plain).ok_or("1Password didn't say what it saved. Look for the new item there, then try again.")?;
         Ok(Saved { vault: vault.clone(), id: id.into() })
     }
 
     /// Reads the item from 1Password and compares.
-    pub(super) fn compare(&self, saved: &Saved, value: &str) -> Result<Record, String> {
+    pub(super) fn compare(&self, saved: &Saved, entry: &Entry) -> Result<Record, String> {
         let item = match self.ask(Ask::Item { vault: &saved.vault, id: &saved.id }, b"") {
             Err(Failure::Gone) => return Ok(Record::Gone),
             other => other?,
@@ -169,23 +176,35 @@ impl Op {
         if item["state"] == "ARCHIVED" {
             return Ok(Record::Gone);
         }
-        let same = item["fields"].as_array().into_iter().flatten().any(|f| f["type"] == "CONCEALED" && f["value"] == value);
+        let holds = |(kind, value): &(Kind, String)| item["fields"].as_array().into_iter().flatten().any(|f| f["type"] == form(*kind) && f["value"] == value.as_str());
+        let same = entry.parts.iter().all(holds);
         Ok(if same { Record::Same } else { Record::Different })
     }
 }
 
-fn item(find: &Find) -> Value {
-    let label = if find.kind == Kind::Pin { "PIN".to_string() } else { find.kind.name().to_lowercase() };
+/// How 1Password shows a part.
+fn form(kind: Kind) -> &'static str {
+    if kind.is_secret() { "CONCEALED" } else { "STRING" }
+}
+
+fn item(entry: &Entry) -> Value {
     let note = "Mail Tidy found this in a contact and saved it here.";
-    json!({
-        "title": find.title(),
-        "category": "SECURE_NOTE",
-        "tags": [TAG],
-        "fields": [
-            { "id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain", "value": note },
-            { "id": "secret", "type": "CONCEALED", "label": label, "value": find.value() }
-        ]
-    })
+    let mut fields = vec![json!({ "id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain", "value": note })];
+    // A Login has one place for each of these, which 1Password fills in on websites.
+    let first = |kind| entry.parts.iter().position(|(k, _)| *k == kind);
+    let (username, password) = (first(Kind::Username), first(Kind::Password));
+    for (i, (kind, value)) in entry.parts.iter().enumerate() {
+        let label = if *kind == Kind::Pin { "PIN".to_string() } else { kind.name().to_lowercase() };
+        fields.push(if Some(i) == username {
+            json!({ "id": "username", "type": form(*kind), "purpose": "USERNAME", "label": label, "value": value })
+        } else if Some(i) == password {
+            json!({ "id": "password", "type": form(*kind), "purpose": "PASSWORD", "label": label, "value": value })
+        } else {
+            json!({ "id": format!("part{}", i + 1), "type": form(*kind), "label": label, "value": value })
+        });
+    }
+    let category = if username.or(password).is_some() { "LOGIN" } else { "SECURE_NOTE" };
+    json!({ "title": entry.title, "category": category, "tags": [TAG], "fields": fields })
 }
 
 /// Where `op` is. An app that wasn't started from a terminal doesn't get its
@@ -269,9 +288,6 @@ fn explain(complaint: &str) -> Failure {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::contacts::secrets::tests::{card, field};
-    use crate::contacts::secrets::Place;
-    use crate::contacts::tests::find_in;
     use std::sync::{Arc, Mutex};
 
     /// A 1Password with one vault.
@@ -327,12 +343,13 @@ pub(crate) mod tests {
         let state = State::shared();
         let op = op(&state);
         assert_eq!(op.vaults().unwrap(), [vault()]);
-        let find = find_in(&card("Nora", vec![field(Place::Note, "", "Password: --vault \"x\"\ttab")]));
-        assert!(op.look_for(&vault(), &find).unwrap().is_none());
-        let saved = op.create(&vault(), &find).unwrap();
-        assert_eq!(op.compare(&saved, find.value()), Ok(Record::Same));
-        assert_eq!(op.compare(&saved, "other"), Ok(Record::Different));
-        assert!(op.look_for(&vault(), &find).unwrap().is_some());
+        let one = |title: &str, value: &str| Entry { title: title.into(), parts: vec![(Kind::Pin, value.into())] };
+        let entry = one("PIN from Nora", "--vault \"x\"\ttab");
+        assert!(op.look_for(&vault(), &entry).unwrap().is_none());
+        let saved = op.create(&vault(), &entry).unwrap();
+        assert_eq!(op.compare(&saved, &entry), Ok(Record::Same));
+        assert_eq!(op.compare(&saved, &one("PIN from Nora", "other")), Ok(Record::Different));
+        assert!(op.look_for(&vault(), &entry).unwrap().is_some());
         let get = "item get i0 --reveal --cache=false --vault v1 --account U1 --format json";
         let list = "item list --tags Mail Tidy --vault v1 --account U1 --format json";
         assert_eq!(state.lock().unwrap().asked, [
@@ -340,17 +357,39 @@ pub(crate) mod tests {
             "item create --vault v1 --account U1 --format json -", get, get, list, get,
         ]);
         assert_eq!(state.lock().unwrap().items[0], json!({
-            "title": "Password from Nora", "category": "SECURE_NOTE", "tags": ["Mail Tidy"],
+            "title": "PIN from Nora", "category": "SECURE_NOTE", "tags": ["Mail Tidy"],
             "fields": [
                 { "id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain", "value": "Mail Tidy found this in a contact and saved it here." },
-                { "id": "secret", "type": "CONCEALED", "label": "password", "value": "--vault \"x\"\ttab" }
+                { "id": "part1", "type": "CONCEALED", "label": "PIN", "value": "--vault \"x\"\ttab" }
             ],
             "id": "i0"
         }));
         state.lock().unwrap().items[0]["state"] = json!("ARCHIVED");
-        assert_eq!(op.compare(&saved, find.value()), Ok(Record::Gone));
+        assert_eq!(op.compare(&saved, &entry), Ok(Record::Gone));
         state.lock().unwrap().items.clear();
-        assert_eq!(op.compare(&saved, find.value()), Ok(Record::Gone));
+        assert_eq!(op.compare(&saved, &entry), Ok(Record::Gone));
+    }
+
+    #[test]
+    fn a_username_and_a_password_become_a_login() {
+        let state = State::shared();
+        let op = op(&state);
+        let parts = [(Kind::Password, "one"), (Kind::Username, "nora"), (Kind::Password, "two"), (Kind::Username, "pat"), (Kind::Other, "blue")];
+        let entry = |parts: &[(Kind, &str)]| Entry { title: "Nora".into(), parts: parts.iter().map(|(k, v)| (*k, v.to_string())).collect() };
+        let saved = op.create(&vault(), &entry(&parts)).unwrap();
+        assert_eq!(op.compare(&saved, &entry(&parts)), Ok(Record::Same));
+        // Each part counts, also what kind it is.
+        assert_eq!(op.compare(&saved, &entry(&[(Kind::Username, "nora"), (Kind::Password, "three")])), Ok(Record::Different));
+        assert_eq!(op.compare(&saved, &entry(&[(Kind::Password, "nora")])), Ok(Record::Different));
+        let item = &state.lock().unwrap().items[0];
+        assert_eq!(item["category"], "LOGIN");
+        assert_eq!(item["fields"].as_array().unwrap()[1..], [
+            json!({ "id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password", "value": "one" }),
+            json!({ "id": "username", "type": "STRING", "purpose": "USERNAME", "label": "username", "value": "nora" }),
+            json!({ "id": "part3", "type": "CONCEALED", "label": "password", "value": "two" }),
+            json!({ "id": "part4", "type": "STRING", "label": "username", "value": "pat" }),
+            json!({ "id": "part5", "type": "CONCEALED", "label": "other text", "value": "blue" }),
+        ]);
     }
 
     #[test]

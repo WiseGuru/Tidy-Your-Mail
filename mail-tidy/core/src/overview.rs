@@ -142,6 +142,8 @@ fn for_window(item: ReadItem, account: &AccountReport, filing: &Filing, found: &
     ReadItem {
         account: account.id.clone(),
         can_file,
+        can_trash: item.can_trash && filing.allowed,
+        can_rescue: item.can_rescue && filing.allowed,
         ai: reading.map(|r| Note::new(r, &destinations, malicious)),
         reasons: item.reasons.into_iter().chain(malicious.then(|| MALICIOUS.to_string())).collect(),
         check_next: suggested.cloned(),
@@ -708,8 +710,11 @@ mod tests {
         let off = combined(&store);
         assert!(!off.accounts[0].changes && !off.read_known[0].can_file && off.read_known[0].destinations.is_empty() && off.read_known[0].last_topic.is_none());
 
+        assert!(!off.spam_rescues[0].can_rescue);
+
         store.allow_changes(&account, true).unwrap();
         let on = combined(&store);
+        assert!(on.spam_rescues[0].can_rescue && !on.read_suspicious[0].can_trash);
         assert_eq!(on.read_known[0].destinations, [Destination { topic: "F1".into(), path: "Bills > 2026".into() }]);
         assert_eq!((on.read_known[0].last_topic.as_deref(), on.read_check[0].last_topic.as_deref()), (Some("F1"), None));
         assert!(on.read_check[0].can_file && !on.read_suspicious[0].can_file && !on.spam_rescues[0].can_file);

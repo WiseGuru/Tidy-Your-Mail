@@ -1,11 +1,10 @@
 //! Finds passwords, Social Security numbers and the like in a contact.
 //!
-//! `Card` and `Find` hold what the person wrote. They have no `Debug` and no
+//! `Card` and `Field` hold what the person wrote. They have no `Debug` and no
 //! `Serialize` on purpose, so that a secret can't end up in a log, a file or the
-//! window. `Shown` is what the window gets.
+//! window by accident. What the window gets is in `shown.rs`.
 
-use crate::{clean_text, MAX_NAME};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -17,7 +16,7 @@ pub enum Place {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     SocialSecurity,
@@ -26,6 +25,10 @@ pub enum Kind {
     Pin,
     Passport,
     AccountNumber,
+    /// Goes with a password, and is never looked for by itself.
+    Username,
+    /// Only the person can say that something is this.
+    Other,
 }
 
 impl Kind {
@@ -37,11 +40,17 @@ impl Kind {
             Kind::Pin => "PIN",
             Kind::Passport => "Passport number",
             Kind::AccountNumber => "Account number",
+            Kind::Username => "Username",
+            Kind::Other => "Other text",
         }
+    }
+
+    pub(crate) fn is_secret(self) -> bool {
+        self != Kind::Username
     }
 }
 
-/// One thing a contact holds.
+/// One thing a contact holds. Each part of the name is one too.
 #[derive(Clone)]
 pub struct Field {
     pub place: Place,
@@ -49,120 +58,174 @@ pub struct Field {
     pub key: String,
     pub label: String,
     pub text: String,
-    /// The app can take text out of it and leave the rest as it is.
-    pub removable: bool,
+    /// The app can change it and leave the rest of the contact as it is.
+    pub editable: bool,
 }
 
+#[derive(Clone)]
 pub struct Card {
     /// The service's own, and never shown.
     pub id: String,
+    /// The whole name, as the service shows it.
     pub name: String,
-    /// Besides the name, which is looked through as well.
     pub fields: Vec<Field>,
 }
 
 /// Something in a contact that belongs in a password manager.
-#[derive(Clone)]
 pub struct Find {
-    pub(crate) card: String,
-    pub(crate) field: Field,
-    range: Range<usize>,
+    /// Which of the card's fields it is in.
+    pub field: usize,
+    pub(crate) range: Range<usize>,
     pub kind: Kind,
-    /// The contact's name and the field's label, without any secret in them.
-    name: String,
-    label: String,
-}
-
-/// What the window may have.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Shown {
-    pub contact: String,
-    pub kind: &'static str,
-    pub place: Place,
-    pub label: String,
-    /// False if the person has to take it out themselves.
-    pub removable: bool,
-}
-
-const HIDDEN: &str = "•••";
-
-impl Find {
-    pub(crate) fn value(&self) -> &str {
-        &self.field.text[self.range.clone()]
-    }
-
-    /// The field once the secret is out of it. None if nothing is left.
-    pub(crate) fn rest(&self) -> Option<String> {
-        let rest = format!("{}{}", &self.field.text[..self.range.start], &self.field.text[self.range.end..]);
-        (!rest.trim().is_empty()).then_some(rest)
-    }
-
-    pub(crate) fn range(&self) -> Range<usize> {
-        self.range.clone()
-    }
-
-    pub fn place(&self) -> Place {
-        self.field.place
-    }
-
-    /// What to call it in 1Password, where titles aren't hidden.
-    pub(crate) fn title(&self) -> String {
-        format!("{} from {}", self.kind.name(), self.name)
-    }
-
-    pub fn shown(&self) -> Shown {
-        Shown { contact: self.name.clone(), kind: self.kind.name(), place: self.field.place, label: self.label.clone(), removable: self.field.removable }
-    }
-
-    /// The same secret in the same place, as an earlier check found it.
-    pub(crate) fn is(&self, other: &Find) -> bool {
-        self.card == other.card && self.field.place == other.field.place && self.field.key == other.field.key && self.field.text == other.field.text && self.range == other.range
-    }
-
-    /// `gone` was taken out of the contact. Another find in the same field has moved.
-    pub(crate) fn after(&mut self, gone: &Find) {
-        if self.card != gone.card || self.field.place != gone.field.place || self.field.key != gone.field.key {
-            return;
-        }
-        if let Some(rest) = gone.rest() {
-            if self.range.start >= gone.range.end {
-                let length = gone.range.len();
-                self.range = self.range.start - length..self.range.end - length;
-            }
-            self.field.text = rest;
-        }
-    }
 }
 
 /// Everything in one contact that should be moved.
 pub fn find(card: &Card) -> Vec<Find> {
-    let name = Field { place: Place::Name, key: String::new(), label: String::new(), text: card.name.clone(), removable: false };
-    let mut finds = Vec::new();
-    for field in std::iter::once(&name).chain(&card.fields) {
-        let named_after = if field.place == Place::Name { "" } else { card.name.as_str() };
-        for (range, kind) in spans(field, named_after) {
-            finds.push(Find { card: card.id.clone(), field: field.clone(), range, kind, name: String::new(), label: String::new() });
+    let mut finds: Vec<Find> = Vec::new();
+    let mut add = |field: usize, range: Range<usize>, kind: Kind| {
+        if !finds.iter().any(|f| f.field == field && f.range.start < range.end && range.start < f.range.end) {
+            finds.push(Find { field, range, kind });
+        }
+    };
+    let named = || card.fields.iter().enumerate().filter(|(_, f)| f.place == Place::Name);
+    // "Bank PIN" and "4821" can be two parts of a name, and mean something only together.
+    for (range, kind) in spans(&card.name, "", "", Place::Name) {
+        let secret = &card.name[range];
+        if let Some((at, start)) = named().find_map(|(i, f)| Some((i, f.text.find(secret)?))) {
+            add(at, start..start + secret.len(), kind);
+            continue;
+        }
+        for (i, field) in named().filter(|(_, f)| !f.text.trim().is_empty() && secret.contains(f.text.trim())) {
+            add(i, trimmed(&field.text, 0..field.text.len()), kind);
         }
     }
-    let secrets: Vec<String> = finds.iter().map(|f| f.value().to_string()).collect();
-    let safe = |text: &str| clean_text(&secrets.iter().fold(text.to_string(), |text, secret| text.replace(secret.as_str(), HIDDEN)), MAX_NAME);
-    for find in &mut finds {
-        find.name = safe(&card.name);
-        if find.name.is_empty() {
-            find.name = "a contact without a name".into();
+    for (i, field) in card.fields.iter().enumerate() {
+        let contact = if field.place == Place::Name { "" } else { card.name.as_str() };
+        for (range, kind) in spans(&field.text, &field.label, contact, field.place) {
+            add(i, range, kind);
         }
-        find.label = safe(&find.field.label);
     }
+    finds.sort_by_key(|f| (f.field, f.range.start));
     finds
 }
 
-fn spans(field: &Field, contact: &str) -> Vec<(Range<usize>, Kind)> {
+/// `range` without the blanks around it.
+pub(crate) fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
+    let part = &text[range.clone()];
+    let start = range.start + part.len() - part.trim_start().len();
+    start..start + part.trim().len()
+}
+
+/// Longer ones first, as in `LABELS`.
+const USERNAMES: &[(&str, Kind)] = &[
+    ("username", Kind::Username),
+    ("user name", Kind::Username),
+    ("user id", Kind::Username),
+    ("userid", Kind::Username),
+    ("user", Kind::Username),
+    ("login name", Kind::Username),
+    ("login id", Kind::Username),
+    ("login", Kind::Username),
+    ("log in", Kind::Username),
+    ("sign in", Kind::Username),
+    ("email", Kind::Username),
+    ("e-mail", Kind::Username),
+];
+
+/// Names to sign in with, beside the secrets already found in the same contact.
+/// Without one, these say nothing, so no contact is listed for them.
+pub(crate) fn usernames(card: &Card, finds: &[Find]) -> Vec<Find> {
+    let mut names = Vec::new();
+    if finds.is_empty() {
+        return names;
+    }
+    for (at, field) in card.fields.iter().enumerate().filter(|(_, f)| matches!(f.place, Place::Note | Place::Custom)) {
+        let text = field.text.as_str();
+        let taken = |range: &Range<usize>| finds.iter().any(|f| f.field == at && f.range.start < range.end && range.start < f.range.end);
+        let mut add = |range: Range<usize>| {
+            if !range.is_empty() && !taken(&range) && !names.iter().any(|n: &Find| n.field == at && n.range.start < range.end && range.start < n.range.end) {
+                names.push(Find { field: at, range, kind: Kind::Username });
+            }
+        };
+        let whole = trimmed(text, 0..text.len());
+        if USERNAMES.iter().any(|(name, _)| field.label.trim().eq_ignore_ascii_case(name)) && !text[whole.clone()].contains(char::is_whitespace) {
+            add(whole);
+            continue;
+        }
+        for (label, _) in words(text, USERNAMES) {
+            let rest = &text[label.end..];
+            let mark = rest.trim_start_matches([' ', '\t']);
+            let Some(value) = mark.strip_prefix([':', '=']) else { continue };
+            let value = value.trim_start_matches([' ', '\t']);
+            let start = text.len() - value.len();
+            let word = value.split(char::is_whitespace).next().unwrap_or("").trim_end_matches([',', ';', '.']);
+            add(start..start + word.len());
+        }
+        // An address alone on the line above a password.
+        for secret in finds.iter().filter(|f| f.field == at && f.kind == Kind::Password) {
+            let Some(line) = text[..secret.range.start].rfind('\n') else { continue };
+            let above = trimmed(text, text[..line].rfind('\n').map_or(0, |n| n + 1)..line);
+            if is_address(&text[above.clone()]) {
+                add(above);
+            }
+        }
+    }
+    names
+}
+
+fn is_address(text: &str) -> bool {
+    !text.contains(char::is_whitespace) && text.split_once('@').is_some_and(|(name, site)| !name.is_empty() && site.contains('.') && !site.contains('@'))
+}
+
+/// How far back on the line a label can be from what it speaks of.
+const NEAR: usize = 30;
+
+/// What the text that the person picked most likely is. `others` are the kinds
+/// already found or picked in the contact.
+pub(crate) fn suggest(field: &Field, range: Range<usize>, others: &[Kind]) -> Kind {
     let text = field.text.as_str();
+    let line = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+    let mut near = line.max(range.start.saturating_sub(NEAR));
+    while !text.is_char_boundary(near) {
+        near += 1;
+    }
+    let before = &text[near..range.start];
+    if let Some((_, kind)) = labels(before).into_iter().chain(words(before, USERNAMES)).max_by_key(|(at, _)| at.end) {
+        return kind;
+    }
+    let value = &text[range];
+    if has_ssn_form(value) {
+        return Kind::SocialSecurity;
+    }
+    if is_payment_card(value) {
+        return Kind::PaymentCard;
+    }
+    if is_address(value) {
+        return Kind::Username;
+    }
+    if let Some(kind) = label_in(&field.label) {
+        return kind;
+    }
+    if numbers(value, Kind::Pin) == Some(value.len()) {
+        return Kind::Pin;
+    }
+    if value.contains(char::is_whitespace) {
+        return Kind::Other;
+    }
+    // A word by itself is most likely the half of a sign-in that is missing.
+    match (others.contains(&Kind::Username), others.contains(&Kind::Password)) {
+        _ if looks_like_password(value) => Kind::Password,
+        (false, _) => Kind::Username,
+        (true, false) => Kind::Password,
+        (true, true) => Kind::Other,
+    }
+}
+
+fn spans(text: &str, label: &str, contact: &str, place: Place) -> Vec<(Range<usize>, Kind)> {
     // The label of a field, or a contact named after the secret, speaks for all of the text.
-    let labeled = label_in(&field.label).filter(|kind| whole(*kind, text, true)).or_else(|| label_in(contact).filter(|kind| whole(*kind, text, false)));
+    let labeled = label_in(label).filter(|kind| whole(*kind, text, true)).or_else(|| label_in(contact).filter(|kind| whole(*kind, text, false)));
     if let Some(kind) = labeled {
-        let start = text.len() - text.trim_start().len();
-        return vec![(start..start + text.trim().len(), kind)];
+        return vec![(trimmed(text, 0..text.len()), kind)];
     }
     let mut found: Vec<(Range<usize>, Kind)> = Vec::new();
     let mut add = |range: Range<usize>, kind| {
@@ -180,7 +243,7 @@ fn spans(field: &Field, contact: &str) -> Vec<(Range<usize>, Kind)> {
     for range in digit_groups(text, has_ssn_form) {
         add(range, Kind::SocialSecurity);
     }
-    if field.place != Place::Phone {
+    if place != Place::Phone {
         for range in digit_groups(text, is_payment_card) {
             add(range, Kind::PaymentCard);
         }
@@ -216,26 +279,28 @@ const LABELS: &[(&str, Kind)] = &[
     ("acct", Kind::AccountNumber),
 ];
 
-/// Where each label is, in order.
-fn labels(text: &str) -> Vec<(Range<usize>, Kind)> {
+/// Where each of `wanted` stands as a word of its own, in order.
+fn words(text: &str, wanted: &[(&str, Kind)]) -> Vec<(Range<usize>, Kind)> {
     // Only ASCII changes, so positions stay the same.
     let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
     let mut at = 0;
     while at < lower.len() {
         let is_start = lower.is_char_boundary(at) && !lower[..at].chars().next_back().is_some_and(char::is_alphanumeric);
-        let label = LABELS.iter().filter(|_| is_start).find(|(label, _)| {
-            lower[at..].strip_prefix(label).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
-        });
-        match label {
-            Some((label, kind)) => {
-                found.push((at..at + label.len(), *kind));
-                at += label.len();
+        let word = wanted.iter().filter(|_| is_start).find(|(word, _)| lower[at..].strip_prefix(word).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)));
+        match word {
+            Some((word, kind)) => {
+                found.push((at..at + word.len(), *kind));
+                at += word.len();
             }
             None => at += 1,
         }
     }
     found
+}
+
+fn labels(text: &str) -> Vec<(Range<usize>, Kind)> {
+    words(text, LABELS)
 }
 
 fn label_in(text: &str) -> Option<Kind> {
@@ -419,13 +484,19 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn field(place: Place, label: &str, text: &str) -> Field {
-        Field { place, key: "k".into(), label: label.into(), text: text.into(), removable: true }
+        Field { place, key: "k".into(), label: label.into(), text: text.into(), editable: true }
     }
-    pub(crate) fn card(name: &str, fields: Vec<Field>) -> Card {
+    /// The name is its last field.
+    pub(crate) fn card(name: &str, mut fields: Vec<Field>) -> Card {
+        fields.push(Field { key: "name".into(), ..field(Place::Name, "Name", name) });
         Card { id: "c1".into(), name: name.into(), fields }
     }
+    fn found(card: &Card, finds: &[Find]) -> Vec<(Kind, String)> {
+        finds.iter().map(|f| (f.kind, card.fields[f.field].text[f.range.clone()].to_string())).collect()
+    }
     fn values(name: &str, place: Place, label: &str, text: &str) -> Vec<(Kind, String)> {
-        find(&card(name, vec![field(place, label, text)])).iter().map(|f| (f.kind, f.value().to_string())).collect()
+        let card = card(name, vec![field(place, label, text)]);
+        found(&card, &find(&card))
     }
     fn in_note(text: &str) -> Vec<(Kind, String)> {
         values("Nora", Place::Note, "", text)
@@ -488,32 +559,50 @@ pub(crate) mod tests {
     fn several_in_one_note_are_kept_apart() {
         let found = in_note("user: bob, password: abc def, pin: 4821 / SSN 123-45-6789");
         assert_eq!(found, [(Kind::Password, "abc def".to_string()), (Kind::Pin, "4821".into()), (Kind::SocialSecurity, "123-45-6789".into())]);
-
-        let mut finds = find(&card("Nora", vec![field(Place::Note, "", "pw: one\npin: 4821\nssn 123-45-6789")]));
-        let gone = finds.remove(1);
-        for find in &mut finds {
-            find.after(&gone);
-        }
-        assert_eq!(finds.iter().map(|f| f.value().to_string()).collect::<Vec<_>>(), ["one", "123-45-6789"]);
-        assert_eq!(finds[0].field.text, "pw: one\npin: \nssn 123-45-6789");
     }
 
     #[test]
-    fn only_the_secret_is_taken_out() {
-        let rest = |text: &str| find(&card("Nora", vec![field(Place::Note, "", text)]))[0].rest();
-        assert_eq!(rest("Likes tea.\nPIN: 4821\nCall first").as_deref(), Some("Likes tea.\nPIN: \nCall first"));
-        assert_eq!(rest(" 123-45-6789\n"), None);
+    fn a_secret_in_a_name_is_tied_to_the_part_that_holds_it() {
+        let named = |parts: &[&str]| Card { id: "c1".into(), name: parts.join(" "), fields: parts.iter().map(|p| field(Place::Name, "", p)).collect() };
+        let at = |parts: &[&str]| find(&named(parts)).iter().map(|f| (f.field, f.range.clone(), f.kind)).collect::<Vec<_>>();
+        assert_eq!(at(&["Bank PIN", "4821"]), [(1, 0..4, Kind::Pin)]);
+        assert_eq!(at(&["Bank", "PIN 4821"]), [(1, 4..8, Kind::Pin)]);
+        assert_eq!(at(&["123", "45", "6789"]), [(0, 0..3, Kind::SocialSecurity), (1, 0..2, Kind::SocialSecurity), (2, 0..4, Kind::SocialSecurity)]);
+        assert_eq!(at(&["Nora", "Whitfield"]), []);
     }
 
     #[test]
-    fn the_window_never_gets_the_secret() {
-        let finds = find(&card("Bank PIN 4821", vec![field(Place::Phone, "pin 4821", "4821"), field(Place::Note, "", "Password: Sunny2024")]));
-        assert_eq!(finds.len(), 3);
-        for find in &finds {
-            let shown = serde_json::to_string(&find.shown()).unwrap() + &find.title();
-            assert!(!shown.contains("4821") && !shown.contains("Sunny"), "{shown}");
+    fn usernames_are_only_suggested_beside_a_secret() {
+        let beside = |text: &str| {
+            let card = card("Router", vec![field(Place::Note, "", text)]);
+            found(&card, &usernames(&card, &find(&card))).into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+        };
+        assert_eq!(beside("user: nora.w, password: abc def"), ["nora.w"]);
+        assert_eq!(beside("Login = nora\npw: x1234"), ["nora"]);
+        assert_eq!(beside("nora@mail.example\nPassword: Sunny24"), ["nora@mail.example"]);
+        assert_eq!(beside("Ask nora@mail.example\nPassword: Sunny24"), [""; 0]);
+        assert_eq!(beside("user:\nPIN: 4821"), [""; 0]);
+        assert_eq!(beside("user: nora.w"), [""; 0]);
+        assert_eq!(beside("The user list, PIN: 4821"), [""; 0]);
+        let fields = card("Router", vec![field(Place::Custom, "Username", "nora"), field(Place::Custom, "Password", "sunshine")]);
+        assert_eq!(found(&fields, &usernames(&fields, &find(&fields))), [(Kind::Username, "nora".into())]);
+    }
+
+    #[test]
+    fn a_label_is_suggested_for_what_the_person_picks() {
+        let suggested = |text: &str, picked: &str, others: &[Kind]| {
+            let start = text.find(picked).unwrap();
+            suggest(&field(Place::Note, "", text), start..start + picked.len(), others)
+        };
+        for (text, picked, kind) in [
+            ("user nora", "nora", Kind::Username), ("pass is\nnora", "nora", Kind::Username), ("password nora", "nora", Kind::Password), ("user x password nora", "nora", Kind::Password),
+            ("a 123-45-6789", "123-45-6789", Kind::SocialSecurity), ("4111 1111 1111 1111", "4111 1111 1111 1111", Kind::PaymentCard), ("a@b.example", "a@b.example", Kind::Username),
+            ("4821", "4821", Kind::Pin), ("Sunny24", "Sunny24", Kind::Password), ("the back door", "back door", Kind::Other), ("ééééééééééééééééééééé nora", "nora", Kind::Username),
+        ] {
+            assert_eq!(suggested(text, picked, &[]), kind, "{text}");
         }
-        assert_eq!(finds[0].shown(), Shown { contact: "Bank PIN •••".into(), kind: "PIN", place: Place::Name, label: String::new(), removable: false });
+        assert_eq!(suggested("nora\nsunshine", "sunshine", &[Kind::Username]), Kind::Password);
+        assert_eq!(suggested("nora\nsunshine", "sunshine", &[Kind::Username, Kind::Password]), Kind::Other);
     }
 
     #[test]
@@ -521,6 +610,11 @@ pub(crate) mod tests {
         for text in ["pin\u{301}: 1", "ＰＩＮ 4821", "password:\u{202e}\u{200b}", "pin #", "acct no", "é123-45-6789é", "password -", "pw:\u{1F600}\u{1F600}\u{1F600}", "is ", "pin is", "\u{130}pin 4821"] {
             for place in [Place::Note, Place::Phone] {
                 values(text, place, text, text);
+                let card = card(text, vec![field(place, text, text)]);
+                usernames(&card, &[Find { field: 9, range: 0..0, kind: Kind::Password }]);
+                for (at, _) in text.char_indices() {
+                    suggest(&card.fields[0], at..text.len(), &[]);
+                }
             }
         }
     }

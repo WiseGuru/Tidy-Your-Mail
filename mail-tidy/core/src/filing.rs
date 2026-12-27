@@ -501,12 +501,52 @@ fn places_to_leave(folders: &Folders, here: &[String]) -> Result<Vec<String>, Pr
     }
 }
 
+/// Where the window may ask to put a message, besides her own folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Put {
+    Trash,
+    /// Only from Spam.
+    Inbox,
+}
+
+/// Moves a message to Trash, or from Spam to the inbox. Nothing is deleted for good.
+pub fn put(service: &mut dyn Service, message: &str, to: Put) -> Result<Filed, Problem> {
+    let folders = service.folders()?;
+    let here = service.folders_of(message)?;
+    // Ids that aren't folders, such as Gmail's mark for unread mail, say nothing.
+    let known: Vec<&Folder> = here.iter().filter_map(|id| folders.get(id)).collect();
+    let (role, missing) = match to {
+        Put::Trash => {
+            if known.iter().any(|f| f.role.is_discarded()) {
+                return Err("This message is in Trash or Spam already, so it wasn't moved.".into());
+            }
+            if let Some(other) = known.iter().find(|f| f.role == Role::Other) {
+                return Err(format!("This message is in {}, so it wasn't moved.", folders.path(&other.id)).into());
+            }
+            (Role::Trash, "Couldn't find the Trash folder, so nothing was moved.")
+        }
+        Put::Inbox => {
+            if !known.iter().any(|f| f.role == Role::Spam) {
+                return Err("This message isn't in Spam any more, so it wasn't moved.".into());
+            }
+            (Role::Inbox, "Couldn't find the inbox, so nothing was moved.")
+        }
+    };
+    let target = folders.0.iter().find(|f| f.role == role).ok_or(missing)?.id.clone();
+    let leaves = |f: &&&Folder| to == Put::Trash || f.role == Role::Spam;
+    let from: Vec<String> = known.iter().filter(leaves).map(|f| f.id.clone()).collect();
+    let path = folders.places([target.as_str()]).concat();
+    service.relocate(message, std::slice::from_ref(&target), &from)?;
+    Ok(Filed { path, made_folder: false, change: Move { from, to: Some(target) } })
+}
+
 /// Puts a filed message back. False if it has been moved since: then it is left
 /// where she put it.
 pub fn unfile(service: &mut dyn Service, message: &str, change: &Move) -> Result<bool, Problem> {
     let folders = service.folders()?;
     let here = service.folders_of(message)?;
-    let discarded = here.iter().filter_map(|id| folders.get(id)).any(|f| f.role.is_discarded());
+    let discarded = here.iter().filter(|id| change.to.as_ref() != Some(id)).filter_map(|id| folders.get(id)).any(|f| f.role.is_discarded());
     if discarded || change.to.as_ref().is_some_and(|to| !here.contains(to)) {
         return Ok(false);
     }
@@ -570,6 +610,7 @@ mod tests {
                 folder("in", None, "Inbox", Role::Inbox),
                 folder("ar", None, "Archive", Role::Archive),
                 folder("tr", None, "Trash", Role::Trash),
+                folder("sp", None, "Spam", Role::Spam),
                 folder("se", None, "Sent", Role::Other),
                 plain_folder("b", None, "Bills"),
                 plain_folder("b25", Some("b"), "2025"),
@@ -677,6 +718,55 @@ mod tests {
     }
 
     #[test]
+    fn a_message_goes_to_trash_or_out_of_spam_and_comes_back() {
+        for (here, to, path, there) in [
+            (&["in"][..], Put::Trash, "Trash", &["tr"][..]),
+            (&["in", "sh", "b26"], Put::Trash, "Trash", &["tr"]),
+            (&["UNREAD", "in"], Put::Trash, "Trash", &["UNREAD", "tr"]),
+            // Archived in Gmail, it is in no folder at all.
+            (&[], Put::Trash, "Trash", &["tr"]),
+            (&["sp"], Put::Inbox, "Inbox", &["in"]),
+            (&["UNREAD", "sp"], Put::Inbox, "Inbox", &["UNREAD", "in"]),
+        ] {
+            let mut fake = Fake::with_message_in(here);
+            let filed = put(&mut fake, "M1", to).unwrap();
+            assert_eq!((filed.path.as_str(), filed.made_folder, fake.here.as_slice()), (path, false, there.iter().map(|h| h.to_string()).collect::<Vec<_>>().as_slice()));
+            assert_eq!(fake.changes.len(), 1, "one move and nothing else");
+            assert!(unfile(&mut fake, "M1", &filed.change).unwrap());
+            fake.here.sort();
+            let mut before = here.to_vec();
+            before.sort();
+            assert_eq!(fake.here, before);
+        }
+    }
+
+    #[test]
+    fn a_message_that_isnt_where_it_was_changes_nothing() {
+        for (here, to, why) in [
+            (&["tr"][..], Put::Trash, "already"), (&["sp"], Put::Trash, "already"), (&["se"], Put::Trash, "in Sent"), (&["in", "se"], Put::Trash, "in Sent"),
+            (&["in"], Put::Inbox, "isn't in Spam"), (&["tr"], Put::Inbox, "isn't in Spam"), (&["sh"], Put::Inbox, "isn't in Spam"), (&[], Put::Inbox, "isn't in Spam"),
+        ] {
+            let mut fake = Fake::with_message_in(here);
+            let refused = put(&mut fake, "M1", to).unwrap_err();
+            assert!(refused.text.contains(why), "{refused}");
+            assert!(fake.changes.is_empty());
+        }
+        for (role, here, to) in [(Role::Trash, "in", Put::Trash), (Role::Inbox, "sp", Put::Inbox)] {
+            let mut fake = Fake::with_message_in(&[here]);
+            fake.folders.retain(|f| f.role != role);
+            assert!(put(&mut fake, "M1", to).unwrap_err().text.contains("Couldn't find") && fake.changes.is_empty());
+        }
+        // Taken out of Trash, or thrown away after it was rescued.
+        for (start, to, now) in [("in", Put::Trash, "sh"), ("sp", Put::Inbox, "tr")] {
+            let mut fake = Fake::with_message_in(&[start]);
+            let filed = put(&mut fake, "M1", to).unwrap();
+            fake.here = vec![now.into()];
+            assert!(!unfile(&mut fake, "M1", &filed.change).unwrap());
+            assert_eq!(fake.here, [now]);
+        }
+    }
+
+    #[test]
     fn undoing_leaves_a_message_that_was_moved_since() {
         for now in [&["sh"][..], &["b26-11", "tr"]] {
             let mut fake = Fake::with_message_in(&["in"]);
@@ -725,6 +815,8 @@ mod tests {
         assert!(matches!(place(r#"{"topic":"b"}"#), Ok(Place::Topic(id)) if id == "b"));
         assert!(matches!(place(r#"{"folder":"b"}"#), Ok(Place::Folder(id)) if id == "b"));
         assert!(place(r#"{"path":"Bills"}"#).is_err());
+        let put = |text: &str| serde_json::from_value::<Put>(text.into());
+        assert_eq!((put("trash").unwrap(), put("inbox").unwrap(), put("spam").is_err()), (Put::Trash, Put::Inbox, true));
         assert_eq!(serde_json::from_str::<Layout>(r#"{"month":"year-and-number"}"#).unwrap(), Layout::Month(MonthStyle::YearAndNumber));
         for (text, choice) in [("done", Choice::Done), ("later", Choice::Later), ("mark-read", Choice::MarkRead), ("put-back", Choice::PutBack)] {
             assert_eq!(serde_json::from_value::<Choice>(text.into()).unwrap(), choice);

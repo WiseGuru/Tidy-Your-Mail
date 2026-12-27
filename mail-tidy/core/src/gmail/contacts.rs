@@ -1,12 +1,12 @@
-//! Google's contacts: reading them for `contacts::secrets`, and taking a secret
-//! out of one.
+//! Google's contacts: reading them for `contacts::secrets`, and changing one.
 
 use super::*;
-use crate::contacts::secrets::{Card, Field, Find, Place};
-use crate::contacts::{Cards, ContactChanger, CHANGED_SINCE, NOT_CONFIRMED};
+use crate::contacts::secrets::{Card, Field, Place};
+use crate::contacts::{holds, Cards, Change, ContactChanger, Edit, CHANGED_SINCE, NOT_CONFIRMED};
 use crate::problem::Kind;
 
 const WHOSE: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+const FIELDS: &str = "names,nicknames,organizations,biographies,phoneNumbers,userDefined";
 /// What the person wrote themselves, and not what others say in their own profiles.
 const OWN: (&str, &str) = ("sources", "READ_SOURCE_TYPE_CONTACT");
 
@@ -16,7 +16,7 @@ impl Client {
         let url = format!("{}/connections", self.session.endpoints.people);
         let (mut all, mut page) = (Cards::default(), String::new());
         for _ in 0..MAX_CONTACT_PAGES {
-            let mut q = vec![("personFields", "names,nicknames,organizations,biographies,phoneNumbers,userDefined"), OWN, ("pageSize", "1000")];
+            let mut q = vec![("personFields", FIELDS), OWN, ("pageSize", "1000")];
             if !page.is_empty() {
                 q.push(("pageToken", &page));
             }
@@ -32,33 +32,68 @@ impl Client {
     }
 }
 
-/// Google's name for a kind of field, and for the text and the label in it.
-fn names(place: Place) -> Option<(&'static str, &'static str, &'static str)> {
-    match place {
-        Place::Note => Some(("biographies", "value", "")),
-        Place::Phone => Some(("phoneNumbers", "value", "type")),
-        Place::Custom => Some(("userDefined", "value", "key")),
-        Place::Name => None,
-    }
-}
+/// The parts of a name that a person writes, in the order they are shown.
+const PARTS: [(&str, &str); 5] = [("honorificPrefix", "Title"), ("givenName", "First name"), ("middleName", "Middle name"), ("familyName", "Last name"), ("honorificSuffix", "Suffix")];
+/// Forms of the name that Google makes from its parts.
+const MADE_BY_GOOGLE: [&str; 3] = ["displayName", "displayNameLastFirst", "unstructuredName"];
 
+/// Everything a contact holds, with Google's name for the kind of field, which one
+/// of its kind it is, and where its text is: the key is `kind:which:text`.
 fn card(person: &Value) -> Option<Card> {
-    let each = |name: &str| person[name].as_array().into_iter().flatten();
     let string = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let called = each("names").map(|n| string(&n["displayName"])).chain(each("nicknames").map(|n| string(&n["value"]))).chain(each("organizations").map(|o| string(&o["name"])));
+    let each = |kind: &'static str| person[kind].as_array().into_iter().flatten().enumerate();
     let mut fields = Vec::new();
-    for place in [Place::Note, Place::Phone, Place::Custom] {
-        let Some((all, text, label)) = names(place) else { continue };
-        for (i, entry) in each(all).enumerate() {
-            let removable = entry["contentType"] != "TEXT_HTML";
-            fields.push(Field { place, key: i.to_string(), label: string(&entry[label]), text: string(&entry[text]), removable });
+    let mut add = |place, key: String, label: &str, text: &Value, editable| fields.push(Field { place, key, label: label.into(), text: string(text), editable });
+    let has = |v: &Value| !string(v).trim().is_empty();
+    for (i, name) in each("names") {
+        let has_phonetic = name.as_object().into_iter().flatten().any(|(key, _)| key.starts_with("phonetic"));
+        let parts = || PARTS.into_iter().filter(|(part, _)| has(&name[part]));
+        parts().for_each(|(part, label)| add(Place::Name, format!("names:{i}:{part}"), label, &name[part], !has_phonetic));
+        if parts().next().is_none() && has(&name["displayName"]) {
+            add(Place::Name, format!("names:{i}:displayName"), "Name", &name["displayName"], false);
         }
     }
-    let name = called.into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
+    for (kind, text, label) in [("nicknames", "value", "Nickname"), ("organizations", "name", "Company")] {
+        each(kind).filter(|(_, v)| has(&v[text])).for_each(|(i, v)| add(Place::Name, format!("{kind}:{i}:{text}"), label, &v[text], v["phoneticName"].is_null()));
+    }
+    for (place, kind, label) in [(Place::Note, "biographies", ""), (Place::Phone, "phoneNumbers", "type"), (Place::Custom, "userDefined", "key")] {
+        each(kind).for_each(|(i, v)| add(place, format!("{kind}:{i}:value"), &string(&v[label]), &v["value"], v["contentType"] != "TEXT_HTML"));
+    }
+    let called = each("names").map(|(_, n)| &n["displayName"]).chain(each("nicknames").map(|(_, n)| &n["value"])).chain(each("organizations").map(|(_, o)| &o["name"]));
+    let name = called.map(string).find(|n| !n.trim().is_empty()).unwrap_or_default();
     Some(Card { id: person["resourceName"].as_str()?.into(), name, fields })
 }
 
-/// Takes secrets out of contacts, with a sign-in of its own. That sign-in can also
+/// Every entry of each kind that changes, as it will be. Google replaces them all,
+/// so the others go back as they came.
+fn changed(person: &Value, changes: &[Change]) -> Option<BTreeMap<String, Value>> {
+    let mut kinds: BTreeMap<String, Value> = BTreeMap::new();
+    for change in changes {
+        let mut key = change.key.split(':');
+        let (kind, at, text) = (key.next()?, key.next()?.parse::<usize>().ok()?, key.next()?);
+        let entry = kinds.entry(kind.into()).or_insert_with(|| person[kind].clone()).get_mut(at)?;
+        let entry = entry.as_object_mut()?;
+        if kind == "names" {
+            MADE_BY_GOOGLE.iter().for_each(|made| _ = entry.remove(*made));
+        }
+        match &change.new {
+            Some(new) => _ = entry.insert(text.into(), json!(new)),
+            None => _ = entry.remove(text),
+        }
+    }
+    for (kind, entries) in &mut kinds {
+        // An entry goes when nothing is left that a person wrote. A company can have more than its name.
+        let keeps = |entry: &Value| match kind.as_str() {
+            "names" => PARTS.iter().any(|(part, _)| entry[part].is_string()),
+            "organizations" => entry.as_object().is_some_and(|o| o.keys().any(|k| !["metadata", "type", "formattedType", "current"].contains(&k.as_str()))),
+            _ => entry["value"].is_string(),
+        };
+        entries.as_array_mut()?.retain(keeps);
+    }
+    Some(kinds)
+}
+
+/// Changes contacts, with a sign-in of its own. That sign-in can also
 /// make and delete contacts, so what is sent is built here and never passed in.
 pub struct Editor(Session);
 
@@ -78,34 +113,27 @@ impl Editor {
 }
 
 impl ContactChanger for Editor {
-    fn take_out(&mut self, find: &Find) -> Result<(), Problem> {
-        let (all, text, _) = names(find.place()).ok_or("The app can't change this part of a contact.")?;
-        let id = find.card.strip_prefix("people/").and_then(plain).ok_or("Google sent an unexpected id, so nothing was changed.")?;
+    fn change(&mut self, edit: &Edit) -> Result<Card, Problem> {
+        let id = edit.card.strip_prefix("people/").and_then(plain).ok_or("Google sent an unexpected id, so nothing was changed.")?;
         let base = self.0.endpoints.people.trim_end_matches("/me").to_string();
-        let person = self.0.get(&format!("{base}/{id}"), &[("personFields", &format!("{all},metadata")), OWN])?;
+        let person = self.0.get(&format!("{base}/{id}"), &[("personFields", &format!("{FIELDS},metadata")), OWN])?;
         let person = person.ok_or_else(|| Problem::new(Kind::Gone, CHANGED_SINCE))?;
+        let expected = edit.expected(&card(&person).ok_or(CHANGED_SINCE)?)?;
+        let kinds = changed(&person, &edit.changes).ok_or("The app can't change this part of a contact.")?;
 
-        let mut entries = person[all].as_array().cloned().unwrap_or_default();
-        let at: usize = find.field.key.parse().map_err(|_| CHANGED_SINCE)?;
-        let entry = entries.get_mut(at).filter(|e| e[text] == find.field.text.as_str()).ok_or(CHANGED_SINCE)?;
-        match find.rest() {
-            Some(rest) => entry[text] = json!(rest),
-            None => _ = entries.remove(at),
-        }
         // Its etag is how Google notices a change made in between.
         let source = person["metadata"]["sources"].as_array().into_iter().flatten().find(|s| s["type"] == "CONTACT" && s["etag"].is_string()).ok_or(CHANGED_SINCE)?;
-        // Google replaces every entry of this kind, so the others go back as they came.
-        let body = json!({ "resourceName": find.card, "etag": person["etag"], "metadata": { "sources": [source] }, all: entries });
-        let url = Url::parse_with_params(&format!("{base}/{id}:updateContact"), [("updatePersonFields", all), ("personFields", all), OWN]).map_err(|e| e.to_string())?;
+        let mask = kinds.keys().map(String::as_str).collect::<Vec<_>>().join(",");
+        let mut body = json!({ "resourceName": edit.card, "etag": person["etag"], "metadata": { "sources": [source] } });
+        for (kind, entries) in kinds {
+            body[kind] = entries;
+        }
+        let url = Url::parse_with_params(&format!("{base}/{id}:updateContact"), [("updatePersonFields", mask.as_str()), ("personFields", FIELDS), OWN]).map_err(|e| e.to_string())?;
         let answer = self.0.send(url, Some((Method::PATCH, &body))).map_err(|e| if e == OUT_OF_DATE { CHANGED_SINCE.to_string() } else { e })?;
 
         // The answer holds the contact as it is now. Reading it again could still give the old one.
-        let texts = |entries: &[Value]| entries.iter().map(|e| e[text].clone()).collect::<Vec<_>>();
         let answer = answer.ok_or_else(|| Problem::new(Kind::Gone, CHANGED_SINCE))?;
-        if !answer["resourceName"].is_string() || texts(answer[all].as_array().map_or(&[], Vec::as_slice)) != texts(&entries) {
-            return Err(NOT_CONFIRMED.into());
-        }
-        Ok(())
+        card(&answer).filter(|now| holds(now, &expected)).ok_or_else(|| NOT_CONFIRMED.into())
     }
 }
 
@@ -113,6 +141,7 @@ impl ContactChanger for Editor {
 mod tests {
     use super::*;
     use crate::contacts::secrets::find;
+    use crate::contacts::tests::{edit_of, without};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -123,7 +152,8 @@ mod tests {
         let mark = json!({ "primary": true, "source": { "type": "CONTACT", "id": "9" } });
         json!({
             "resourceName": "people/c9", "etag": "%E1", "metadata": { "sources": [{ "type": "PROFILE", "etag": "#p" }, { "type": "CONTACT", "id": "9", "etag": "#e1" }] },
-            "names": [{ "displayName": "Nora Whitfield" }],
+            "names": [{ "displayName": "Nora Whitfield", "displayNameLastFirst": "Whitfield, Nora", "unstructuredName": "Nora Whitfield", "givenName": "Nora", "familyName": "Whitfield" }],
+            "organizations": [{ "name": "Tea Shop", "title": "Owner" }],
             "biographies": [{ "metadata": mark, "value": "Tea.\nPIN: 4821", "contentType": "TEXT_PLAIN" }],
             "phoneNumbers": [{ "metadata": mark, "value": "415-555-0132", "type": "home" }, { "value": "123-45-6789", "type": "Mom SSN" }, { "value": "+1 415 555 0133", "canonicalForm": "+14155550133" }],
             "userDefined": [{ "key": "Password", "value": "sunshine" }]
@@ -182,32 +212,43 @@ mod tests {
         let e = Endpoints { token: e.token.clone(), gmail: e.gmail.clone(), people: e.people.clone() };
         Session::open(e, 1e9, google::test_credentials()).unwrap()
     }
-    fn finds(e: &Endpoints) -> Vec<Find> {
+    fn read(e: &Endpoints) -> Card {
         let e = Endpoints { token: e.token.clone(), gmail: e.gmail.clone(), people: e.people.clone() };
         let mut client = Client::connect_to(e, 1e9, google::test_credentials(), |_| "/dev/null/x".into()).unwrap();
-        client.contact_cards().unwrap().cards.iter().flat_map(find).collect()
+        client.contact_cards().unwrap().cards.remove(0)
     }
 
     #[test]
-    fn a_secret_goes_and_everything_beside_it_is_sent_back() {
+    fn everything_beside_what_changed_is_sent_back() {
         let (e, whose, log) = fake_people(person(), false, false);
-        let found = finds(&e);
-        assert_eq!(found.iter().map(|f| (f.place(), f.value())).collect::<Vec<_>>(), [(Place::Note, "4821"), (Place::Phone, "123-45-6789"), (Place::Custom, "sunshine")]);
+        let card = read(&e);
+        let found: Vec<_> = find(&card).iter().map(|f| (card.fields[f.field].place, f.field)).collect();
+        assert_eq!((card.name.as_str(), found), ("Nora Whitfield", vec![(Place::Note, 3), (Place::Phone, 5), (Place::Custom, 7)]));
         let mut editor = Editor::check(session(&e), &whose, "me@gmail.example").unwrap();
-        for find in &found {
-            editor.take_out(find).unwrap();
-        }
-        let patches: Vec<_> = log.lock().unwrap().iter().filter(|(asked, _)| !asked.starts_with("GET") && !asked.contains("/token")).cloned().collect();
-        let sent = |field: &str, entries: Value| {
-            let address = format!("PATCH /people/c9:updateContact?updatePersonFields={field}&personFields={field}&sources=READ_SOURCE_TYPE_CONTACT");
-            (address, json!({ "resourceName": "people/c9", "etag": "%E1", "metadata": { "sources": [{ "type": "CONTACT", "id": "9", "etag": "#e1" }] }, field: entries }))
+        let sent = |fields: &str, entries: Value| {
+            let all = FIELDS.replace(',', "%2C");
+            let address = format!("PATCH /people/c9:updateContact?updatePersonFields={}&personFields={all}&sources=READ_SOURCE_TYPE_CONTACT", fields.replace(',', "%2C"));
+            let mut body = json!({ "resourceName": "people/c9", "etag": "%E1", "metadata": { "sources": [{ "type": "CONTACT", "id": "9", "etag": "#e1" }] } });
+            body.as_object_mut().unwrap().extend(entries.as_object().unwrap().clone());
+            (address, body)
         };
         let p = person();
         let mut note = p["biographies"].clone();
         note[0]["value"] = json!("Tea.\nPIN: ");
-        assert_eq!(patches, [sent("biographies", note), sent("phoneNumbers", json!([p["phoneNumbers"][0], p["phoneNumbers"][2]])), sent("userDefined", json!([]))]);
-        assert!(finds(&e).is_empty());
-        assert_eq!(editor.take_out(&found[0]).unwrap_err().text, CHANGED_SINCE);
+        let edit = without(&card, 3, "4821");
+        let now = editor.change(&edit).ok().unwrap();
+        // Several fields go in one request, and one that goes doesn't move the others.
+        let now = editor.change(&edit_of(&now, &[(1, ""), (2, ""), (4, ""), (5, "1"), (7, "")])).ok().unwrap();
+        let patches: Vec<_> = log.lock().unwrap().iter().filter(|(asked, _)| !asked.starts_with("GET") && !asked.contains("/token")).cloned().collect();
+        let mut phones = p["phoneNumbers"].clone();
+        phones.as_array_mut().unwrap().remove(0);
+        phones[0]["value"] = json!("1");
+        assert_eq!(patches, [
+            sent("biographies", json!({ "biographies": note })),
+            sent("names,organizations,phoneNumbers,userDefined", json!({ "names": [{ "givenName": "Nora" }], "organizations": [{ "title": "Owner" }], "phoneNumbers": phones, "userDefined": [] })),
+        ]);
+        assert_eq!(now.fields.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["Nora", "Tea.\nPIN: ", "1", "+1 415 555 0133"]);
+        assert_eq!(editor.change(&edit).err().unwrap().text, CHANGED_SINCE);
     }
 
     #[test]
@@ -215,11 +256,13 @@ mod tests {
         for (stale, keeps, why) in [(true, false, CHANGED_SINCE), (false, true, NOT_CONFIRMED)] {
             let (e, whose, _) = fake_people(person(), stale, keeps);
             let mut editor = Editor::check(session(&e), &whose, "me@gmail.example").unwrap();
-            assert_eq!(editor.take_out(&finds(&e)[0]).unwrap_err().text, why);
+            assert_eq!(editor.change(&without(&read(&e), 3, "4821")).err().unwrap().text, why);
         }
-        let mut html = person();
-        html["biographies"][0]["contentType"] = json!("TEXT_HTML");
-        assert!(!finds(&fake_people(html, false, false).0)[0].shown().removable);
+        let mut odd = person();
+        odd["biographies"][0]["contentType"] = json!("TEXT_HTML");
+        odd["names"][0]["phoneticGivenName"] = json!("Nora");
+        let card = read(&fake_people(odd, false, false).0);
+        assert_eq!(card.fields.iter().filter(|f| !f.editable).map(|f| f.label.as_str()).collect::<Vec<_>>(), ["First name", "Last name", ""]);
     }
 
     #[test]

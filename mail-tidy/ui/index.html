@@ -142,9 +142,22 @@
   <p id="file-error" class="error" role="alert"></p>
   <div class="row"><button type="button" id="file-cancel" class="quiet">Cancel</button></div>
 </dialog>
-<dialog id="mark-menu" aria-label="Mark as" aria-describedby="mark-about">
+<dialog id="mark-menu" aria-label="Take action" aria-describedby="mark-about">
   <div id="mark-choices"></div>
-  <p id="mark-about">Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
+  <p id="mark-about">None of these moves anything in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
+</dialog>
+<dialog id="build-dialog" aria-labelledby="build-title">
+  <h2 id="build-title">Build a rule</h2>
+  <p id="build-sender" class="subject"></p>
+  <div id="build-choices">
+    <div class="stack">
+      <button type="button" id="build-list">Change where Mail Tidy lists it <small>Always under Worth reading, or under Ads. Nothing moves in your mail service.</small></button>
+      <button type="button" id="build-filter"><span id="build-filter-name"></span> <small id="build-filter-about"></small></button>
+    </div>
+    <p id="build-note"></p>
+  </div>
+  <div id="build-steps" hidden></div>
+  <div class="row"><button type="button" id="build-cancel" class="quiet">Close</button></div>
 </dialog>
 <dialog id="note-dialog" aria-labelledby="note-title">
   <h2 id="note-title">Your note</h2>
@@ -230,7 +243,7 @@
   <p id="changes-account" class="addr"></p>
 
   <form id="changes-form">
-    <p>When you press a button, Mail Tidy can move a message into one of your folders or mark it as read. <span id="changes-second">It needs a second sign-in for that. The first one stays as it is and only reads.</span></p>
+    <p>When you press a button, Mail Tidy can move a message into one of your folders, to Trash or out of Spam, or mark it as read. <span id="changes-second">It needs a second sign-in for that. The first one stays as it is and only reads.</span></p>
     <div id="changes-fastmail">
       <ol>
         <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
@@ -238,7 +251,7 @@
         <li>For the type, choose JMAP. Include Email only, and don't choose read-only access. Leave Email submission off.</li>
         <li>Copy the token and paste it here.</li>
       </ol>
-      <p>Fastmail lets this token delete mail too. Mail Tidy never does.</p>
+      <p>Fastmail lets this token delete mail for good too. Mail Tidy never does.</p>
       <label class="field" for="changes-token">Fastmail token for changes</label>
       <input id="changes-token" type="password" autocomplete="off" spellcheck="false">
     </div>
@@ -250,7 +263,7 @@
       <p>Google's permission also covers writing and sending mail. Mail Tidy never does either.</p>
     </div>
     <div id="changes-icloud">
-      <p>For iCloud Mail this uses the password you already gave, because Apple has none that can only read. Mail Tidy never deletes or sends mail.</p>
+      <p>For iCloud Mail this uses the password you already gave, because Apple has none that can only read. Mail Tidy never deletes mail for good or sends any.</p>
     </div>
     <div id="changes-waiting" class="notice" role="status" hidden>
       <p>Finish signing in with Google in your browser.</p>
@@ -287,7 +300,7 @@
   <p id="contacts-account" class="addr"></p>
 
   <form id="contacts-form">
-    <p>When you press Remove from contact, Mail Tidy can take a password or number out of that contact. It changes nothing else, and never deletes a contact. <span id="contacts-second">It needs a sign-in of its own for that.</span></p>
+    <p>Mail Tidy can then change text in these contacts. It saves only the changes that you looked at under Apply, and never adds or deletes a contact. <span id="contacts-second">It needs a sign-in of its own for that.</span></p>
     <div id="contacts-fastmail">
       <ol>
         <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
@@ -338,6 +351,32 @@
       <button type="submit" id="vault-go" class="main">Save</button>
     </div>
   </form>
+</dialog>
+<dialog id="edit-dialog" aria-labelledby="edit-title">
+  <form id="edit-form" method="dialog">
+    <h2 id="edit-title">Edit contact</h2>
+    <p>This shows hidden text. Nothing changes in your contacts until you press Apply on the page, look at the changes and save them.</p>
+    <div id="edit-fields"></div>
+    <p id="edit-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="edit-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="edit-go" class="main">Keep changes</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="review-dialog" aria-labelledby="review-title">
+  <h2 id="review-title">Look at the changes</h2>
+  <p id="review-about"></p>
+  <button type="button" id="review-show" class="more"></button>
+  <div id="review-list"></div>
+  <p id="review-error" class="error" role="alert"></p>
+  <div class="review-foot">
+    <p id="review-status" role="status"></p>
+    <div class="row">
+      <button type="button" id="review-cancel" class="quiet">Cancel</button>
+      <button type="button" id="review-go" class="main">Save</button>
+    </div>
+  </div>
 </dialog>
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
@@ -493,6 +532,7 @@
 <div id="toast" role="status"></div>
 <script src="sample-report.js"></script>
 <script src="filters.js"></script>
+<script src="contacts.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

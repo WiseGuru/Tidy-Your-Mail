@@ -3,7 +3,7 @@
 //! `Client` can't change mail: it reaches Gmail only through `Session::get`, which
 //! only sends GET requests, and its sign-in only has read-only permissions.
 //! `Changer` has a sign-in of its own, and can ask only for what `Change` can
-//! describe. So does `ContactEditor`, which only takes text out of a contact.
+//! describe. So does `ContactEditor`, which only changes the text of a contact.
 //!
 //! Gmail limits how fast one person's mail can be read, and reading a message's
 //! headers costs far more than listing ids. So headers, which never change, are
@@ -228,7 +228,7 @@ impl Session {
         self.send(url, None)
     }
 
-    /// Only for `get`, `Changer::change` and `take_out` in `contacts.rs`, which decide
+    /// Only for `get`, `Changer::change` and `change` in `contacts.rs`, which decide
     /// what may be sent. Repeating a change is safe, since it says how things should be.
     fn send(&mut self, url: Url, change: Option<(Method, &Value)>) -> Result<Option<Value>, String> {
         let mut renewed = false;
@@ -914,6 +914,8 @@ pub(crate) mod tests {
                 { "id": "Label_1", "name": "Bills", "type": "user" }, { "id": "Label_2", "name": "Bills/2026", "type": "user" }, { "id": "Label_3", "name": "Home/Garden", "type": "user" }
             ] })),
             "/g/messages/filed/modify" => (200, json!({ "id": "filed", "labelIds": ["Label_2", "UNREAD"] })),
+            "/g/messages/thrown/modify" => (200, json!({ "id": "thrown", "labelIds": ["TRASH", "UNREAD"] })),
+            "/g/messages/rescued/modify" => (200, json!({ "id": "rescued", "labelIds": ["INBOX", "UNREAD"] })),
             "/g/messages/gone/modify" => (404, json!({})),
             "/g/messages/k1/attachments/a2" => (200, json!({ "data": base64::engine::general_purpose::URL_SAFE.encode(crate::qr::tests::code_as_png()) })),
             "/g/profile" => (200, json!({ "emailAddress": "Me@Gmail.example" })),
@@ -1046,10 +1048,14 @@ pub(crate) mod tests {
         assert_eq!((folders.names("Label_2"), folders.names("Label_3")), (vec!["Bills", "2026"], vec!["Home/Garden"]));
         log.lock().unwrap().clear();
         c.relocate("filed", &["Label_2".into()], &["INBOX".into()]).unwrap();
+        c.relocate("thrown", &["TRASH".into()], &["INBOX".into(), "Label_2".into()]).unwrap();
+        c.relocate("rescued", &["INBOX".into()], &["SPAM".into()]).unwrap();
         c.set_read("filed", false).unwrap();
         assert_eq!(c.make_folder(&folders, "Label_2", "12").unwrap(), "Label_9");
         assert_eq!(*log.lock().unwrap(), [
             "POST /g/messages/filed/modify ", r#"{"addLabelIds":["Label_2"],"removeLabelIds":["INBOX"]}"#,
+            "POST /g/messages/thrown/modify ", r#"{"addLabelIds":["TRASH"],"removeLabelIds":["INBOX","Label_2"]}"#,
+            "POST /g/messages/rescued/modify ", r#"{"addLabelIds":["INBOX"],"removeLabelIds":["SPAM"]}"#,
             "POST /g/messages/filed/modify ", r#"{"addLabelIds":["UNREAD"],"removeLabelIds":[]}"#,
             "POST /g/labels ", r#"{"name":"Bills/2026/12","labelListVisibility":"labelShow","messageListVisibility":"show"}"#,
         ]);

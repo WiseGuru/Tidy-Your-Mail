@@ -133,7 +133,7 @@ Settings also has:
 | --- | --- |
 | How much mail to read | For each account, from the next check on. For Gmail, choosing fewer messages forgets the details saved about the rest, so choosing more later takes time again |
 | File and mark mail | For each account, [let the app change mail](#file-and-mark-mail) and choose the folders you file into |
-| Edit contacts | For each account, let the app [take secrets out of contacts](#move-secrets-out-of-contacts) |
+| Edit contacts | For each account, let the app [change contacts](#move-secrets-out-of-contacts) |
 | Colors | Match the computer, Light or Dark |
 | Text size | From 70% to 140%. In a very small window, text is shown smaller than chosen so that it fits |
 | AI reading | [Have an AI model help](#let-an-ai-model-help) with the mail under Worth reading and Review, and choose which one |
@@ -237,7 +237,7 @@ The bar on the left has these pages, and how many things each one lists:
 | Review | Mail the app isn't sure about, and mail from [unverified](#how-it-decides) senders |
 | Tools | [Suggested filters](#suggested-filters) that would keep new mail tidy, [your custom rules](#custom-rules), secrets in your contacts, and Alerts |
 
-These are pages in the app, not folders in your mail service. The app can't delete mail, so you delete what is under Delete yourself.
+These are pages in the app, not folders in your mail service. If you [allow it](#file-and-mark-mail), a button moves a message under Ads to Trash. The app never deletes mail for good.
 
 At the bottom of the bar are the connected accounts, when mail was last checked, Check mail again and Settings. While mail is being checked, or the AI is reading it, a bar across the bottom of the window shows how far it is. It goes away when that is done.
 
@@ -252,10 +252,10 @@ Worth reading opens first. It and Review list recent unread mail that may be rea
 Next to each message, here and on the other pages, is the folder it was in at the last check, such as Inbox, Spam or Bills > 2026. A Gmail message shows all its labels, or All Mail if it is archived without one.
 
 - **At the top** is how many messages wait, how old the oldest is and what they may be about. The app works this out with fixed rules, also when an AI model helps. Press a button there to see only one group, or one account.
-- **Mark as…** says what a message is, if the app got it wrong or can't know. See [Flagging a message](#how-it-decides).
+- **Take action…** says what a message is, if the app got it wrong or can't know. See [Flagging a message](#how-it-decides). It also has [Build rule…](#build-a-rule-from-a-message).
 - **The groups** under Worth reading are Your contacts, Needs you, Others you know, Act soon, "Medical and USPS", Your rules, Found in Spam and Services you use, in that order. Review has Needs you, Not sure and Unverified. Mail from people comes before notices from companies. [How it decides](#how-it-decides) says what goes where.
 - **Done** takes a message off the list. **Later** hides it until tomorrow. The next message takes its place, and Undo brings the last one back. It does the same after you flag one as a scam or spam.
-- **Mark as read** and **File** are there if you [allow them](#file-and-mark-mail). Mark as read takes the place of Done.
+- **Mark as read** and **File** are there if you [allow them](#file-and-mark-mail). Mark as read takes the place of Done. Mail found in Spam has **Move to Inbox** instead of File.
 - **Cleared** lists what you took off the list, with a button to put each one back.
 
 Done and Later are saved on this computer and change only this app's list. The message stays where it is in your mail service, and stays unread there until you open it. If the app later finds signs of a scam in a message you cleared, it still shows it under Scams.
@@ -283,14 +283,20 @@ A rule has a name, a list to put its mail in, Worth reading or Ads, and at least
 
 Under Tools, Suggested filters lists filters that you could make in your mail service to delete or file mail, and says how to make each one. Mail Tidy never makes a filter itself.
 
-Senders with the same [topic](#topics), action and folder share one filter. Show senders lists who is in it, and mark a sender Keep [under Ads](#colors-trash-and-keep) to leave it out. A search that would be too long is split into more filters. Senders without a topic each have a filter of their own.
+Senders whose mail would go to the same place share one filter:
+
+- **Mail you usually delete** is one filter, whatever the [topics](#topics) are.
+- **Each folder** has one filter, for every sender whose mail belongs there.
+- **No folder yet**, at the end, has senders without a topic or a folder, in one card for each company. They aren't in the number of filters.
+
+Show senders lists who is in a filter. Press Keep on a sender to leave it out. It is then under Senders you keep, at the bottom, where Remove brings it back. A search that would be too long is split into more filters.
 
 **Whole websites.** A filter that files mail can name a website, such as `example.com`, in place of each address there. It then also covers addresses that haven't written to you yet.
 
-- The app does this by itself only if every sender it has seen at that website has the topic, and none sent anything that looks important.
+- The app does this by itself only if every sender it has seen at that website has the same topic, and none sent anything that looks important.
 - Otherwise the filter names single addresses. Under Show senders, a button uses the whole website, and the page first says what else would be filed.
 - A filter that deletes mail always names single addresses. So does one for a website that many senders share, such as `gmail.com` or `substack.com`.
-- For iCloud, each address needs a rule of its own, so they are listed one by one under the topic.
+- For iCloud, each address needs a rule of its own, so they are listed one by one in each card.
 
 Where a folder is better than Trash, the page names one of yours if it can:
 
@@ -300,11 +306,20 @@ Where a folder is better than Trash, the page names one of yours if it can:
 
 For senders without a topic or a folder, press Suggest folders with AI. The model picks from your folders or says that none fits, for at most 100 senders of each account each time. Its choices say "Suggested by AI". Folders show up after the next check of your mail.
 
+## Build a rule from a message
+
+Under Take action… on any message, and on each sender under Ads, Build rule… offers two things:
+
+- **Change where Mail Tidy lists it** opens a new [custom rule](#custom-rules) with the sender filled in.
+- **Make a filter in your mail service** shows a search to copy and the steps, for a filter that deletes or files the sender's mail. You make it there yourself.
+
+The second isn't offered for possible scams, or if your mail service couldn't confirm the sender. Someone else may have used the address, and a filter would then catch the real sender's mail.
+
 ## File and mark mail
 
-The app can move a message into one of your folders, and mark one as read, in the mail service itself. This is off until you allow it for an account: in Settings, choose File and mark mail. Fastmail and Gmail need a second sign-in for it, because the first can only read.
+The app can move a message into one of your folders, to Trash or from Spam to your inbox, and mark one as read, in the mail service itself. This is off until you allow it for an account: in Settings, choose File and mark mail. Fastmail and Gmail need a second sign-in for it, because the first can only read.
 
-- **Fastmail:** a second JMAP token that includes Email and isn't read-only. Fastmail lets such a token delete mail too. The app has no way to ask for that.
+- **Fastmail:** a second JMAP token that includes Email and isn't read-only. Fastmail lets such a token delete mail for good too. The app has no way to ask for that.
 - **Gmail:** Google's sign-in opens once more. `gmail.modify` has to be added in your Google Cloud project first ([step 2](#connect-gmail-with-your-own-google-cloud-project)). Google's permission also covers writing and sending mail. The app has no way to do either.
 - **iCloud Mail:** nothing more to sign in with. The password you gave already allows it, and the app starts to use it for this only once you click Allow.
 
@@ -316,11 +331,15 @@ The app can move a message into one of your folders, and mark one as read, in th
 - If the folder for that year or month is missing, the app makes it. If the month is there under another of the names above, the app uses that one.
 - The message leaves your inbox or archive and stays unread. In Gmail, its other labels stay.
 - A message that is already in another folder, in Trash or in Spam isn't moved, and the app says why.
-- Possible scams, likely spam and mail found in Spam have no File button.
+- Possible scams, mail under Ads and mail found in Spam have no File button.
+
+**Trash** is on each message under Ads, but not on the cards for whole senders, where Trash is only a [mark](#colors-trash-and-keep). It takes the message out of every folder it is in. If a card stands for several messages from one sender, only the one shown is moved. Your mail service empties Trash by itself after a while.
+
+**Move to Inbox** is on mail under Found in Spam. It only moves that message: later mail from the sender may still go to Spam.
 
 **Mark as read** also takes the message off the app's list. It doesn't count as opening it, so it never makes the app trust a sender more.
 
-The app says "Filed" or "Marked as read" only after the mail service confirms it. If something goes wrong, the message comes back to the list with the reason. Undo and Put back also reverse the change in the mail service, unless the message was moved since. After the next check, a message you marked as read is no longer listed anywhere in the app.
+The app says "Moved" or "Marked as read" only after the mail service confirms it. If something goes wrong, the message comes back to the list with the reason. Undo and Put back also reverse the change in the mail service, unless the message was moved since. After the next check, a message you marked as read or moved to Trash is no longer listed anywhere in the app.
 
 Stop changes deletes the second sign-in from this computer. To end it completely, also remove the token in Fastmail, or the app's access in your Google Account. For iCloud, the app goes back to only reading.
 
@@ -328,13 +347,17 @@ Stop changes deletes the second sign-in from this computer. To end it completely
 
 Contacts are copied to every device and many apps, so they are a bad place for passwords. The Contacts page finds those and helps you move them to 1Password.
 
-1. **Check contacts** looks through the names, notes, phone numbers and custom fields of every connected account. It only does this when you press it. It lists Social Security and card numbers, and anything labeled as a password, PIN, passport or account number. The secret itself is never shown.
-2. **Save to 1Password** asks which vault to use, makes a Secure Note there, reads it back and compares. **Not a secret** takes a find off the list until the next check.
-3. Open 1Password and look at the item. Then tick **I opened 1Password and saw it there**, and press **Remove from contact**. The app looks the item up once more, and then takes only the secret out. It never deletes a contact.
+1. **Check contacts** looks through the names, notes, phone numbers and custom fields of every connected account. It only does this when you press it. It lists contacts that hold a Social Security or card number, or anything labeled as a password, PIN, passport or account number. You see all of the contact's text, with dots for the secrets. **Show hidden text** shows them.
+2. Under "To save in 1Password", check what the app found and what it calls each part. To add something else, such as a username, select it in the contact's text and press **Add selected text**. **Not a secret** takes a part off until the next check.
+3. **Save to 1Password** asks which vault to use, makes one item with all parts, reads it back and compares. It is a Login if there is a username or password, and otherwise a Secure Note.
+4. Take it out of the contact, in one of two ways. Neither changes your contacts yet:
+   - Open 1Password and look at the item. Then tick **I opened 1Password and saw it there**, and press **Remove from contact**.
+   - Press **Edit** and change the text yourself.
+5. When you're done with all contacts, press **Apply…** at the bottom. It shows each change, before and after, and warns about anything you take out that isn't in 1Password. **Save** makes the changes. If one contact can't be changed, the others still are, and the app says why.
 
 **To save to 1Password** you need its app and its [command-line tool](https://developer.1password.com/docs/cli/get-started/). On a Mac with Homebrew, that is `brew install 1password-cli`. Then turn on Integrate with 1Password CLI in 1Password, under Settings, Developer. Without it, the app still lists what it finds.
 
-**To remove from contacts,** allow it once for each account, under Edit contacts in Settings:
+**To change contacts,** allow it once for each account, under Edit contacts in Settings:
 
 - **Fastmail:** another JMAP token, with only Contacts and not read-only.
 - **Gmail:** Google's sign-in opens once more. `contacts` has to be added in your Google Cloud project first ([step 2](#connect-gmail-with-your-own-google-cloud-project)).
@@ -345,8 +368,9 @@ Each of these could also add and delete contacts. The app has no way to do eithe
 Good to know:
 
 - **Change the passwords and PINs you find.** Copies may remain on phones that haven't synced and in backups.
-- **It can't be undone in the app,** which keeps no copy. 1Password has it.
-- **Some have to be removed by hand,** such as one in a contact's name. The app says so.
+- **It can't be undone in the app,** which keeps no copy. 1Password has what you saved there.
+- **Changes you haven't saved** are gone when the app closes or you check contacts again.
+- **Some have to be changed by hand,** such as Fastmail's custom fields. The app says so.
 - **It misses some,** mostly passwords without a label, and it only knows English labels.
 
 ## Topics
@@ -426,9 +450,9 @@ Being here doesn't mean that a message is real. Notices from a website you put i
 
 **Unverified.** Review also lists unread mail whose sender your mail service couldn't confirm, and says so on each message. It would otherwise be under "Not sure" or, if it is mailing list mail from the last 14 days, under Ads. Some real companies haven't set up what that check needs, so this alone never puts a message under Scams. But someone could also be using their address, so look carefully. Mail with several signs of a scam is still under Scams, and mail that looks like spam or matches your own rule is still under Ads. The Android app has no such group yet.
 
-**Marking a sender as known.** Under "Not sure", "Unverified" and "Looks like spam", Known sender, under Mark as…, treats a sender like one of your contacts: their mail is listed under Others you know, or under Services you use if a company sent it, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under Review with a warning that someone could be using their address. Remove a mark at the bottom of Scams.
+**Marking a sender as known.** Under "Not sure", "Unverified" and "Looks like spam", Known sender, under Take action…, treats a sender like one of your contacts: their mail is listed under Others you know, or under Services you use if a company sent it, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under Review with a warning that someone could be using their address. Remove a mark at the bottom of Scams.
 
-**Flagging a message.** Press Mark as… on any message and choose what it is. The app sorts it again right away, and what you say counts for more than its own rules. Remove flag takes it back.
+**Flagging a message.** Press Take action… on any message and choose what it is. The app sorts it again right away, and what you say counts for more than its own rules. Remove flag takes it back.
 
 | You say | What happens to the message | Later mail from that address |
 | --- | --- | --- |
@@ -500,8 +524,8 @@ Mail from government addresses, mail that mentions something like a bill or an a
 ## Things that must stay true
 
 - Mail is read with code that can't ask for a change and, except in iCloud, with a sign-in that is only used for reading. In `core/src/jmap.rs`, `Client` refuses any request not listed in `READ_METHODS`, apart from downloading a picture. In `core/src/gmail.rs`, it only sends GET requests, and its sign-in only asks for read-only permissions. In `core/src/imap.rs`, `Reader` can only ask what `Question` lists, and in `core/src/carddav.rs`, only what `Ask` lists.
-- Mail changes only when the person presses a button, in an account where they allowed it. `Changer`, in `jmap.rs`, `gmail.rs` and `icloud/change.rs`, can only move one message, mark one as read or unread, or make one folder. It can't delete or send.
-- A contact changes only when the person presses Remove from contact, in an account where they allowed it, after 1Password gave the secret back and they ticked the box for it. `ContactChanger` in `core/src/contacts/mod.rs` can only take that secret out. A secret found in a contact is never saved, logged, shown or given to an AI model.
+- Mail changes only when the person presses a button, in an account where they allowed it. `Changer`, in `jmap.rs`, `gmail.rs` and `icloud/change.rs`, can only move one message, mark one as read or unread, or make one folder. Trash is a place it can move one to. It can't delete for good or send.
+- A contact changes only when the person presses Save after looking at the changes, in an account where they allowed it. If the app said that something is in 1Password, it looks again first. `ContactChanger` in `core/src/contacts/mod.rs` can only change text in fields a contact already has. A secret found in a contact is never saved on this computer, logged or given to an AI model, and is shown only when the person asks.
 - A sign-in goes only to the service it is for, over an encrypted connection. A key for an AI service goes only to the address it was saved for.
 - The dashboard can save or remove a sign-in or key, but cannot read it back.
 - No AI model reads mail until the person chooses one and, if mail would leave their network, agrees to where it goes. A model's answer never moves, deletes or marks mail, and never removes a warning.

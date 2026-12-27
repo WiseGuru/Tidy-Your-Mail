@@ -1,13 +1,12 @@
-//! iCloud's contacts: reading them for `contacts::secrets`, and taking a secret
-//! out of one.
+//! iCloud's contacts: reading them for `contacts::secrets`, and changing one.
 //!
 //! CardDAV has no way to change a part of a contact, so `Editor` reads the whole
-//! one, cuts the secret out and sends it back, on the condition that nobody
+//! one, changes the fields and sends it back, on the condition that nobody
 //! changed it since. Nothing else in the app sends a contact.
 
 use super::*;
-use crate::contacts::secrets::{Card, Find};
-use crate::contacts::{cut_from_vcard, read_vcard, vcard_field, Cards, ContactChanger, CHANGED_SINCE, NOT_CONFIRMED};
+use crate::contacts::secrets::Card;
+use crate::contacts::{change_vcard, holds, read_vcard, Cards, ContactChanger, Edit, CHANGED_SINCE, NOT_CONFIRMED};
 use crate::problem::{Kind, Problem};
 use reqwest::blocking::Response;
 
@@ -41,7 +40,7 @@ fn read_card(url: &Url, card: &str) -> Card {
     read_vcard(url.to_string(), card)
 }
 
-/// Takes secrets out of contacts, once the person allowed it for the account.
+/// Changes contacts, once the person allowed it for the account.
 /// iCloud's password can also make and delete contacts, so this has only `look`
 /// and `put`.
 pub struct Editor {
@@ -90,32 +89,19 @@ fn accepted(answer: Result<Response, reqwest::Error>) -> Result<Response, Proble
 }
 
 impl ContactChanger for Editor {
-    fn take_out(&mut self, find: &Find) -> Result<(), Problem> {
-        let url = Url::parse(&find.card).ok().filter(trusted).ok_or("iCloud sent an unexpected address, so nothing was changed.")?;
-        let (place, key) = (find.place(), find.field.key.as_str());
+    fn change(&mut self, edit: &Edit) -> Result<Card, Problem> {
+        let url = Url::parse(&edit.card).ok().filter(trusted).ok_or("iCloud sent an unexpected address, so nothing was changed.")?;
         let (card, etag) = self.look(&url)?;
-        if vcard_field(&card, place, key).as_deref() != Some(find.field.text.as_str()) {
-            return Err(CHANGED_SINCE.into());
-        }
-        let rest = find.rest();
-        let left = cut_from_vcard(&card, place, key, find.range(), rest.is_none()).ok_or("The app can't change this part of a contact.")?;
+        let expected = edit.expected(&read_card(&url, &card))?;
+        let changed = change_vcard(&card, &edit.changes).ok_or("The app can't change this part of a contact.")?;
         // What is sent replaces the contact, so everything else has to read as before.
-        let fields = |card: &str| read_card(&url, card).fields.into_iter().map(|f| (f.place, f.label, f.text)).collect::<Vec<_>>();
-        let mut expected = fields(&card);
-        let at = read_card(&url, &card).fields.iter().position(|f| f.place == place && f.key == key).ok_or(CHANGED_SINCE)?;
-        match rest {
-            Some(rest) => expected[at].2 = rest,
-            None => _ = expected.remove(at),
-        }
-        if fields(&left) != expected {
+        if !holds(&read_card(&url, &changed), &expected) {
             return Err("The app can't change this contact without touching the rest of it, so nothing was changed.".into());
         }
-        self.put(&url, left.clone(), &etag)?;
+        self.put(&url, changed, &etag)?;
         let (now, _) = self.look(&url).map_err(|_| NOT_CONFIRMED)?;
-        if fields(&now) != expected {
-            return Err(NOT_CONFIRMED.into());
-        }
-        Ok(())
+        let now = read_card(&url, &now);
+        if holds(&now, &expected) { Ok(now) } else { Err(NOT_CONFIRMED.into()) }
     }
 }
 
@@ -123,6 +109,7 @@ impl ContactChanger for Editor {
 mod tests {
     use super::*;
     use crate::contacts::secrets::{find, Place};
+    use crate::contacts::tests::{edit_of, without};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -203,40 +190,43 @@ mod tests {
         });
         (base, shared)
     }
-    fn finds(base: &str) -> Vec<Find> {
+    fn read(base: &str) -> Card {
         let client = Client { http: http().unwrap(), user: "pat@icloud.com", password: "secret" };
-        client.contact_cards(base).unwrap().cards.iter().flat_map(find).collect()
+        client.contact_cards(base).unwrap().cards.remove(0)
     }
-    fn take_out(find: &Find) -> Result<(), Problem> {
-        Editor::new("pat@icloud.com", "secret").unwrap().take_out(find)
+    fn change(edit: &Edit) -> Result<Card, Problem> {
+        Editor::new("pat@icloud.com", "secret").unwrap().change(edit)
     }
 
     #[test]
-    fn the_contact_goes_back_byte_for_byte_without_the_secret() {
+    fn the_contact_goes_back_byte_for_byte_except_what_changed() {
         let (base, state) = fake_icloud(CARD);
-        let found = finds(&base);
-        assert_eq!(found.iter().map(|f| (f.place(), f.value(), f.shown().contact)).collect::<Vec<_>>(), [
-            (Place::Note, "Sunny24", "Nora Whitfield".to_string()), (Place::Phone, "4821", "Nora Whitfield".into()),
-        ]);
+        let card = read(&base);
+        let found: Vec<_> = find(&card).iter().map(|f| (card.fields[f.field].place, f.field)).collect();
+        assert_eq!((card.name.as_str(), found), ("Nora Whitfield", vec![(Place::Note, 2), (Place::Phone, 3)]));
         state.lock().unwrap().log.clear();
-        take_out(&found[0]).unwrap();
+        let edit = without(&card, 2, "Sunny24");
+        let now = change(&edit).ok().unwrap();
         let without_note = CARD.replace("Sun\r\n ny24", "");
         assert_eq!(state.lock().unwrap().log, [
             "GET /7/home/card/a.vcf  ".to_string(), format!("PUT /7/home/card/a.vcf \"v0\" {without_note}"), "GET /7/home/card/a.vcf  ".into(),
         ]);
-        take_out(&found[1]).unwrap();
-        assert_eq!(state.lock().unwrap().card, without_note.replace("item1.TEL:4821\r\nitem1.X-ABLabel:Bank PIN\r\n", ""));
-        assert!(finds(&base).is_empty());
-        assert_eq!(take_out(&found[0]).unwrap_err().text, CHANGED_SINCE);
+        assert_eq!(change(&edit).err().unwrap().text, CHANGED_SINCE);
+        // Several fields go in one request.
+        state.lock().unwrap().log.clear();
+        change(&edit_of(&now, &[(1, "Whitfield, Jr."), (3, "")])).ok().unwrap();
+        let after = without_note.replace("item1.TEL:4821\r\nitem1.X-ABLabel:Bank PIN\r\n", "").replace("N:Whitfield;Nora", "N:Whitfield\\, Jr.;Nora").replace("Nora Whitfield", "Nora Whitfield\\, Jr.");
+        assert_eq!(state.lock().unwrap().card, after);
+        assert_eq!(state.lock().unwrap().log.len(), 3);
     }
 
     #[test]
     fn nothing_is_sent_unless_the_contact_is_whole_and_unchanged() {
         let try_with = |set: fn(&mut State)| {
             let (base, state) = fake_icloud(CARD);
-            let found = finds(&base);
+            let edit = without(&read(&base), 2, "Sunny24");
             set(&mut state.lock().unwrap());
-            let why = take_out(&found[0]).unwrap_err().text;
+            let why = change(&edit).err().unwrap().text;
             let state = state.lock().unwrap();
             assert_eq!(state.card, CARD);
             (why, state.log.iter().any(|l| l.starts_with("PUT")))
@@ -250,15 +240,15 @@ mod tests {
     #[test]
     fn the_password_goes_only_to_icloud() {
         let (base, state) = fake_icloud(CARD);
-        let mut find = finds(&base).remove(0);
+        let mut edit = without(&read(&base), 2, "Sunny24");
         state.lock().unwrap().log.clear();
         for address in [base.replace("127.0.0.1", "localhost"), "https://evil.example/a.vcf".into(), "nonsense".into()] {
-            find.card = address;
-            assert!(take_out(&find).unwrap_err().text.contains("unexpected address"));
+            edit.card = address;
+            assert!(change(&edit).err().unwrap().text.contains("unexpected address"));
         }
         assert!(state.lock().unwrap().log.is_empty());
-        find.card = base + "7/home/card/a.vcf";
-        let refused = Editor::new("pat@icloud.com", "wrong").unwrap().take_out(&find);
-        assert_eq!(refused.unwrap_err().kind, Kind::SignIn);
+        edit.card = base + "7/home/card/a.vcf";
+        let refused = Editor::new("pat@icloud.com", "wrong").unwrap().change(&edit);
+        assert_eq!(refused.err().unwrap().kind, Kind::SignIn);
     }
 }

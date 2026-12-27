@@ -54,14 +54,14 @@ fn print_counts(read: &Cards) {
             *fields.entry(field.place).or_default() += 1;
         }
         for find in secrets::find(card) {
-            *finds.entry((find.kind, find.place(), find.shown().removable)).or_default() += 1;
+            *finds.entry((find.kind, card.fields[find.field].place, card.fields[find.field].editable)).or_default() += 1;
         }
     }
     for (place, n) in fields {
         println!("Fields read, {place:?}: {n}");
     }
     println!("Finds: {}", finds.values().sum::<usize>());
-    for ((kind, place, removable), n) in finds {
-        println!("  {n:>4}  {} in {place:?}{}", kind.name(), if removable { "" } else { ", to remove by hand" });
+    for ((kind, place, editable), n) in finds {
+        println!("  {n:>4}  {} in {place:?}{}", kind.name(), if editable { "" } else { ", to remove by hand" });
     }
 }

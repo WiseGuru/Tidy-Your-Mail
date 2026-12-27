@@ -311,6 +311,12 @@ pub struct ReadItem {
     pub can_set_aside: bool,
     /// The person may file it, if she allowed that for the account.
     pub can_file: bool,
+    /// The same for moving it to Trash, and for moving it from Spam to the inbox.
+    pub can_trash: bool,
+    pub can_rescue: bool,
+    /// Finds this sender's mail in the mail service, to make a filter there. None if the
+    /// address may be forged, since the filter would catch a real sender's mail.
+    pub search: Option<String>,
     /// Where each of her topics would put it.
     pub destinations: Vec<Destination>,
     /// The topic this sender's mail last went to.
@@ -396,6 +402,8 @@ pub struct DeleteGroup {
     pub basis: Basis,
     pub held_back: usize,
     pub held_reasons: Vec<String>,
+    /// Finds this sender's mail in the mail service.
+    pub search: Option<String>,
     pub theme: Option<Theme>,
     pub samples: Vec<Sample>,
 }
@@ -429,6 +437,9 @@ pub struct RuleIdea {
     pub theme: Option<Theme>,
     /// One of her folders that is named like the theme.
     pub theme_folder: Option<String>,
+    /// Whose address it is, so that one company's can be shown together. None for a website
+    /// that many senders share.
+    pub website: Option<String>,
     /// The whole website, where one filter for all of it could stand in for this address.
     pub site: Option<SiteIdea>,
 }

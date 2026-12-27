@@ -95,6 +95,8 @@ Current version: **0.3.0**.
 | FR-24 | [Let the AI write rules and suggest folders](#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | Built; waits for a check with real accounts |
 | FR-25 | [One "Mark as…" menu](#fr-25-one-mark-as-menu) | 2026-12-27 | Built; waits for a look in the installed app |
 | FR-26 | [Sort senders by topic](#fr-26-sort-senders-by-topic) | 2026-12-27 | Built; waits for a check with real accounts, and the phone's screens for a build |
+| FR-27 | [Trash ads, and move real mail out of Spam](#fr-27-trash-ads-and-move-real-mail-out-of-spam) | 2026-12-27 | Built; waits for a check with real accounts |
+| FR-28 | [Build a rule from a message](#fr-28-build-a-rule-from-a-message) | 2026-12-27 | Built; waits for a look in the installed app |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -153,7 +155,7 @@ Hold two sign-ins for an account: a read-only one for mail and contacts, and a s
 
 ## FR-2: Find real mail in Spam
 
-Also scan the Spam folder and list messages that look genuine, so the person can rescue them. The app only points them out; moving them is done in Fastmail or Gmail.
+Also scan the Spam folder and list messages that look genuine, so the person can rescue them. The app points them out, and can move them to the inbox since [FR-27](#fr-27-trash-ads-and-move-real-mail-out-of-spam).
 
 **Built.** The rules are in the [README](../mail-tidy/README.md#how-it-decides). **Left to do:** see on a real account whether it finds real mail, and nothing else.
 
@@ -308,7 +310,7 @@ Why it works as it does:
 - **Changes are sent one at a time, in order**, over one connection for each account, so that several quick ones can't overtake each other.
 - **Gmail has labels, not folders.** A label is inside another when its name starts with the other's and a slash.
 
-**Not part of this:** deleting mail, filing many messages at once, rules that file by themselves, and moving mail out of Spam. Each would be its own request.
+**Not part of this:** filing many messages at once, and rules that file by themselves. Each would be its own request. Trash and moving mail out of Spam came with [FR-27](#fr-27-trash-ads-and-move-real-mail-out-of-spam).
 
 ## FR-18: Choose AI models by price and see what they cost
 
@@ -418,21 +420,28 @@ Find contacts that hold passwords, Social Security numbers or other secrets, cop
 
 **The owner decided on 2026-12-26:**
 
-- The app may remove a secret only when it has verified the record in 1Password and the person has ticked a box for that record.
-- It removes only the secret. It never deletes a contact, even one that is left nearly empty.
+- Remove from contact works only when the app has verified the record in 1Password and the person has ticked a box for that record.
+- The app never deletes a contact, even one that is left nearly empty.
 - Changing contacts has its own optional sign-in. iCloud has only one password, so there it is a separate yes.
 - Contacts are scanned only when the person presses Check contacts.
+
+**And on 2026-12-27:**
+
+- The page shows the whole contact, because a username has no telltale form. Hidden text can be shown.
+- The person can select more text to save. What is saved together becomes one item with labeled parts, and the app suggests the labels.
+- The person can edit the contact, names too. Changes are collected, reviewed together and then saved. Taking out something that isn't in 1Password gives a warning and is allowed.
 
 **Left to do,** by the lists in [TESTING.md](TESTING.md#by-hand):
 
 - **Count the false alarms** on real contacts with `contact_check`, for each service.
 - **Try `op` with an invented secret.** 1Password's documentation doesn't say how it asks for approval when an app that isn't a terminal calls it, and [an older version](https://1password.community/discussion/130246/1password-cli-2-error-creating-with-json) failed to create an item from standard input.
-- **Remove an invented secret** in each service. This also shows whether Fastmail's token page offers Contacts without read-only access, how it stores custom fields, and whether iCloud sends notes.
+- **Change an invented contact** in each service, with its name. This also shows whether Fastmail makes the full name again from its parts, whether its token page offers Contacts without read-only access, how it stores custom fields, and whether iCloud sends notes.
 
 **Known gaps:**
 
 - A password without a label is sometimes missed. Labels are recognized in English only.
-- Secrets in a contact's name, and in fields the app can't change exactly, are copied but have to be removed by hand.
+- Some fields have to be changed by hand: Fastmail's custom fields, notes with formatting in Gmail, and names whose parts the app can't keep in step, such as those with a phonetic form.
+- Email addresses, postal addresses and other fields aren't looked through or shown.
 - The phone app doesn't have this.
 
 ## FR-24: Let the AI write rules and suggest folders
@@ -455,6 +464,7 @@ Put everything the person can say about a message in one drop-down button. The o
 
 **Built, on the desktop.** What each choice does is in the [README](../mail-tidy/README.md#how-it-decides). **Left to do:** try it in the installed app, by the list in [TESTING.md](TESTING.md#by-hand).
 
+- **It is called Take action…** since [FR-28](#fr-28-build-a-rule-from-a-message), because it also has Build rule….
 - **It takes the place of seven buttons:** Mark as scam, Mark as spam, Not a scam, Not spam, Mark as known, Flag… and Remove flag. Only the choices that fit the message are shown.
 - **This reverses a choice in [FR-22](#fr-22-flag-what-a-message-is).** "Mark as scam" and "Mark as spam" stood beside the other buttons because the owner looked for them there and didn't expect them behind "Flag…". The new name says what is inside. The cost, which the owner accepted, is a second click.
 - **Not a scam and Not spam became Real**, because all three did the same.
@@ -471,8 +481,10 @@ The owner decided on 2026-12-27:
 
 - **The app's lists sort first, and AI only when a button is pressed.** The person's own choice beats both.
 - **A fixed list of topics, plus the person's own.**
-- **One filter for each topic,** which can name a whole website such as `amazon.com`.
+- **One filter for each topic,** which can name a whole website such as `amazon.com`. Changed the same day, see below.
 - **Topics also show** under Ads, in custom rules, on messages and in the Android app.
+
+**One filter for each result,** also 2026-12-27. The owner saw far too many filters, with the same topic and the same company more than once. A topic had one to delete, one to file and one for each further folder, and every sender without a topic had its own. Now senders share a filter if their mail would go to the same place. That leaves a much shorter list of cards, and the companies with no topic or folder in a closed list below them. Those aren't joined, because "Newsletters" is too broad for a filter. A sender the app can't sort is the usual reason for a long list there: sort it by topic, or add its website to `themes.rs`.
 
 **Left to do:**
 
@@ -485,3 +497,23 @@ The owner decided on 2026-12-27:
 - In the code a topic is a `Theme`, because `Topic` in `filing.rs` is a folder to file into.
 - **The lists are in `themes.rs`.** Before adding a website, check that the company's own pages are there. About 40 of the first 257 refused to be read by a program, so those rest on their domain and mail records. A wrong entry puts mail in the wrong group and costs nothing more.
 - A filter is split at 1,000 characters, because Gmail's limit is said to be about 1,500 and Google doesn't document it.
+
+## FR-27: Trash ads, and move real mail out of Spam
+
+A Trash button on messages under Ads, and Move to Inbox on mail under Found in Spam. The owner asked for both on 2026-12-27. [FR-12](#fr-12-file-a-message-into-a-chosen-folder) had left them out.
+
+**Built, on the desktop.** What they do is in the [README](../mail-tidy/README.md#file-and-mark-mail), the guards in [SECURITY.md](SECURITY.md#what-is-protected). **Left to do:** the checks for both in [TESTING.md](TESTING.md#by-hand), on each service.
+
+- **Only single messages go to Trash.** On sender cards, Trash stays a mark that decides which filters are suggested. The owner chose this over moving all of a sender's mail at once.
+- **No new permission is asked for.** Both are moves, which the person allowed for the account, and each needs a button press.
+- **Possible scams have neither button.** The app says to delete those in the mail service.
+- **In Gmail, Trash is a label** that the app adds, taking away the person's own labels so that Undo can restore exactly those. If Gmail turns out to treat that differently from its own Trash button, use its `messages.trash` request instead.
+- **Taking mail out of Spam teaches the app nothing about the sender**, and the app can't tell whether the mail service learns from it.
+
+## FR-28: Build a rule from a message
+
+Build rule… on every message, in the menu that was "Mark as…". The owner asked for it on 2026-12-27, chose the name "Take action…", and wanted it to offer both a custom rule and a filter for the mail service.
+
+**Built, on the desktop.** What it does is in the [README](../mail-tidy/README.md#build-a-rule-from-a-message). **Left to do:** try it in the installed app, by the list in [TESTING.md](TESTING.md#by-hand).
+
+- **No filter is offered for a possible scam or an unconfirmed sender**, because the address may be forged and the filter would delete the real sender's mail.

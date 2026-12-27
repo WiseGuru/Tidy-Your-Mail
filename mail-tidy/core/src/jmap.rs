@@ -3,7 +3,7 @@
 //! `Client` can't change mail: `call` refuses any method outside `READ_METHODS`,
 //! whatever the token allows, and its only other request downloads a picture.
 //! `Changer` uses a token of its own, and can ask only for what `Change` can
-//! describe. So does `ContactEditor`, which only takes text out of a contact.
+//! describe. So does `ContactEditor`, which only changes the text of a contact.
 
 use crate::filing::{Folder, Folders, Role, Service};
 use crate::phishing;
@@ -161,7 +161,7 @@ impl Client {
         self.send(calls)
     }
 
-    /// Only for `call`, `Changer::change` and `take_out` in `contacts.rs`, which
+    /// Only for `call`, `Changer::change` and `change` in `contacts.rs`, which
     /// decide what may be sent.
     fn send(&self, calls: Value) -> Result<Vec<Value>, Problem> {
         let calls_list = calls.as_array().ok_or("Internal error: bad request")?;
@@ -933,12 +933,14 @@ pub(crate) mod tests {
         log.lock().unwrap().clear();
 
         c.relocate("M1", &["cu26".into()], &["in".into()]).unwrap();
+        c.relocate("M1", &["tr".into()], &["in".into(), "cu".into()]).unwrap();
         c.set_read("M1", true).unwrap();
         c.set_read("M1", false).unwrap();
         assert_eq!(c.make_folder(&folders, "cu26", "12").unwrap(), "made");
         let sent: Vec<Value> = log.lock().unwrap().iter().map(|r| r["methodCalls"].clone()).collect();
         assert_eq!(sent, [
             json!([["Email/set", { "accountId": "acc", "update": { "M1": { "mailboxIds/cu26": true, "mailboxIds/in": null } } }, "c"]]),
+            json!([["Email/set", { "accountId": "acc", "update": { "M1": { "mailboxIds/tr": true, "mailboxIds/in": null, "mailboxIds/cu": null } } }, "c"]]),
             json!([["Email/set", { "accountId": "acc", "update": { "M1": { "keywords/$seen": true } } }, "c"]]),
             json!([["Email/set", { "accountId": "acc", "update": { "M1": { "keywords/$seen": null } } }, "c"]]),
             json!([["Mailbox/set", { "accountId": "acc", "create": { "new": { "name": "12", "parentId": "cu26", "isSubscribed": true } } }, "c"]]),

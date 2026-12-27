@@ -276,9 +276,8 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             .iter()
             .filter(|m| now - m.received_at < Duration::days(RULE_WINDOW_DAYS))
             .count();
-        // Fastmail passes unusual addresses through, and one could widen the rule's search.
-        let safe_to_search = clean_address(email) == email;
-        if recent_count >= RULE_MIN_RECENT && safe_to_search {
+        let search = search_for(email);
+        if let Some(search) = search.clone().filter(|_| recent_count >= RULE_MIN_RECENT) {
             // A rule catches everything from the address, so it may only send
             // mail to Trash when nothing from this sender was worth keeping.
             let (action, why) = if mixed {
@@ -295,7 +294,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             rules.push(RuleIdea {
                 from_name: from_name.clone(),
                 from_email: email.to_string(),
-                search: format!("from:{email}"),
+                search,
                 action,
                 recent_count,
                 basis,
@@ -304,6 +303,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
                     .map(|f| FolderIdea { path: f.path.clone(), reason: "Most of the mail you kept from this sender is there.".into(), by_ai: false }),
                 theme: theme.clone(),
                 theme_folder: None,
+                website: own_site(email).map(str::to_string),
                 site: None,
             });
         }
@@ -322,6 +322,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             basis,
             held_back: kept - go.len(),
             held_reasons: held_reasons.into_iter().collect(),
+            search,
             theme,
             samples: go
                 .iter()
@@ -394,11 +395,10 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     }
 }
 
-/// Fewer could be there by accident.
-/// Finds the website for each filter that files mail about one theme, and what else a
-/// filter for the whole site would file.
+/// Finds the website for each filter that files mail, and what else a filter for the
+/// whole site would file.
 fn name_sites(rules: &mut [RuleIdea], messages: &[&Message], senders: &Senders, people: &People) {
-    let mut sites: BTreeMap<String, BTreeMap<&str, Vec<&Message>>> = rules.iter().filter(|r| r.action == RuleAction::Folder && r.theme.is_some())
+    let mut sites: BTreeMap<String, BTreeMap<&str, Vec<&Message>>> = rules.iter().filter(|r| r.action == RuleAction::Folder)
         .filter_map(|r| own_site(&r.from_email)).map(|site| (site.to_string(), BTreeMap::new())).collect();
     for &m in messages {
         if let Some(there) = own_site(&m.from_email).and_then(|site| sites.get_mut(site)) {
@@ -406,18 +406,20 @@ fn name_sites(rules: &mut [RuleIdea], messages: &[&Message], senders: &Senders, 
         }
     }
     for rule in rules.iter_mut().filter(|r| r.action == RuleAction::Folder) {
-        let (Some(theme), Some((site, there))) = (&rule.theme, own_site(&rule.from_email).and_then(|site| sites.get_key_value(site))) else { continue };
+        let Some((site, there)) = own_site(&rule.from_email).and_then(|site| sites.get_key_value(site)) else { continue };
+        let theme = rule.theme.as_ref().map(|t| t.name.as_str());
         let others = there.iter().filter_map(|(email, mail)| Some(SiteSender {
             from_name: mail.iter().map(|m| m.from_name.trim()).find(|n| !n.is_empty()).unwrap_or(email).to_string(),
             from_email: email.to_string(),
-            why: why_not_along(email, mail, &theme.name, senders, people)?,
+            why: why_not_along(email, mail, theme, senders, people)?,
         }));
         rule.site = Some(SiteIdea { site: site.clone(), addresses: there.keys().map(|a| a.to_string()).collect(), others: others.collect() });
     }
 }
 
-/// Why a filter for this theme shouldn't take along everything from this sender.
-fn why_not_along(email: &str, mail: &[&Message], theme: &str, senders: &Senders, people: &People) -> Option<String> {
+/// Why a filter for this theme, or for a sender without one, shouldn't take along
+/// everything from this sender.
+fn why_not_along(email: &str, mail: &[&Message], theme: Option<&str>, senders: &Senders, people: &People) -> Option<String> {
     if people.know(email) {
         return Some("You know this sender".into());
     }
@@ -434,12 +436,18 @@ fn why_not_along(email: &str, mail: &[&Message], theme: &str, senders: &Senders,
         return Some("Some doesn't look like mailing list mail".into());
     }
     match mail.iter().find_map(|m| m.theme.as_ref()) {
-        Some(its) if its.name == theme => None,
+        its if its.map(|t| t.name.as_str()) == theme => None,
         Some(its) => Some(format!("Topic: {}", its.name)),
         None => Some("No topic".into()),
     }
 }
 
+/// Fastmail passes unusual addresses through, and one could make the search find more.
+fn search_for(email: &str) -> Option<String> {
+    (!email.is_empty() && clean_address(email) == email).then(|| format!("from:{email}"))
+}
+
+/// Fewer could be there by accident.
 const MIN_IN_FOLDER: usize = 3;
 
 /// The folder with more than half of the mail that she kept from one sender.
@@ -635,6 +643,7 @@ impl<'a> Sorter<'a> {
         item.can_mark = stranger && !matches!(place, Place::Known | Place::Suspicious);
         item.theme = item.theme.filter(|_| place != Place::Suspicious);
         item.can_file = place != Place::Suspicious;
+        item.search = item.search.filter(|_| place != Place::Suspicious);
         item.can_set_aside = place != Place::Suspicious;
         item.can_clear = place == Place::Suspicious;
         item.can_say_real = !m.cleared && matches!(place, Place::Suspicious | Place::Personal | Place::Automated);
@@ -755,6 +764,11 @@ fn reading_lists<'a>(sorter: &Sorter, messages: &[&'a Message], spam: &[&Message
     let (mut personal, mut automated) = (Vec::new(), Vec::new());
     for m in unread {
         let Placed { place, item, only_while_recent } = sorter.place(m);
+        // Such as an ad that she put in Trash, which she can take back until the next check.
+        if place == Place::Rest && matches!(item.set_aside, Some(SetAside::Filed { .. })) {
+            lists.set_aside.push(item);
+            continue;
+        }
         if only_while_recent && is_old(m, now) {
             continue;
         }
@@ -767,7 +781,7 @@ fn reading_lists<'a>(sorter: &Sorter, messages: &[&'a Message], spam: &[&Message
             Place::Automated => automated.push(item),
             Place::Rest if item.rule.is_some() && item.set_aside.is_none() => {
                 // Out of the way already, and a list the AI doesn't read.
-                lists.ads.push((&m.id, ReadItem { can_set_aside: false, ..item }));
+                lists.ads.push((&m.id, ReadItem { can_set_aside: false, can_trash: true, ..item }));
             }
             // Real senders may lack what the check needs, so it isn't called advertising.
             Place::Rest if item.rule.is_none() && m.auth != Auth::Pass && !is_old(m, now) => lists.unverified.push((&m.id, item)),
@@ -786,9 +800,9 @@ fn reading_lists<'a>(sorter: &Sorter, messages: &[&'a Message], spam: &[&Message
     lists
 }
 
-/// List mail to look at, not to act on. Any reason on it is a caution.
+/// List mail to look at or throw away. Any reason on it is a caution.
 fn new_list_item(item: ReadItem) -> ReadItem {
-    ReadItem { can_set_aside: false, can_file: false, ..item }
+    ReadItem { can_set_aside: false, can_file: false, can_trash: true, ..item }
 }
 
 /// One entry for each sender, except that mail with a caution stands by itself, so that
@@ -826,7 +840,7 @@ pub(crate) fn spam_rescues<'a>(mailbox: &Mailbox, spam: &[&'a Message], known: &
     genuine.sort_by_key(|m| std::cmp::Reverse(m.received_at));
     let item = |m| {
         let always = always::why(m, &mailbox.people.rules);
-        Some(ReadItem { linked: known.unvouched_sites(m), can_set_aside: true, always: always.is_some(), rule: always.and_then(|a| a.rule), ..read_item(mailbox, known, m, Some(wanted.reason(m)?.into()), &[]) })
+        Some(ReadItem { linked: known.unvouched_sites(m), can_set_aside: true, can_rescue: true, always: always.is_some(), rule: always.and_then(|a| a.rule), ..read_item(mailbox, known, m, Some(wanted.reason(m)?.into()), &[]) })
     };
     genuine.into_iter().filter_map(|m| Some((m, item(m)?))).collect()
 }
@@ -944,14 +958,20 @@ fn likely_spam<'a>(sorter: &Sorter, messages: &[&'a Message], groups: &[DeleteGr
     let spam_signs = SpamSigns::new(sorter, messages, now);
     let mut found: Vec<(&'a Message, Vec<String>)> = messages
         .iter()
-        .filter(|m| could_be_listed(m, &mailbox.people, now))
+        .filter(|m| could_be_listed(m, &mailbox.people, now) && !matches!(m.set_aside, Some(SetAside::Filed { .. })))
         // One she flagged herself is always there, so that she can take it back.
         .filter(|m| m.flag == Some(Flag::Spam) || !groups.iter().any(|g| g.from_email == m.from_email))
         .filter_map(|m| Some((*m, spam_signs.reasons(m)?)))
         .collect();
     found.sort_by_key(|(m, _)| std::cmp::Reverse(m.received_at));
     let ids = found.iter().map(|(m, _)| m.id.as_str()).collect();
-    let items = found.into_iter().map(|(m, reasons)| ReadItem { reasons, can_mark: !mailbox.people.know(&m.from_email), can_say_not_spam: true, ..read_item(mailbox, sorter.known, m, None, &[]) }).collect();
+    let item = |(m, reasons): (&Message, _)| {
+        let item = read_item(mailbox, sorter.known, m, None, &[]);
+        // She may have called spam what the rules still suspect.
+        let search = item.search.clone().filter(|_| sorter.known.signs(m).is_empty());
+        ReadItem { reasons, can_mark: !mailbox.people.know(&m.from_email), can_say_not_spam: true, can_trash: true, search, ..item }
+    };
+    let items = found.into_iter().map(item).collect();
     (one_per_sender(items), ids)
 }
 
@@ -1074,6 +1094,9 @@ fn read_item(mailbox: &Mailbox, known: &Known, m: &Message, reason: Option<Strin
         set_aside: m.set_aside.clone(),
         can_set_aside: false,
         can_file: false,
+        can_trash: false,
+        can_rescue: false,
+        search: search_for(&m.from_email).filter(|_| m.auth == Auth::Pass),
         destinations: Vec::new(),
         last_topic: None,
         // Text in passing says little, so only the subject counts.
@@ -1521,6 +1544,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_ads_can_go_to_trash_and_only_mail_in_spam_can_be_rescued() {
+        let new = Message { id: "new".into(), unread: true, auth: Auth::Pass, can_unsubscribe: true, body: Some(Body::default()), thread_id: "T1".into(), ..promo(A, 1) };
+        let flagged = Message { id: "flagged".into(), flag: Some(Flag::Spam), ..new.clone() };
+        let by_rule = Message { id: "ruled".into(), subject: "Double points".into(), from_email: "b@shop.example".into(), ..new.clone() };
+        let in_spam = Message { spam: true, body: Some(Body::default()), ..from_friend() };
+        let scam = Message { auth: Auth::Fail, ..from_friend() };
+        let report = |moved: bool| {
+            let change: crate::filing::Move = serde_json::from_str(r#"{"from":["in"],"to":"tr"}"#).unwrap();
+            let state = moved.then(|| SetAside::Filed { path: "Trash".into(), change });
+            let messages = [new.clone(), flagged.clone(), by_rule.clone(), in_spam.clone()].map(|m| Message { set_aside: state.clone(), ..m });
+            let mut mailbox = knowing_friend([messages.to_vec(), vec![from_friend(), scam.clone()]].concat());
+            mailbox.people.rules.insert(CustomRule { name: "Points".into(), words: vec!["double points".into()], from: Vec::new(), themes: Vec::new(), list: RuleList::Ads });
+            analyze(&mailbox, now(), false)
+        };
+        let r = report(false);
+        let ads = [&r.new_list_mail, &r.likely_spam, &r.ads_by_rule];
+        assert!(ads.iter().all(|list| list.len() == 1 && list[0].can_trash && !list[0].can_rescue), "{:?}", ads.map(Vec::len));
+        assert!(r.spam_rescues[0].can_rescue && !r.spam_rescues[0].can_trash);
+        for item in [&r.read_known[0], &r.read_suspicious[0]] {
+            assert!(!item.can_trash && !item.can_rescue);
+        }
+
+        // Once moved, it can be put back until the next check.
+        let r = report(true);
+        assert_eq!((r.set_aside.len(), r.new_list_mail.len() + r.likely_spam.len() + r.ads_by_rule.len() + r.spam_rescues.len()), (4, 0));
+        assert!(r.set_aside.iter().all(|i| i.can_set_aside));
+    }
+
+    #[test]
+    fn a_filter_is_only_offered_for_an_address_that_isnt_forged() {
+        let search = |auth, email: &str| {
+            let m = Message { unread: true, auth, can_unsubscribe: true, body: Some(Body::default()), ..promo(email, 1) };
+            let r = analyze(&knowing_friend(vec![m]), now(), false);
+            [r.new_list_mail, r.read_unverified, r.read_check, r.likely_spam].concat()[0].search.clone()
+        };
+        assert_eq!(search(Auth::Pass, A).as_deref(), Some("from:a@shop.example"));
+        assert_eq!(search(Auth::Unclear, A), None);
+        assert_eq!(search(Auth::Pass, "a@shop.example or to:me"), None, "it would find more");
+        let r = analyze(&knowing_friend(vec![Message { auth: Auth::Fail, ..from_friend() }]), now(), false);
+        assert_eq!(r.read_suspicious[0].search, None);
+    }
+
+    #[test]
     fn an_unconfirmed_message_does_not_hide_under_a_confirmed_one() {
         let offers = [Auth::Pass, Auth::Unclear, Auth::Pass].map(|auth| Message { auth, ..offer() });
         let r = analyze(&knowing_friend([offers.to_vec(), older()].concat()), now(), false);
@@ -1929,11 +1995,12 @@ pub(crate) mod tests {
         assert_eq!(site_with(list("ann@meadow.example", "Ann", "Hello"), Some("ann@meadow.example")), expect(2, &["You know this sender"]));
 
         let shared = themed(mailbox(list("weekly@substack.com", "Meadow Recipes", "This week")));
-        assert!(shared.rules[0].theme.is_some() && shared.rules[0].site.is_none(), "many write from there");
+        assert!(shared.rules[0].theme.is_some() && shared.rules[0].site.is_none() && shared.rules[0].website.is_none(), "many write from there");
         let unsorted = themed(mailbox(list("weekly@meadow.example", "Meadow", "This week")));
-        assert!(unsorted.rules[0].theme.is_none() && unsorted.rules[0].site.is_none());
+        assert!(unsorted.rules[0].theme.is_none() && unsorted.rules[0].site.as_ref().is_some_and(|s| s.others.is_empty()));
         let deleted = themed(mailbox((0..30).map(|i| Message { trashed: true, from_name: "Meadow Recipes".into(), ..promo("weekly@meadow.example", i) }).collect()));
         assert!(deleted.rules[0].action == RuleAction::Trash && deleted.rules[0].site.is_none(), "deleting goes by address only");
+        assert_eq!(deleted.rules[0].website.as_deref(), Some("meadow.example"), "only to show one company's together");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Saved sign-ins, in the Mac's Keychain, the Linux desktop keyring or Windows
 //! Credential Manager. Each account has its own entry, and a second one if the
 //! person allowed the app to change its mail and the service has separate sign-ins
-//! for that. A third is only for taking secrets out of contacts. The dashboard
+//! for that. A third is only for changing contacts. The dashboard
 //! can save or remove them but has no way to read them back. The URLScan key and the keys
 //! for AI services are kept the same way. On a Mac, all of these are inside one
 //! Keychain entry: see `together`.

@@ -58,5 +58,7 @@ what it still waits on.
 | 16 | [FR-22](ROADMAP.md#fr-22-flag-what-a-message-is) | 2026-12-26 | The flag checks in [TESTING.md](TESTING.md#by-hand) pass on a real account, and with an AI model on, a note has only that message read again |
 | 17 | [FR-23](ROADMAP.md#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | `contact_check` gives few false alarms on real contacts, and the checks for contacts in [TESTING.md](TESTING.md#by-hand) pass with 1Password on each service |
 | 18 | [FR-24](ROADMAP.md#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | The checks for rules and folders from AI in [TESTING.md](TESTING.md#by-hand) pass on a real account, and `folder_check` shows whether the AI's folders are worth keeping |
-| 19 | [FR-25](ROADMAP.md#fr-25-one-mark-as-menu) | 2026-12-27 | The check of the Mark as… menu in [TESTING.md](TESTING.md#by-hand) passes in the installed app |
+| 19 | [FR-25](ROADMAP.md#fr-25-one-mark-as-menu) | 2026-12-27 | The check of the Take action… menu in [TESTING.md](TESTING.md#by-hand) passes in the installed app |
 | 20 | [FR-26](ROADMAP.md#fr-26-sort-senders-by-topic) | 2026-12-27 | The checks for topics in [TESTING.md](TESTING.md#by-hand) pass on each service, and the phone's screens build and show them |
+| 21 | [FR-27](ROADMAP.md#fr-27-trash-ads-and-move-real-mail-out-of-spam) | 2026-12-27 | The checks for Trash and Move to Inbox in [TESTING.md](TESTING.md#by-hand) pass on each service |
+| 22 | [FR-28](ROADMAP.md#fr-28-build-a-rule-from-a-message) | 2026-12-27 | The check of Build rule… in [TESTING.md](TESTING.md#by-hand) passes in the installed app |

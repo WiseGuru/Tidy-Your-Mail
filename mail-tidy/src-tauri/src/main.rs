@@ -11,7 +11,7 @@ use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::engine;
 use mail_tidy_core::custom_rules::CustomRule;
 use mail_tidy_core::flags::Flag;
-use mail_tidy_core::filing::{self, FolderChoice, Layout, Place, Service};
+use mail_tidy_core::filing::{self, Filed, FolderChoice, Layout, Place, Put, Service};
 use mail_tidy_core::moved::Followed;
 use mail_tidy_core::overview::{self, Overview};
 use mail_tidy_core::review::{Change, Choice};
@@ -110,6 +110,8 @@ struct ListedMessage {
     can_say_not_spam: bool,
     can_set_aside: bool,
     can_file: bool,
+    can_trash: bool,
+    can_rescue: bool,
     received_at: DateTime<Utc>,
     /// Each site that may be checked, with the person's own scan of it, if any.
     sites: HashMap<String, Option<String>>,
@@ -144,6 +146,8 @@ impl Listed {
                     can_say_not_spam: item.can_say_not_spam,
                     can_set_aside: item.can_set_aside,
                     can_file: item.can_file,
+                    can_trash: item.can_trash,
+                    can_rescue: item.can_rescue,
                     received_at: item.received_at,
                     sites,
                 };
@@ -403,7 +407,8 @@ async fn unflag_sender(app: AppHandle, email: String) -> Result<(), String> {
 #[tauri::command]
 async fn set_aside(app: AppHandle, account: String, id: String, choice: Choice) -> Result<bool, String> {
     background(move || {
-        app.state::<Listed>().sender_if(&account, &id, |m| m.can_set_aside)?;
+        // An ad just put in Trash can go back before the lists are drawn again.
+        app.state::<Listed>().sender_if(&account, &id, |m| m.can_set_aside || m.can_trash && choice == Choice::PutBack)?;
         let store = store(&app)?;
         let change = choice.change(store.state(&account, &id)?.as_ref())?;
         let changed = match change {
@@ -423,36 +428,54 @@ struct FiledIn {
     made_folder: bool,
 }
 
+/// Moves a listed message in the mail service and notes where it came from, so that it
+/// can go back. `offered`: the window showed the button for it.
+fn move_listed(app: &AppHandle, store: &Store, account: &Account, id: &str, offered: impl Fn(&ListedMessage) -> bool, work: impl FnOnce(&mut dyn Service) -> Result<Filed, Problem>) -> Result<FiledIn, String> {
+    app.state::<Listed>().sender_if(&account.id(), id, offered)?;
+    // Refused if it was already changed: moving it again would lose where it came from.
+    Choice::Done.change(store.state(&account.id(), id)?.as_ref())?;
+    let filed = app.state::<Changers>().with(store, account, work)?;
+    if let Err(why) = store.set_aside(&account.id(), id, Some(filed.state())) {
+        // Without a note of it, she couldn't undo it later.
+        let back = app.state::<Changers>().with(store, account, |s| filing::unfile(s, id, filed.change()));
+        return Err(match back {
+            Ok(true) => format!("The message was put back, because the app couldn't make a note of the change. {why}"),
+            _ => format!("The message is in {} now, but the app couldn't make a note of that. {why}", filed.path),
+        });
+    }
+    Ok(FiledIn { path: filed.path, made_folder: filed.made_folder })
+}
+
 /// Moves a listed message to one of the person's folders in the mail service. The
 /// window names the message and a topic or folder. The rest is worked out here.
 #[tauri::command]
 async fn file_message(app: AppHandle, account: String, id: String, place: Place) -> Result<FiledIn, String> {
     background(move || {
-        let (sender, received_at) = {
-            let listed = app.state::<Listed>();
-            let listed = listed.lock();
-            let message = listed.get(&(account.clone(), id.clone())).filter(|m| m.can_file).ok_or(NOT_LISTED)?;
-            (message.sender.clone(), message.received_at)
-        };
+        let (sender, received_at) = app.state::<Listed>().about(&account, &id, |m| Some((m.sender.clone(), m.received_at)))?;
         let store = store(&app)?;
-        // Refused if it was already changed: filing again would lose where it came from.
-        Choice::Done.change(store.state(&account, &id)?.as_ref())?;
         let account = store.find(&account)?;
         let setup = store.filing(&account)?;
-        let filed = app.state::<Changers>().with(&store, &account, |s| filing::file(s, &setup, &id, received_at, &place))?;
-        if let Err(why) = store.set_aside(&account.id(), &id, Some(filed.state())) {
-            // Without a note of it, she couldn't undo it later.
-            let back = app.state::<Changers>().with(&store, &account, |s| filing::unfile(s, &id, filed.change()));
-            return Err(match back {
-                Ok(true) => format!("The message was put back, because the app couldn't make a note of the change. {why}"),
-                _ => format!("The message is in {} now, but the app couldn't make a note of that. {why}", filed.path),
-            });
-        }
+        let filed = move_listed(&app, &store, &account, &id, |m| m.can_file, |s| filing::file(s, &setup, &id, received_at, &place))?;
         if let Place::Topic(topic) = &place {
             // Only saves a click next time, so failing isn't worth an error.
             let _ = store.remember_topic(&account, &sender, topic);
         }
-        Ok(FiledIn { path: filed.path, made_folder: filed.made_folder })
+        Ok(filed)
+    })
+    .await
+}
+
+/// Moves a listed message to Trash, or from Spam to the inbox, in the mail service.
+#[tauri::command]
+async fn put_message(app: AppHandle, account: String, id: String, to: Put) -> Result<FiledIn, String> {
+    background(move || {
+        let store = store(&app)?;
+        let account = store.find(&account)?;
+        let offered = |m: &ListedMessage| match to {
+            Put::Trash => m.can_trash,
+            Put::Inbox => m.can_rescue,
+        };
+        move_listed(&app, &store, &account, &id, offered, |s| filing::put(s, &id, to))
     })
     .await
 }
@@ -726,6 +749,7 @@ fn main() {
             remove_sender_topic,
             set_aside,
             file_message,
+            put_message,
             allow_changes,
             stop_changes,
             filing_folders,
@@ -741,9 +765,18 @@ fn main() {
             contacts::check_contacts,
             contacts::contact_finds,
             contacts::password_vaults,
-            contacts::save_secret,
-            contacts::hide_find,
-            contacts::remove_secret,
+            contacts::reveal_contact,
+            contacts::contact_texts,
+            contacts::highlight_text,
+            contacts::label_part,
+            contacts::drop_part,
+            contacts::hide_contact,
+            contacts::save_parts,
+            contacts::stage_removal,
+            contacts::stage_edit,
+            contacts::discard_edits,
+            contacts::review_edits,
+            contacts::save_edits,
             contacts::allow_contact_changes,
             contacts::stop_contact_changes,
             ai::ai_state,

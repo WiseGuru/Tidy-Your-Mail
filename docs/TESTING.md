@@ -6,7 +6,7 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and changing contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
 | Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
 | Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
@@ -51,7 +51,7 @@ To run the built app without touching the saved sign-ins, give it a session of i
 )
 ```
 
-It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
+It opens the practice mailbox. Done, Later, Mark as read, File, Trash and Move to Inbox work there, but only until it closes, and nothing is moved.
 
 ### The phone app
 
@@ -90,22 +90,24 @@ For each service:
 - Under Ads, tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
 - Scams and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
-- Unread list mail that came today is on some page, most of it under Ads, New list mail. Open and Mark as… work there, and there is no Trash button.
+- Unread list mail that came today is on some page, most of it under Ads, New list mail. Open and Take action… work there.
 - Mail whose sender the mail service couldn't confirm is under Review, Unverified, and says why. Done, Later and Undo work there, and none of it is under New list mail.
 - Under Worth reading, press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
-- Where changes aren't allowed, the button says Done, and there is no File button.
+- Where changes aren't allowed, the button says Done, and there is no File, Move to Inbox or Trash button on a message.
 - With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
-- Under Review, press Mark as… and choose Known sender for a person: they move to Others you know, under Worth reading, at once. Remove the mark, and they move back. A company moves to Services you use instead.
+- Under Review, press Take action… and choose Known sender for a person: they move to Others you know, under Worth reading, at once. Remove the mark, and they move back. A company moves to Services you use instead.
 - Under Worth reading, no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
 - The USPS daily digest, medical mail and mail that matches a custom rule are under Worth reading, and none of it is under Ads or Review. Advertising isn't there. Fake USPS mail is under Scams or Review.
 - Under Custom rules, add a rule with a word from the subject of a message under Review: it moves to Worth reading, under Your rules, at once. Edit the rule so that it no longer matches, and the message moves back. Remove the Porsche Club rule, reopen the app, and it stays gone.
-- Edit the rule to list under Ads: its messages move to Ads, under Your rules, and Open and Mark as… work there. A message from a contact, an alert and a possible scam that match it stay where they are.
+- Edit the rule to list under Ads: its messages move to Ads, under Your rules, and Open and Take action… work there. A message from a contact, an alert and a possible scam that match it stay where they are.
 - Press Done under Review, go to Worth reading and press Undo: Review comes back with the message chosen.
-- Under Scams and "Looks like spam", press Mark as… and choose Real: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
-- Under Worth reading, press Mark as… and choose Scam: the message moves to Scams with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under Ads.
+- Under Scams and "Looks like spam", press Take action… and choose Real: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
+- Under Worth reading, press Take action… and choose Scam: the message moves to Scams with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under Ads.
 - After marking a scam with a link, its site is at the bottom of Scams, and other mail that leads there is a possible scam too. No newsletter service or real company is in that list. Remove takes the site back.
-- Mark as… opens beside its button, all of it inside the window, also in a small window and with large text. The Up and Down keys move through it. Esc, a click beside it and scrolling close it, and nothing changes.
+- Take action… opens beside its button, all of it inside the window, also in a small window and with large text. The Up and Down keys move through it. Esc, a click beside it and scrolling close it, and nothing changes.
 - Flag a contact's message as a scam: only that message moves. Real isn't offered for one the app doesn't doubt.
+- Take action…, Build rule…: the first choice opens a new rule with the sender filled in, and the second shows a search that finds only that sender. It is there on sender cards under Ads too. A possible scam and an unverified message offer only the first, and say why.
+- Under Suggested filters, no folder is named by two cards, and one card has all mail to delete. Keep takes a sender out and leaves the page where it was. Remove, at the bottom, brings it back.
 - With an AI model on, save a note on a message: the AI reads that one again, and only that one.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
 
@@ -116,22 +118,26 @@ Filing and marking, for Fastmail and Gmail. Use messages that don't matter:
 - Undo puts it back in the inbox. Do the same from the archive.
 - Another folder works, and so does the one-click button on the sender's next message.
 - Mark as read, then Undo: the mail service shows it as read, then as unread.
+- Under Ads, press Trash on a message: it is in Trash in the mail service, and Undo at the bottom of the window puts it back in every folder it was in. In Gmail, look that it left the inbox and is under Trash, since that rests on a label.
+- Under Found in Spam, press Move to Inbox: it is in the inbox and still unread. Undo puts it back in Spam.
 - Move a message yourself, then file it in the app before checking mail again: the app refuses and says where it is.
 - Press Mark as read on several messages quickly. All of them end up read.
 - Turn off the network and file a message: it comes back with the reason.
-- After Stop changes, Done is back and File is gone. Disconnect removes the second sign-in too.
+- After Stop changes, Done is back, and File, Trash on messages and Move to Inbox are gone. Disconnect removes the second sign-in too.
 
-Secrets in contacts, for each service. Make a contact for it, with a photo, two phone numbers and a long note that has `PIN: 4821` on a line of its own. In Fastmail, also try a custom field:
+Secrets in contacts, for each service. Make a contact for it, with a photo, a first and last name, two phone numbers and a long note that has `user: nora` and `PIN: 4821` on lines of their own. In Fastmail, also try a custom field:
 
-- Without `op`, Check contacts lists it with dots in place of the PIN, and says what to install.
+- Without `op`, Check contacts lists it with all of its text and dots in place of the PIN, and says what to install. Show hidden text shows the PIN, and going to another page hides it again.
+- Select a word, with the mouse and with the keyboard, and press Add selected text. It is added with a label. A selection that touches the dots takes all of what they hide.
 - With `op`, 1Password asks for approval, and the vaults are listed. Declining gives a reason, and nothing is saved.
-- After Save to 1Password, the item named there exists in that vault and holds `4821`. Pressing Save again after a failed check doesn't make a second one.
-- The box starts unticked, and Remove from contact does nothing until it is ticked.
-- Delete the item in 1Password, then press Remove from contact: the app refuses. The contact is unchanged.
-- Change the note in the mail service, then press Remove from contact: the app refuses and says to check again.
+- After Save to 1Password, one item in that vault holds `nora` and `4821`. It is a Login, and its username is `nora`. Pressing Save again after a failed check doesn't make a second one.
+- The box starts unticked, and Remove from contact does nothing until it is ticked. After it, the contact in the mail service is unchanged until Save.
+- Edit the last name, the note and a phone number, then press Apply…. Each is shown before and after, and what isn't in 1Password has a warning. Cancel changes nothing.
+- Delete the item in 1Password, then press Save: the app refuses. The contact is unchanged.
+- Change the note in the mail service, then press Save: the app refuses and says to check again.
 - Under Edit contacts, a read-only token and a sign-in for another account are refused.
-- After a removal, only the PIN is gone. The photo, both phone numbers and the rest of the note are as before, also on a phone that syncs.
-- After Stop changes, Remove from contact asks for permission again. Disconnect takes that account's finds off the page.
+- After Save, only what you changed is different. The photo, the other phone number and the rest of the note are as before, and the full name fits the new last name, also on a phone that syncs.
+- After Stop changes, Apply… asks for permission again. Disconnect takes that account's contacts off the page.
 
 With several accounts connected:
 
