@@ -15,7 +15,7 @@ use std::time::Instant;
 const PAGE: &str = "https://github.com/login";
 
 fn check() -> Result<(), String> {
-    let address = Address { url: std::env::args().nth(1).unwrap_or(PAGE.into()), cut: false };
+    let address = Address { url: std::env::args().nth(1).unwrap_or(PAGE.into()), cut: false, stand_in: false };
     let mut key = String::new();
     std::io::stdin().take(1_000).read_to_string(&mut key).map_err(|e| e.to_string())?;
     let client = Client::new(key.trim())?;

@@ -82,7 +82,7 @@ fn run(model: &str, every: usize) -> Result<(), String> {
             let page = Page { malicious: false, site: Some(site.into()), status: Some(200), age_days: None, password_box: false };
             let found = judge(site, &page, seen.as_ref().map(|(seen, _)| seen), false);
             let said = seen.map_or("no answer".into(), |(s, _)| format!("{}, {:?}, {:?}", s.company, s.wants, s.shows));
-            let line = format!("{site} ({}): {said} -> {}", case["company"].as_str().unwrap_or(""), found.text(false));
+            let line = format!("{site} ({}): {said} -> {}", case["company"].as_str().unwrap_or(""), found.text(false, false));
             done.push(Outcome { fake: case["fake"] == true, warned: found.is_warning(), line });
         }
         Ok(done)

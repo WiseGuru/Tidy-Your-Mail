@@ -300,6 +300,7 @@ impl Run<'_> {
         for link in links {
             let check = SiteCheck {
                 cut: link.address.cut,
+                stand_in: link.address.stand_in,
                 scan: scan.map(|(id, _)| id.to_string()),
                 own: scan.is_some_and(|(_, own)| own),
                 ..SiteCheck::new(&link.site, finding.clone(), self.now)
@@ -416,7 +417,7 @@ mod tests {
         store.save_mailbox(&account, Mailbox { web_account: "u1".into(), total: 6, messages, ..Default::default() }, now()).unwrap();
         let choice = Choice::Server { address: "localhost".into(), model: "m".into() };
         store.save_ai_settings(&AiSettings { choice, ..Default::default() }).unwrap();
-        let address = Address { url: "https://acc.example/other".into(), cut: false };
+        let address = Address { url: "https://acc.example/other".into(), cut: false, stand_in: false };
         let reading = serde_json::from_value(serde_json::json!({ "summary": null, "category": "other", "importance": "wait", "topic": null, "caution": null })).unwrap();
         let mut read = Read::new(Some(reading), Vec::new(), "m at localhost");
         (read.check_next, read.next_link) = (Some("acc.example".into()), Some(address));
@@ -538,12 +539,19 @@ mod tests {
     #[test]
     fn a_click_counter_without_its_code_isnt_opened() {
         let (store, account) = store("links-counter");
-        let address = Address { url: "https://u1.ct.sendgrid.net/ls/".into(), cut: true };
+        let address = Address { url: "https://u1.ct.sendgrid.net/ls/".into(), cut: true, stand_in: false };
         let link = ToScan { account: account.clone(), message: "read".into(), site: "u1.ct.sendgrid.net".into(), address, senders_own: false };
         let scanner = Fake::default();
         let watch = Watch { progress: &|_, _| {}, cancelled: &|| false };
         assert_eq!(run(&store, vec![link], &scanner, &google, RESERVE, now(), &watch), Ok(false));
         let shown = store.site_checks(&account)["read"][0].shown();
         assert!(scanner.log.borrow().is_empty() && shown.can_scan_whole && !shown.has_report);
+
+        // All of it was understood, so it can lead somewhere.
+        let address = Address { url: "https://u1.ct.sendgrid.net/go?to=johndoe@example.com".into(), cut: false, stand_in: true };
+        let link = ToScan { account: account.clone(), message: "scam".into(), site: "u1.ct.sendgrid.net".into(), address: address.clone(), senders_own: false };
+        run(&store, vec![link], &scanner, &google, RESERVE, now(), &watch).unwrap();
+        assert_eq!(scanner.started(), [address.url]);
+        assert!(store.site_checks(&account)["scam"][0].stand_in);
     }
 }

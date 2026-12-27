@@ -171,8 +171,9 @@ impl Finding {
         self.level() == Level::Warning
     }
 
-    /// `cut` is whether something was left out of the link.
-    pub fn text(&self, cut: bool) -> String {
+    /// `cut` is whether something was left out of the link, and `stand_in` whether a
+    /// made-up mail address was put into it.
+    pub fn text(&self, cut: bool, stand_in: bool) -> String {
         match self {
             Finding::Malicious => "Dangerous: URLScan calls this page malicious. Don't open it.".into(),
             Finding::Reported => "Dangerous: this page is blocked because others reported it. Don't open it.".into(),
@@ -206,6 +207,7 @@ impl Finding {
                     Why::Personal => "the link only works with its personal part, which the app didn't send.",
                     Why::Puzzle => "the page wants proof that a person is looking, so the scanner didn't get in.",
                     Why::Gone if cut => "nothing opened without the personal part of the link.",
+                    Why::Gone if stand_in => "nothing opened with the made-up address that the app used in place of yours.",
                     Why::Gone => "the page didn't open. It may be gone.",
                     Why::Blank => "the page was empty for the scanner.",
                     Why::Elsewhere => "the scanner was sent on to a well-known site. Scams do that to hide.",
@@ -215,6 +217,7 @@ impl Finding {
                 format!("Couldn't tell: {why}")
             }
             Finding::Nothing if cut => "Found nothing wrong, but the app left out the personal part of the link, so you may see another page. It isn't proof that it's safe.".into(),
+            Finding::Nothing if stand_in => "Found nothing wrong, but the app used a made-up address in place of yours, so you may see another page. It isn't proof that it's safe.".into(),
             Finding::Nothing => "Found nothing wrong. That isn't proof that it's safe.".into(),
         }
     }
@@ -268,7 +271,7 @@ mod tests {
         let boxed = Page { password_box: true, ..page("acc.example") };
         assert_eq!(judge("acc.example", &boxed, Some(&seen("PayPal", Wants::Nothing)), false), theft("PayPal", "acc.example"));
         assert_eq!(judge("paypal-secure.example", &Page { password_box: true, ..page("paypal-secure.example") }, None, false), theft("PayPal", "paypal-secure.example"), "without a model");
-        let text = theft("Google", "acc.example").text(false);
+        let text = theft("Google", "acc.example").text(false, false);
         assert!(text.starts_with("Likely login theft: ") && text.contains("Google") && text.contains("acc.example"));
     }
 
@@ -285,10 +288,10 @@ mod tests {
     #[test]
     fn other_wishes_of_a_fake_page_are_a_scam_and_a_name_in_passing_is_nothing() {
         let found = verdict("alert.example", "Microsoft", Wants::Call);
-        assert!(found.is_warning() && found.text(false).contains("Don't call"));
-        assert!(verdict("alert.example", "Norton", Wants::Download).text(false).contains("Don't download"));
+        assert!(found.is_warning() && found.text(false, false).contains("Don't call"));
+        assert!(verdict("alert.example", "Norton", Wants::Download).text(false, false).contains("Don't download"));
         let survey = verdict("survey.example", "Walmart", Wants::Personal);
-        assert!(survey.level() == Level::Caution && survey.text(false).contains("personal details"));
+        assert!(survey.level() == Level::Caution && survey.text(false, false).contains("personal details"));
         assert_eq!(verdict("news.example", "Google", Wants::Nothing), Finding::Nothing);
     }
 
@@ -297,13 +300,13 @@ mod tests {
         let young = Page { password_box: true, age_days: Some(6), ..page("shop.example") };
         let found = judge("shop.example", &young, Some(&seen("Nora's shop", Wants::Password)), true);
         assert_eq!(found, Finding::AsksForSecret { wants: Wants::Password, site: "shop.example".into(), days: Some(6) }, "a scammer can confirm a new site of their own");
-        assert!(found.level() == Level::Caution && found.reason().is_none() && found.text(false).contains("6 days"));
+        assert!(found.level() == Level::Caution && found.reason().is_none() && found.text(false, false).contains("6 days"));
         let old = Page { age_days: Some(900), ..young };
         assert!(matches!(judge("shop.example", &old, Some(&seen("", Wants::Password)), false), Finding::AsksForSecret { days: None, .. }));
         assert_eq!(judge("shop.example", &old, Some(&seen("", Wants::Password)), true), Finding::Nothing, "the sender's own shop");
         for (site, company, wants) in [("docs.google.com", "Google", Wants::Password), ("acme.sharepoint.com", "Microsoft", Wants::Code)] {
             let found = verdict(site, company, wants);
-            assert!(found.level() == Level::Caution && found.text(false).contains("anyone can make a page"), "{site}");
+            assert!(found.level() == Level::Caution && found.text(false, false).contains("anyone can make a page"), "{site}");
         }
     }
 
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn no_sentence_promises_safety_and_old_files_are_read() {
         let all = [Finding::Nothing, Finding::Unknown(Why::Unseen), verdict("accounts.google.com", "Google", Wants::Password)];
-        for text in all.iter().flat_map(|f| [f.text(true), f.text(false)]) {
+        for text in all.iter().flat_map(|f| [f.text(true, false), f.text(false, true), f.text(false, false)]) {
             assert!(!text.contains("is safe") && !text.contains("it's safe.") || text.contains("isn't proof"), "{text}");
         }
         assert_eq!(serde_json::from_str::<Vec<Finding>>(r#"["malicious","nothing"]"#).unwrap(), [Finding::Malicious, Finding::Nothing]);

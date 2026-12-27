@@ -175,12 +175,13 @@ The first three also put the message under Possible scams. No result makes a mes
 
 **Automatically.** Turn on "Check links in doubtful mail automatically" in Settings, or tick the box when you check a link. After each check of your mail, the app then looks at the main link of up to 10 messages from the last 14 days: those under Worth reading or Review where the AI wants a link checked, and possible scams that aren't obvious ones.
 
-- **It leaves out the part of the link that could stand for you**: everything after a `?` or `#`, and everything from the first part that looks like a code, a name or an email address. `https://shop.example/login/8f3a91c2?u=you` becomes `https://shop.example/login/`. A short link, such as one from bit.ly, keeps its code, because it leads nowhere without it.
+- **It leaves out or replaces the part of the link that could stand for you.** `johndoe@example.com`, which is nobody's address, takes the place of any email address, also of one that is encoded. `https://shop.example/login?email=you@mail.example&id=8f3a91c2` becomes `https://shop.example/login?email=johndoe@example.com`.
+- **What it can't read, it leaves out.** After a `?` or `#`, it keeps only email addresses, links and a few common words, such as `lang=en`. Before that, it leaves out everything from the first part that looks like a code or a name. Many newsletters and companies send links that are only a code, and those can't be checked this way. A short link, such as one from bit.ly, keeps its code, because it leads nowhere without it.
 - It never opens unsubscribe links, or links whose site name looks made for one person.
 - It leaves 10 of the day's private scans for you to use yourself.
 - It turns itself off if URLScan doesn't keep a scan private.
 
-**By hand.** Press Check the link. The app shows the exact address before anything is sent. If the link doesn't work without its personal part, Scan the whole link sends all of it. That can tell the sender that your address is in use, unsubscribe you or approve something, so only use it for a message you didn't expect.
+**By hand.** Press Check the link. The app shows the exact address before anything is sent. If the link doesn't work that way, Scan the whole link sends all of it. That can tell the sender that your address is in use, unsubscribe you or approve something, so only use it for a message you didn't expect.
 
 What to know about it:
 
@@ -540,7 +541,7 @@ It reads sender, subject, date, a short preview, the mail service's sender check
 - **A list of AI prices is downloaded** from `models.dev` when you press Find models, and when you use Fireworks or Claude and the saved prices are over a week old. The site learns that someone downloaded the list, and not which model you use.
 - **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).
 - **Who writes to you, how often, a few subjects and the names of your folders and topics go to an AI model** when you have it [write rules, suggest folders or sort senders by topic](#rules-folders-and-topics-from-ai). For a remote service, only after you agree to that too.
-- **A link's address goes to URLScan** when you agree to check it, and without its personal part if you turned on [automatic checks](#check-a-link-with-urlscan). A site's name goes there when an AI model picks it from a doubtful message and you added a URLScan key.
+- **A link's address goes to URLScan** when you agree to check it, and with its personal part left out or replaced if you turned on [automatic checks](#check-a-link-with-urlscan). A site's name goes there when an AI model picks it from a doubtful message and you added a URLScan key.
 - **A picture of a checked page goes to your AI model**, if it can look at pictures.
 - **A secret from a contact goes to 1Password** when you press Save to 1Password.
 - **Messages under Worth reading and Review go to an AI model** if you [turn that on](#let-an-ai-model-help).

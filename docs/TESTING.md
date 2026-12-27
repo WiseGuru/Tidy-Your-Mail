@@ -204,8 +204,9 @@ URLScan, once:
 - First, from `mail-tidy/`: `cargo run --manifest-path core/Cargo.toml --example link_check < <file with the key>`. It scans GitHub's sign-in page privately. Nothing may say MISSING, the scan is private, and there is a password box.
 - With AI reading on and automatic checks off, a doubtful message with links gets a result or "The AI thinks a check of this link would help", and the URLScan account shows no new scan.
 - A wrong key is refused. With a real one, the dialog shows the address, a check finishes, and the scan appears in the URLScan account as private and with that same address.
+- For a link with your address after `?email=`, and for one with your address in base64 after a `#`, the dialog and the scan in the URLScan account show `johndoe@example.com` instead, the second one encoded. If the scan has lost the part after the `#`, note it in [FR-27](ROADMAP.md#fr-27-check-links-automatically-in-plain-words).
 - "Scan the whole link" shows the whole address, and Cancel sends nothing.
-- With automatic checks on, only doubtful messages and possible scams that aren't obvious get a result, their addresses in the URLScan account have no personal part, and checking mail again starts no second scan for the same message. Stop works, and so does turning it off.
+- With automatic checks on, only doubtful messages and possible scams that aren't obvious get a result, their addresses in the URLScan account have nothing personal in them, and checking mail again starts no second scan for the same message. Stop works, and so does turning it off.
 - Without AI, and with a model that can't see, a check still finishes and Settings says that fake sign-in pages will often be missed.
 - "Not phishing, remove scan" opens that scan's page, also after a restart, and the page has a Report button.
 

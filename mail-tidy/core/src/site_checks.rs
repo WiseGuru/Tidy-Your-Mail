@@ -26,6 +26,9 @@ pub struct SiteCheck {
     /// Something was left out of the link.
     #[serde(default)]
     pub cut: bool,
+    /// A made-up mail address was put in place of one in the link.
+    #[serde(default)]
+    pub stand_in: bool,
     /// The scan at URLScan, if there was one.
     #[serde(default)]
     pub scan: Option<String>,
@@ -36,15 +39,15 @@ pub struct SiteCheck {
 
 impl SiteCheck {
     pub fn new(site: &str, finding: Finding, at: DateTime<Utc>) -> Self {
-        SiteCheck { site: site.into(), finding, at, cut: false, scan: None, own: false }
+        SiteCheck { site: site.into(), finding, at, cut: false, stand_in: false, scan: None, own: false }
     }
 
     pub(crate) fn shown(&self) -> ShownCheck {
         ShownCheck {
             site: self.site.clone(),
             level: self.finding.level(),
-            text: self.finding.text(self.cut),
-            can_scan_whole: self.cut && !self.finding.is_warning(),
+            text: self.finding.text(self.cut, self.stand_in),
+            can_scan_whole: (self.cut || self.stand_in) && !self.finding.is_warning(),
             has_report: self.scan.is_some(),
             own_scan: self.own,
         }

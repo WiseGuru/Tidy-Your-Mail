@@ -494,7 +494,7 @@ The owner asked on 2026-12-27 for private scans of suspicious links that start b
 
 The owner decided on 2026-12-27, which replaces the rule in [FR-16](closed/fr-16.md) that every new scan needs a yes:
 
-- **Sent without asking: the link without its personal parts.** The whole link goes only after a yes to that exact address.
+- **Sent without asking: the link without its personal parts.** The whole link goes only after a yes to that exact address. The owner asked the same day that a mail address in it be replaced by `johndoe@example.com` instead of cut, so that the scan sees more of the real page.
 - **Scanned: doubtful mail that the AI reads, and possible scams that aren't obvious.** Never obvious scams, likely spam or mail aimed at an AI.
 
 **Left to do:**
@@ -512,7 +512,9 @@ Why it works as it does:
 - **Personal details asked under a company's name are only a caution**, because surveys and a company's partners do that too. So is a password asked on a site where anyone can have a page, such as SharePoint, under that site's own name.
 - **A clean scan of another page on the site says nothing.** Only the same address counts.
 - **The AI picks a site by number and the app finds that site's main link**, so the question about sites and its [benchmark](AI_BENCHMARK.md#picking-a-site-to-look-up) are unchanged.
-- **Click counters aren't opened without their code.** They would only show an error.
+- **Only what the app can read is kept.** A mail address or a link counts only if it is the whole value, however it is encoded. A value that holds anything more could name the person.
+- **The link is opened as the message has it, never the one inside it.** Otherwise a scammer could add `?url=https://google.com` and have Google looked at instead.
+- **Click counters aren't opened without their code.** They would only show an error. SendGrid's `upn=` looks like base64, but no description of it was found, and [its help](https://support.sendgrid.com/hc/en-us/articles/34764634551195-SSL-troubleshooting-How-to-deal-with-Wrong-Link-error) says that SendGrid decodes the link. So nothing in it can be replaced.
 - **The picture isn't shown in the app**, because it can be a convincing fake.
 - **Each message is tried once.**
 

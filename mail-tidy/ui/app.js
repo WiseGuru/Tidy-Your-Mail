@@ -1562,6 +1562,7 @@ async function askToCheck(item, site, whole, run) {
   $("check-address").textContent = link.url;
   $("check-cut").textContent = whole
     ? "This is the whole link, with the part that can stand for you. Opening it can tell the sender that your address is in use, unsubscribe you or approve something. Only do this for a message you didn't expect."
+    : link.stand_in ? `The app put johndoe@example.com in place of the email address in this link${link.cut ? ", and left out other parts that could stand for you" : ""}.`
     : link.cut ? "The app left out the part of the link that could stand for you." : "Nothing in this link seems to stand for you.";
   $("check-key").hidden = state.has_key;
   $("check-auto-box").hidden = state.automatic || whole;

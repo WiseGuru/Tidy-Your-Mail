@@ -359,7 +359,7 @@ mod tests {
     }
 
     fn at(url: &str) -> Address {
-        Address { url: url.into(), cut: false }
+        Address { url: url.into(), cut: false, stand_in: false }
     }
 
     #[test]
