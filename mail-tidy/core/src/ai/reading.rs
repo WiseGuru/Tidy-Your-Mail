@@ -22,6 +22,9 @@ pub struct Read {
     /// It knew that a site the message links to is malicious.
     #[serde(default)]
     pub knew_malicious: bool,
+    /// What it was told that the person said. If that changes, it reads the message again.
+    #[serde(default)]
+    pub owner_said: Option<String>,
     /// `Choice::label` of the model.
     pub model: String,
     pub(super) prompt: u32,
@@ -29,7 +32,11 @@ pub struct Read {
 
 impl Read {
     pub fn new(reading: Option<Reading>, headers: Vec<Header>, model: &str) -> Self {
-        Read { reading, headers, check_next: None, knew_malicious: false, model: model.into(), prompt: PROMPT_VERSION }
+        Read { reading, headers, check_next: None, knew_malicious: false, owner_said: None, model: model.into(), prompt: PROMPT_VERSION }
+    }
+    /// For the phone, which has no folders to suggest and checks no sites.
+    pub fn note(&self) -> Option<Note> {
+        self.reading.as_ref().map(|r| Note::new(r, &[], self.knew_malicious))
     }
     pub(crate) fn is_current(&self, model: &str) -> bool {
         self.model == model && self.prompt == PROMPT_VERSION

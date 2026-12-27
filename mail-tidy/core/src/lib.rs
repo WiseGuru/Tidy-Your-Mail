@@ -12,15 +12,20 @@ mod carddav;
 mod companies;
 mod download;
 pub mod filing;
+pub mod flags;
 pub mod gmail;
 pub mod google;
 pub mod icloud;
 mod imap;
+pub mod inbox;
 pub mod jmap;
 pub mod marks;
 pub mod moved;
 pub mod overview;
 pub mod phishing;
+#[cfg(feature = "phone")]
+pub mod phone;
+pub mod problem;
 mod qr;
 pub mod review;
 pub mod setup;
@@ -33,11 +38,12 @@ mod web;
 use ai::reading::Note;
 pub use chrono::{DateTime, Utc};
 use filing::Destination;
+use flags::Flag;
 use phishing::{Auth, Body, ListedSite};
 use review::SetAside;
 use site_checks::SiteCheck;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -82,6 +88,9 @@ pub struct Message {
     /// She said this message isn't a scam. Filled in from her marks.
     #[serde(skip)]
     pub cleared: bool,
+    /// What she flagged it as. Filled in from her flags.
+    #[serde(skip)]
+    pub flag: Option<Flag>,
     /// She is done with it, or wants it later. Filled in from her choices.
     #[serde(skip)]
     pub set_aside: Option<SetAside>,
@@ -89,9 +98,16 @@ pub struct Message {
 
 impl Message {
     /// She read it, as opposed to clearing it in the app. Clearing includes marking
-    /// it as read, and says nothing about whether its sender can be trusted.
+    /// it as read, and says nothing about whether its sender can be trusted. Neither
+    /// does opening a message that she then flagged as a scam or spam.
     pub(crate) fn opened(&self) -> bool {
-        !self.unread && self.set_aside.is_none()
+        !self.unread && self.set_aside.is_none() && !self.flag.as_ref().is_some_and(Flag::is_unwanted)
+    }
+
+    /// Fills in what she said about it. A flag counts for more than an earlier word that it isn't a scam.
+    pub(crate) fn recall(&mut self, cleared: bool, flag: Option<Flag>) {
+        self.cleared = cleared && !flag.as_ref().is_some_and(Flag::is_unwanted);
+        self.flag = flag;
     }
 }
 
@@ -110,6 +126,12 @@ pub struct People {
     pub not_scam: BTreeSet<String>,
     #[serde(skip)]
     pub not_spam: BTreeSet<String>,
+    /// Senders covered by a flag of hers, by address. Not saved here either.
+    #[serde(skip)]
+    pub flagged: BTreeMap<String, Flag>,
+    /// Where scams she flagged led, as registered domains.
+    #[serde(skip)]
+    pub flagged_sites: BTreeSet<String>,
 }
 
 impl People {
@@ -120,6 +142,8 @@ impl People {
         self.marked.extend(others.marked.iter().cloned());
         self.not_scam.extend(others.not_scam.iter().cloned());
         self.not_spam.extend(others.not_spam.iter().cloned());
+        self.flagged.extend(others.flagged.iter().map(|(email, flag)| (email.clone(), flag.clone())));
+        self.flagged_sites.extend(others.flagged_sites.iter().cloned());
     }
     pub(crate) fn with(&self, others: &People) -> People {
         let mut all = self.clone();
@@ -146,6 +170,12 @@ pub enum Provider {
     Fastmail,
     Gmail,
     ICloud,
+    /// The names of these two are part of `Account::id`, so they have to stay.
+    #[cfg(feature = "phone")]
+    Yahoo,
+    /// Any other service with IMAP, at a server the person named.
+    #[cfg(feature = "phone")]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -217,6 +247,19 @@ pub struct ReadItem {
     pub clears_sender: bool,
     /// She said this message isn't a scam, and may take that back.
     pub cleared: bool,
+    /// The app has doubts about it, and the person may say that it's real.
+    pub can_say_real: bool,
+    /// What she flagged it as.
+    pub flag: Option<Flag>,
+    /// Flagging it as a scam covers the sender's later mail too.
+    #[serde(skip)]
+    pub scam_covers_sender: bool,
+    /// Any other flag does.
+    #[serde(skip)]
+    pub flag_covers_sender: bool,
+    /// The sites to remember if she flags it as a scam.
+    #[serde(skip)]
+    pub scam_sites: Vec<String>,
     /// Listed as spam, which the person may say it isn't.
     pub can_say_not_spam: bool,
     pub set_aside: Option<SetAside>,
@@ -270,6 +313,9 @@ pub struct Evidence {
     pub since: Option<DateTime<Utc>>,
     /// Where answers go, if that is another domain.
     pub answers_go_to: Option<String>,
+    /// What the person said about this message, or about earlier mail from this confirmed address.
+    #[serde(default)]
+    pub owner_says: Option<String>,
     /// Signs the scam rules found that weren't enough to list it as a possible scam.
     pub noticed: Vec<String>,
 }

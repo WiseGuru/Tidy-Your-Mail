@@ -8,6 +8,7 @@ use crate::write_private;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -110,6 +111,9 @@ impl Store {
     where
         T: Clone + Default + PartialEq + Serialize + DeserializeOwned,
     {
+        // The phone app does several things at once, and one must not undo another's change.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let before: T = self.saved(file, what)?;
         let mut all = before.clone();
         change(&mut all);

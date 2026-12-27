@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only attachments that the person opens. Mail and sign-ins are in other folders. -->
+<paths>
+    <cache-path
+        name="attachments"
+        path="attachments/" />
+</paths>

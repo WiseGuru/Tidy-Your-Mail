@@ -10,6 +10,7 @@ use crate::accounts::{Account, Store};
 use crate::ai::client::server_address;
 use crate::ai::settings::{Choice, Service};
 use crate::filing::Filing;
+use crate::flags::Flags;
 use crate::marks::Mark;
 use crate::moved::Moved;
 use crate::review::{Reviewed, SetAside};
@@ -45,6 +46,9 @@ pub struct Setup {
     pub accounts: Vec<Account>,
     marks: BTreeMap<Mark, BTreeSet<String>>,
     set_aside: Reviewed,
+    /// Missing from files made before the app had flags.
+    #[serde(default)]
+    flags: Flags,
     /// Missing from files made before the app could move iCloud mail.
     #[serde(default)]
     moved: Moved,
@@ -109,6 +113,7 @@ pub struct Summary {
     pub not_scam: usize,
     pub not_spam: usize,
     pub cleared: usize,
+    pub flagged: usize,
     pub folders: usize,
     pub urlscan_key: bool,
     /// Where the AI service in the file would send mail.
@@ -135,6 +140,7 @@ impl Setup {
             not_scam: count(Mark::NotScam),
             not_spam: count(Mark::NotSpam),
             cleared: self.set_aside.len(),
+            flagged: self.flags.len(),
             folders: self.filing.values().map(|f| f.topics.len()).sum(),
             urlscan_key: secrets.is_some_and(|s| s.urlscan.is_some()),
             ai_place: secrets.and_then(|s| s.ai.as_ref()?.place().map(str::to_string)),
@@ -150,6 +156,7 @@ impl Setup {
             marked.retain(|name| if *mark == Mark::MessageNotScam { names_a_message(name) } else { !name.is_empty() && clean_address(name) == *name });
         }
         self.set_aside.retain(|key, _| names_a_message(key));
+        self.flags = self.flags.checked(names_a_message);
         self.moved.retain(|key, now| names_a_message(key) && plain(now).is_some());
         for state in self.set_aside.values_mut() {
             if let SetAside::Filed { path, .. } = state {
@@ -240,7 +247,7 @@ impl Store {
         for account in &accounts {
             filing.insert(account.id(), self.filing(account)?);
         }
-        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, moved: self.all_moved()?, filing, window, secrets })
+        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, flags: self.flags()?, moved: self.all_moved()?, filing, window, secrets })
     }
 
     /// Adds the setup to what is here. Sign-ins and the AI are left to the app,
@@ -256,6 +263,7 @@ impl Store {
             self.add_marks(*mark, marked.clone())?;
         }
         self.add_moved(setup.moved.clone())?;
+        self.add_flags(setup.flags.clone())?;
         self.add_set_aside(setup.set_aside.clone())
     }
 }
@@ -265,6 +273,7 @@ mod tests {
     use super::*;
     use crate::accounts::tests::TempStore;
     use crate::filing::Layout;
+    use crate::flags::Flag;
     use crate::review;
     use crate::Provider;
     use serde_json::{json, Value};
@@ -289,6 +298,7 @@ mod tests {
         store.mark_sender(Mark::NotSpam, "news@shop.example").unwrap();
         store.mark_not_scam(&a.id(), "M1", Some("shop@x.example")).unwrap();
         store.set_aside(&a.id(), "M2", Some(SetAside::Done)).unwrap();
+        store.flag_scam(&a.id(), "M3", Some("trick@x.example"), &["trick.example".into()]).unwrap();
         store.add_moved([(format!("{} M2", a.id()), "M7".to_string())].into()).unwrap();
         let filing = json!({ "allowed": true, "topics": [topic("F1", Layout::Year)], "last": { "bank@x.example": "F1" } });
         store.add_filing(&a, &serde_json::from_value(filing).unwrap()).unwrap();
@@ -306,7 +316,7 @@ mod tests {
         let window = WindowSettings { theme: "dark".into(), text_size: 120, limits: [(a.id(), 2_000)].into(), choices: [(a.address.clone(), [("x@y.example".into(), "go".into())].into())].into() };
         let setup = moved(&from.collect_setup(window.clone(), None, now()).unwrap());
         let s = setup.summary();
-        assert_eq!((s.made_at, s.known, s.not_scam, s.not_spam, s.cleared, s.folders), (now(), 1, 1, 1, 1, 1));
+        assert_eq!((s.made_at, s.known, s.not_scam, s.not_spam, s.cleared, s.flagged, s.folders), (now(), 1, 1, 1, 1, 1, 1));
         assert_eq!(s.accounts, [Listed { address: "a@one.example".into(), sign_in: false, changes: false }]);
         assert_eq!(setup.window, window);
 
@@ -317,6 +327,7 @@ mod tests {
             assert_eq!(to.marks(mark).unwrap(), from.marks(mark).unwrap(), "{mark:?}");
         }
         assert_eq!(to.state(&a.id(), "M2").unwrap(), Some(SetAside::Done));
+        assert_eq!(to.flags().unwrap(), from.flags().unwrap());
         assert_eq!(to.all_moved().unwrap(), from.all_moved().unwrap());
         let filing = to.filing(&a).unwrap();
         assert_eq!((filing.topics, filing.last), (from.filing(&a).unwrap().topics, from.filing(&a).unwrap().last));
@@ -333,6 +344,7 @@ mod tests {
         }
         to.mark_sender(Mark::Known, "ann@here.example").unwrap();
         to.set_aside(&a.id(), "M2", Some(SetAside::MarkedRead)).unwrap();
+        to.flag(&a.id(), "M3", Flag::Spam, Some("trick@x.example")).unwrap();
         let here = json!({ "allowed": false, "topics": [topic("F1", Layout::Straight), topic("F9", Layout::Straight)], "last": { "bank@x.example": "F9" } });
         to.add_filing(&a, &serde_json::from_value(here).unwrap()).unwrap();
         to.allow_changes(&a, true).unwrap();
@@ -343,6 +355,7 @@ mod tests {
             assert_eq!(to.list().unwrap(), [b.clone(), a.clone()]);
             assert_eq!(to.marks(Mark::Known).unwrap(), ["ann@here.example".to_string(), "nora@family.example".into()].into());
             assert_eq!(to.state(&a.id(), "M2").unwrap(), Some(SetAside::MarkedRead));
+            assert_eq!(to.flags().unwrap().senders["trick@x.example"], Flag::Spam);
             let filing = to.filing(&a).unwrap();
             assert!(filing.allowed && filing.topics.len() == 2 && filing.topics[0].layout == Layout::Straight && filing.last["bank@x.example"] == "F9");
         }
@@ -402,6 +415,15 @@ mod tests {
                 format!("{id} M1"): { "state": "filed", "path": "Bills\u{202e}\n2026", "change": { "from": ["in"], "to": "F1" } },
                 "0000 M2": { "state": "done" }
             },
+            "flags": {
+                "messages": {
+                    format!("{id} M1"): { "flag": { "kind": "other", "note": "My\u{202e}\nbank" }, "sender": "a@b.example OR from:c" },
+                    format!("{id} M2"): { "flag": { "kind": "other", "note": "" }, "sender": null },
+                    "0000 M3": { "flag": { "kind": "scam" }, "sender": null }
+                },
+                "senders": { "bad one": { "kind": "spam" }, "ok@x.example": { "kind": "spam" } },
+                "sites": ["trick.example", "www.trick.example", "google.com", "chase.com", "not a site"]
+            },
             "moved": { format!("{id} M1"): "M9", format!("{id} M2"): "../M9", "0000 M3": "M9" },
             "filing": {
                 &id: { "allowed": true, "topics": [topic("F1", Layout::Year), topic("../F2", Layout::Year)], "last": { "ok@x.example": "F1", "no@x.example": "F3", "bad one": "F1" } },
@@ -422,6 +444,11 @@ mod tests {
         assert_eq!(store.marks(Mark::MessageNotScam).unwrap(), [format!("{id} M1")].into());
         assert!(matches!(store.state(&id, "M1").unwrap(), Some(review::SetAside::Filed { path, .. }) if path == "Bills 2026"));
         assert_eq!(store.all_set_aside().unwrap().len(), 1);
+        assert_eq!(serde_json::to_value(store.flags().unwrap()).unwrap(), json!({
+            "messages": { format!("{id} M1"): { "flag": { "kind": "other", "note": "My bank" }, "sender": null, "sites": [] } },
+            "senders": { "ok@x.example": { "kind": "spam" } },
+            "sites": ["trick.example"]
+        }));
         assert_eq!(store.all_moved().unwrap(), [(format!("{id} M1"), "M9".to_string())].into());
         let filing = store.filing(&setup.accounts[0]).unwrap();
         assert!(!filing.allowed && filing.topics.len() == 1 && filing.last.keys().eq(["ok@x.example"]), "{filing:?}");

@@ -106,7 +106,7 @@ Good to know:
 - **Open iCloud Mail opens your mailbox, not the message.** No address that opens a single message is known, so the app tells you the subject to look for.
 - **With a domain of your own in iCloud,** type your address that ends in icloud.com, me.com or mac.com. If you have several of those, type your main one, not an alias.
 - **An Apple Account from work or school** has no iCloud Mail, so it can't be connected.
-- **If you move a message to another folder yourself,** the app sees it as a new one. If you had pressed Done, Later or Not a scam on it, do that again.
+- **If you move a message to another folder yourself,** the app sees it as a new one. If you had pressed Done or Later on it, or flagged it, do that again.
 
 ## Several accounts and Settings
 
@@ -133,7 +133,7 @@ Settings also has:
 
 ## Use the same setup on another computer
 
-In Settings, under Move to another computer, choose Save setup. Then choose Open setup in Mail Tidy on the other computer. The file has your accounts' addresses, everything you marked or cleared, the folders you file into, and your colors, text size and reading limits. It never holds any mail.
+In Settings, under Move to another computer, choose Save setup. Then choose Open setup in Mail Tidy on the other computer. The file has your accounts' addresses, everything you marked, flagged or cleared, the folders you file into, and your colors, text size and reading limits. It never holds any mail.
 
 - **A password protects the file.** It needs at least 12 characters, and it can't be reset.
 - **Sign-ins and keys are left out unless you tick the box.** Without them, you sign in to each account again. With them, anyone who has the file and its password can read your mail. They can also change it if you allowed [filing](#file-and-mark-mail) in Fastmail or Gmail, and in [iCloud](#connect-icloud-mail) always. Delete the file once you've used it.
@@ -184,10 +184,10 @@ The app tries the model on a practice message, and saves your choice only if tha
 
 What to know about AI reading:
 
-- **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed and whether you know them. The app doesn't save the text.
-- **It reads each message once**, after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
+- **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed and whether you know them, and your notes and which mail you called real. The app doesn't save the text.
+- **It reads each message once**, and again if you change what you say about it or a site it links to turns out to be malicious. It does so after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
 - **It only suggests.** The app's own rules still decide what is a possible scam and what may be deleted. The AI can add a caution to a message, but never take a warning away.
-- **It never sees** possible scams, likely spam, or mail in which the app itself notices instructions for AI assistants.
+- **It never sees** possible scams, likely spam, mail you flagged as either, or mail in which the app itself notices instructions for AI assistants.
 - **It can only answer.** It can't open links, buy, send or change anything, whatever an email tells it, because the app gives it no way to. If you use your own server, connect the app to a plain model, not to an assistant that can act by itself.
 - **It can ask URLScan about a site** if you added a [URLScan key](#check-a-link-with-urlscan). For a doubtful message, the model may pick one of the sites it links to, and the app looks for a scan from the last 30 days. That never opens the site, but URLScan learns its name. If there is no scan, the message says that a check would help, and you decide.
 - **It can be wrong, and a sender can try to fool it.** Open a message before you act on its summary.
@@ -200,9 +200,10 @@ Choosing No AI deletes everything it wrote. The totals of what you used stay unt
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked (`marks.rs`, `review.rs`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
+| `mobile/`, `android/` | The Android app, which is being built and tested: see [its plan](../docs/android-plan.md). |
 | `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
 
 ## Find your way around
@@ -218,8 +219,9 @@ The pages fill the window. In a narrow one, or with large text, the chosen messa
 "Read these" opens first. It lists recent unread mail that may be real, one line for each message, with the chosen one beside the list or under it. The Up and Down keys move through it.
 
 - **At the top** is how many messages wait, how old the oldest is and what they may be about. The app works this out with fixed rules, also when an AI model helps. Press a button there to see only one group, or one account.
+- **Flag…** says what a message is, if the app got it wrong or can't know. See [Flagging a message](#how-it-decides).
 - **The groups** are Your contacts, Needs you, Others you know, Act soon, Found in Spam, Not sure and Services you use, in that order. Mail from people comes before notices from companies. [How it decides](#how-it-decides) says what goes where.
-- **Done** takes a message off the list. **Later** hides it until tomorrow. The next message takes its place, and Undo brings the last one back.
+- **Done** takes a message off the list. **Later** hides it until tomorrow. The next message takes its place, and Undo brings the last one back. It does the same after you flag one as a scam or spam.
 - **Mark as read** and **File** are there if you [allow them](#file-and-mark-mail). Mark as read takes the place of Done.
 - **Cleared** lists what you took off the list, with a button to put each one back.
 
@@ -305,11 +307,22 @@ Any other alert stays under "Not sure" or "Possible scams". Even here, don't use
 
 **Marking a sender as known.** Under "Not sure" and "Looks like spam", Mark as known treats a sender like one of your contacts: their mail is listed under Others you know, or under Services you use if a company sent it, and is never suggested for deletion. It covers that exact address, not the whole company. If nothing confirms that a message really came from a sender you marked, it stays under "Not sure" with a warning that someone could be using their address. Remove a mark at the bottom of "Possible scams".
 
-**Not a scam.** If you're sure a message under "Possible scams" is real, press Not a scam. It moves to "Not sure", or to the group for that sender if you know them, with a button to undo it. If the mail service confirmed the address, later mail from it isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If the address wasn't confirmed, only that one message is cleared, because someone could be using the address.
+**Flagging a message.** Press Flag… on any message to say what it is. Under "Read these", Mark as scam and Mark as spam do it with one click. The app sorts it again right away, and what you say counts for more than its own rules. Remove flag takes it back.
 
-**Not spam.** Press Not spam under "Looks like spam", and that address is never listed there again. Its mail is still checked for scams.
+| You say | What happens to the message | Later mail from that address |
+| --- | --- | --- |
+| Real | It isn't doubted any more. From "Possible scams" it moves to "Not sure", or to the group for that sender if you know them. Offered only where the app has doubts | It isn't doubted for things real companies do too, such as urgent wording. The app still warns you if it asks for money or a password, or sends a program. If you said it about a message under "Looks like spam", the address is never listed there again, and its mail is still checked for scams |
+| Scam | It goes to "Possible scams" | All of it goes to "Possible scams". Other addresses at the same domain get a weaker sign. Mail from anyone that leads to the same site goes there too |
+| Spam | It goes to "Looks like spam", under "Could go" | It goes there too, unless it may be a scam, or you pinned, answered or filed it |
+| Something else | It stays where it is and shows your note, such as "from my landlord" | An [AI model](#let-an-ai-model-help) that reads it is told your note. The app's own rules can't understand it |
 
-These marks count in every account and take effect right away. They change only this app's lists: nothing moves in your mail service, and nobody is told. Remove one at the bottom of "Possible scams" or "Could go".
+Not a scam and Not spam, on those two pages, are shortcuts for Real.
+
+A flag covers later mail only if the mail service confirmed the address, because otherwise someone could be using it. It never covers one of your contacts or someone you wrote to. Scam also leaves out well-known companies and senders you have a history with, because scammers send fake invoices through real companies. The app says each time whether it covers the sender.
+
+**Sites from scams you flagged.** Scammers change their address more often than their site, so the app remembers where a scam you flag leads, by a link or a QR code. If some of its links ask you to sign in, pay or confirm something, only the sites of those and of QR codes count, because the rest often lead to the real company. These are never remembered: well-known companies, sites where anyone can have a page or a link, services that send newsletters for others, and sites of people you know or companies you have a history with. The app knows the common newsletter services, not all of them. If a site turns out to be innocent, remove it at the bottom of "Possible scams".
+
+What you say about a sender counts in every account and takes effect right away. It changes only this app's lists: nothing moves in your mail service, and neither the service nor the sender is told. Remove a sender, a site or a note at the bottom of "Possible scams" or "Could go".
 
 **Possible scams.** Fixed rules look for signs in unread mail, and each sign found is shown as a reason. One strong sign or two weaker ones list the message under "Possible scams". A single weaker sign is added to the reasons of a message that was already listed.
 
@@ -327,14 +340,19 @@ These marks count in every account and take effect right away. They change only 
 | A box for typing a password inside the message | A shortened link |
 | An attachment that can run a program | Hidden characters or instructions for AI assistants |
 | A link that shows one site but opens another | A web address that can disguise where it goes |
+| A link or QR code to the same site as a scam you flagged, unless a company you have a history with links there too | The same from someone you know, a company you have a history with or a sender you called real, or on the sender's own confirmed site |
+| An address you flagged as a scam | Another address at the same domain as one you flagged as a scam, unless anyone can have an address there, or you know the sender or have a history with it |
 | A web address on CERT Polska's list of scam sites, even from someone you know | A web address that is only on Phishing.Database's list, unless you know the sender |
 | | A QR code from someone you don't know, unless the sender is confirmed and it opens their own site |
+| | A request to sign in, pay or confirm something on a site that isn't the sender's, when the mail service couldn't confirm the address |
 
 **Instructions for AI assistants** are flagged whoever sent them. Even a message from someone you know then goes under "Not sure" with the reason, because its sender is trying to manipulate what you're told. The app looks for common wordings, so it can miss some. An AI model, if you use one, looks for the rest. It turns the message yellow, and the app ignores everything else the model says about it.
 
 Real mail shows some of these signs too, so a few count for less:
 
 - **Newsletters** count clicks through other sites. A confirmed sender's link that shows its own site is no sign, and other mismatched links in confirmed list mail are a weaker one. So are those in confirmed mail from people you know, and links rewritten by a work mail system.
+- **Services that write for others**, such as one that tells you about a comment on another website, name that website but open their own. That is a weaker sign once the service has sent you three or more confirmed messages, the oldest at least 30 days before, opened or not. It stays a strong one if the link asks you to do something, such as reset a password, review logins or pay.
+- **Links to social sites and app stores**, as at the end of many messages, are no sign, and the app doesn't offer to check those sites. What counts is where the link really goes, not what it says or where it stands in the message.
 - **Short links that belong to one company** aren't counted as shortened links, and may show that company's site. The app knows those of Google (such as `c.gle`), Microsoft (`aka.ms`), Amazon (`amzn.to`), Meta (`fb.me`) and Apple (`apple.co`). They don't make a message trusted, because scams have used them too. LinkedIn's `lnkd.in` and X's `t.co` can open any site, so they count as shortened links.
 - **Companies you have a history with** aren't doubted for their name, urgent wording, reply address or short links. That takes three or more confirmed messages you opened and kept, the oldest at least 30 days old.
 
@@ -354,7 +372,7 @@ Signs aren't proof, and a message without any isn't proven safe.
 - Answers go to a different address.
 - It offers a prize or something too good to be true.
 
-Mail from government addresses, mail that mentions something like a bill or an appointment, and possible scams are never listed here.
+Mail from government addresses, mail that mentions something like a bill or an appointment, and possible scams are never listed here, unless you flagged them as spam yourself.
 
 **Found in Spam.** A message is listed only if the mail service confirmed the sender's address, the app has read its text and found no sign of a scam, and you know the sender or have kept more of their mail than you deleted. An important-sounding subject doesn't count, because scams have those too.
 
@@ -369,7 +387,7 @@ Mail from government addresses, mail that mentions something like a bill or an a
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
-It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. For iCloud, which has no previews, the app reads the first lines of each message itself, and doesn't keep more than the preview. It also saves what you mark as known, not a scam or not spam, which messages you cleared, the folders you file into, with the one last used for each sender, and for iCloud which messages it moved. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes these marks, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
+It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. For iCloud, which has no previews, the app reads the first lines of each message itself, and doesn't keep more than the preview. It also saves what you mark as known, not a scam or not spam, your flags and notes, the sites that scams you flagged lead to, which messages you cleared, the folders you file into, with the one last used for each sender, and for iCloud which messages it moved. With AI reading on, it saves what the model wrote about each listed message, and that message's headers. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes what you said about senders, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
 
 - **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
 - **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.

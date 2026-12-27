@@ -126,6 +126,18 @@
   <p id="file-error" class="error" role="alert"></p>
   <div class="row"><button type="button" id="file-cancel" class="quiet">Cancel</button></div>
 </dialog>
+<dialog id="flag-dialog" aria-labelledby="flag-title">
+  <h2 id="flag-title">What is this message?</h2>
+  <p id="flag-subject" class="subject"></p>
+  <div id="flag-choices" class="stack"></div>
+  <form id="flag-form">
+    <label class="field" for="flag-note">Something else</label>
+    <input id="flag-note" maxlength="200" autocomplete="off" required placeholder="Such as: from my landlord">
+    <div class="choose"><button type="submit">Save note</button></div>
+  </form>
+  <p>Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
+  <div class="row"><button type="button" id="flag-cancel" class="quiet">Cancel</button></div>
+</dialog>
 <dialog id="changes-dialog" aria-labelledby="changes-title">
   <h2 id="changes-title">File and mark mail</h2>
   <p id="changes-account" class="addr"></p>

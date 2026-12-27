@@ -26,6 +26,8 @@ fn run() -> Result<String, String> {
         // Nothing can be created there, so no mail details are written.
         Provider::Gmail => Box::new(gmail::Client::connect(serde_json::from_str(secret.trim()).map_err(|_| "That isn't a Google sign-in.")?, |_| "/dev/null/none".into())?),
         Provider::ICloud => Box::new(icloud::Client::connect(&account.address, &secret)?),
+        #[cfg(feature = "phone")]
+        Provider::Yahoo | Provider::Other => return Err("The desktop app doesn't connect this service.".into()),
     };
     let all = overview::overview(&store, chrono::Utc::now())?.unwrap_or_default();
     let lists = [("known", all.read_known), ("urgent", all.read_urgent), ("service", all.read_services), ("check", all.read_check), ("rescue", all.spam_rescues)];

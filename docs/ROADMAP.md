@@ -90,6 +90,7 @@ Current version: **0.3.0**.
 | FR-19 | [Keep people, alerts and services apart](#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | Built; waits for a check with real accounts |
 | FR-20 | [Read and answer mail on an Android phone](#fr-20-read-and-answer-mail-on-an-android-phone) | 2026-12-25 | In progress; stages in [android-plan.md](android-plan.md) |
 | FR-21 | [Connect Gmail through its API on the phone](#fr-21-connect-gmail-through-its-api-on-the-phone) | 2026-12-25 | Not started; optional, after FR-20 |
+| FR-22 | [Flag what a message is](#fr-22-flag-what-a-message-is) | 2026-12-26 | Built; waits for a check with real accounts |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -160,9 +161,9 @@ Also scan the Spam folder and list messages that look genuine, so the person can
 
 Review messages for signs of phishing and list the suspicious ones with a plain reason for each. Use the SPF, DKIM and DMARC results first, then the links, and a private URLScan.io scan where those leave doubt. Skip the scan when a message is already obviously phishing.
 
-**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** decide on the link rule below, and start one URLScan check with a real key. Earlier scans are already looked up correctly.
+**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** start one URLScan check with a real key. Earlier scans are already looked up correctly.
 
-**To decide: links that open the sender's own site.** On the owner's accounts, most possible scams have one reason, a link that shows one site but opens another. In nearly all of them the mail service confirmed the address, and the link opens the sender's own site. Services that send notices for others do that. So does a scammer with a domain of their own who writes a bank's address in the text, so this can't simply stop counting. If the owner says that mail is real, one narrow way is to count such a link as a weaker sign only after several earlier confirmed messages from the same organization, over at least 30 days, whether they were opened or not.
+**Links that open the sender's own site.** Services that send notices for others show one site and open their own. So does a scammer with a domain of their own who writes a bank's address in the text. The owner decided on 2026-12-26 that such a link counts less after earlier mail from the sender, and that context matters: links to social sites at the end of a message aren't suspicious, links that ask for an action are. Where a link stands in the message is not used, because the sender chooses that. The app goes by where the link leads (`is_social`) and by the words of the link and its sentence (`ACTIONS`). Those are English, so in other languages no link counts as asking.
 
 The owner decided on 2026-12-24:
 
@@ -385,3 +386,21 @@ Let the person connect Gmail on the phone through Google's API, as on the deskto
 - **Nothing is lost by switching.** The account's id is made from the service and the address, and [IMAP gives the same message id](https://developers.google.com/workspace/gmail/imap/imap-extensions) as the API, in decimal.
 
 **To find out first:** whether Google's sign-in for desktop apps, which answers to an address on the same device, works from a browser on Android. And how new mail arrives: Gmail's own push goes through Google Cloud Pub/Sub, so the choices are asking every few minutes, or keeping IMAP for that part.
+
+## FR-22: Flag what a message is
+
+Let the person mark a message as legitimate, malicious, spam or something else, and have the AI and the detection rules take that into account. The owner asked for this on 2026-12-26. [FR-11](#fr-11-say-that-a-message-isnt-a-scam-or-spam) could only take suspicion away.
+
+**Built, on the desktop.** What each flag does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** use it on real mail, and see an AI model read a message again after a note. The phone's rules follow flags too, but it has no button for them.
+
+Why it works as it does:
+
+- **A flag is apart from the marks and counts for more** (`flags.rs`). It leaves an earlier "Real" or "known" in place, so taking it back restores what was there.
+- **"Something else" is a note for the person and the AI.** Fixed rules can't tell what it means, so it never moves a message.
+- **The AI isn't told about scam and spam flags directly.** It never reads that mail. It is told of a sign on other addresses at the same domain, along with the app's other warnings.
+- **What the person said is left out of the question unless there is something to say**, so the prompt and [the benchmark](AI_BENCHMARK.md) stay valid for all other mail. How well models use it hasn't been measured.
+- **An AI caution stays after the person says a message is real**, because a second reading may add a doubt but never take one away.
+- **A scam's sites are remembered as registered domains**, because scammers make up new names below one they own. The owner asked for this on 2026-12-26.
+- **Sites that many senders share are the risk.** Two things keep them out: a list of common ones (`MAILING_SERVICES`), and mail from companies the person has a history with, which shows that a site is shared. If a real newsletter is listed as a possible scam for its site, add the service it is sent with to that list.
+- **A friend's link to such a site is only a weaker sign.** Their account may be broken into, but they may also be passing the link on to ask about it.
+- **"Mark as scam" and "Mark as spam" stand beside the other buttons** under "Read these", because the owner looked for them there and didn't expect them behind Flag….

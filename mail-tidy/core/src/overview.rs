@@ -8,6 +8,7 @@ use crate::ai::reading::{Note, Readings};
 use crate::ai::settings::Choice;
 use crate::analyze::analyze;
 use crate::filing::{Filing, Topic};
+use crate::flags::Flag;
 use crate::marks::Mark;
 use crate::phishing::MAX_SITES;
 use crate::site_checks::{any_malicious, SiteChecks, MALICIOUS};
@@ -15,7 +16,7 @@ use crate::{sample, DeleteGroup, People, Provider, ReadItem, Report, RuleIdea};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Overview {
@@ -36,6 +37,10 @@ pub struct Overview {
     /// The same for senders she said aren't scams, and ones that aren't spam.
     pub marked_not_scam: BTreeSet<String>,
     pub marked_not_spam: BTreeSet<String>,
+    /// Senders covered by a flag, by address.
+    pub flagged_senders: BTreeMap<String, Flag>,
+    /// Where flagged scams led.
+    pub flagged_sites: BTreeSet<String>,
 }
 
 /// What belongs to one account. Empty until it has been checked.
@@ -150,6 +155,12 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
     if let Err(why) = store.marks(Mark::MessageNotScam) {
         all.notices.push(why);
     }
+    let flags = store.flags().unwrap_or_else(|why| {
+        all.notices.push(why);
+        Default::default()
+    });
+    all.flagged_senders = flags.senders.clone();
+    all.flagged_sites = flags.sites.clone();
     let reads = store.ai_settings().map(|s| s.choice != Choice::Off).unwrap_or_else(|why| {
         all.notices.push(why);
         false
@@ -160,6 +171,8 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
         marked: all.marked_known.clone(),
         not_scam: all.marked_not_scam.clone(),
         not_spam: all.marked_not_spam.clone(),
+        flagged: all.flagged_senders.clone(),
+        flagged_sites: all.flagged_sites.clone(),
         ..Default::default()
     };
     for (_, saved) in &saved {
@@ -180,8 +193,9 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
                     set_aside_problem = Some(why);
                     HashMap::new()
                 });
+                let mut flagged = flags.on_messages(account);
                 for m in &mut saved.mailbox.messages {
-                    m.cleared = cleared.contains(&m.id);
+                    m.recall(cleared.contains(&m.id), flagged.remove(&m.id));
                     m.set_aside = set_aside.get(&m.id).cloned();
                 }
                 let found = Found { readings: if reads { store.readings(account) } else { Readings::new() }, sites: store.site_checks(account) };
@@ -358,6 +372,141 @@ mod tests {
 
         store.unmark_not_scam(&account.id(), "1", SHOP).unwrap();
         assert_eq!(combined(&store).read_suspicious.len(), 4);
+    }
+
+    fn ids(list: &[ReadItem]) -> Vec<&str> {
+        list.iter().map(|i| i.id.as_deref().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_scam_she_flags_is_listed_as_one_and_so_is_its_senders_other_mail() {
+        const TRICK: &str = "ann@trick.example";
+        let store = TempStore::new("flag-scam");
+        let forged = Message { auth: Auth::Unclear, ..message("forged", TRICK, 3) };
+        let neighbor = Message { from_name: "Bo".into(), ..message("neighbor", "bo@trick.example", 4) };
+        let account = connect(&store, "a@one.example", &[], vec![message("1", TRICK, 1), message("2", TRICK, 2), forged, neighbor]);
+        assert_eq!(combined(&store).read_check.len(), 4);
+
+        store.flag(&account.id(), "1", Flag::Scam, None).unwrap();
+        let one = combined(&store);
+        assert_eq!((ids(&one.read_suspicious), one.read_check.len()), (vec!["1"], 3), "only this message");
+        assert_eq!(one.read_suspicious[0].reasons, ["You flagged this as a scam"]);
+
+        store.flag(&account.id(), "1", Flag::Scam, Some(TRICK)).unwrap();
+        let all = combined(&store);
+        assert_eq!(ids(&all.read_suspicious), ["1", "2", "forged"]);
+        assert_eq!(all.read_suspicious[1].reasons, ["You flagged this sender as a scam"]);
+        let neighbor = &all.read_check[0];
+        assert!(neighbor.reasons.iter().any(|r| r.contains("same place")), "a sign, but not enough alone");
+        assert_eq!(neighbor.sender.noticed.len(), 1, "an AI model is told");
+
+        assert!(store.unflag(&account.id(), "1").unwrap());
+        assert_eq!(combined(&store).read_check.len(), 4);
+    }
+
+    #[test]
+    fn a_scammer_who_changes_address_but_not_site_is_found_in_every_account() {
+        let store = TempStore::new("flag-sites");
+        let link = |host: &str| crate::phishing::Link { host: host.into(), shown: None, asks: true };
+        let trick = |id: &str, from: &str| Message { from_name: "Ann".into(), body: Some(Body { links: vec![link("pay.trick.example")], ..Default::default() }), ..message(id, from, 1) };
+        let account = connect(&store, "a@one.example", &[], vec![trick("1", "x@first.example")]);
+        connect(&store, "b@two.example", &[], vec![trick("2", "y@second.example"), message("3", "z@third.example", 2)]);
+        let found = combined(&store).read_check.into_iter().find(|i| i.id.as_deref() == Some("1")).unwrap();
+        assert_eq!(found.scam_sites, ["trick.example"]);
+
+        store.flag_scam(&account.id(), "1", None, &found.scam_sites).unwrap();
+        let all = combined(&store);
+        assert_eq!((ids(&all.read_suspicious).len(), ids(&all.read_check)), (2, vec!["3"]));
+        let own = all.read_suspicious.iter().find(|i| i.id.as_deref() == Some("1")).unwrap();
+        assert_eq!(own.reasons, ["You flagged this as a scam"], "it isn't compared with itself");
+        assert!(all.flagged_sites.contains("trick.example"));
+        store.unflag(&account.id(), "1").unwrap();
+        assert!(combined(&store).read_suspicious.is_empty());
+    }
+
+    #[test]
+    fn a_flag_counts_for_more_than_an_earlier_mark_and_gives_it_back() {
+        let store = TempStore::new("flag-over-mark");
+        const SHOP: &str = "service@partner.example";
+        let posing = Message { from_name: "PayPal".into(), ..message("1", SHOP, 1) };
+        let account = connect(&store, "a@one.example", &[FRIEND], vec![posing, message("2", FRIEND, 2)]);
+        store.mark_not_scam(&account.id(), "1", Some(SHOP)).unwrap();
+        store.flag(&account.id(), "1", Flag::Scam, Some(SHOP)).unwrap();
+        // Mail from a contact can be flagged too, when their account was broken into.
+        store.flag(&account.id(), "2", Flag::Scam, None).unwrap();
+        let flagged = combined(&store);
+        assert_eq!(ids(&flagged.read_suspicious), ["1", "2"]);
+        assert!(flagged.read_suspicious.iter().all(|i| !i.cleared && i.can_say_real));
+        for id in ["1", "2"] {
+            store.unflag(&account.id(), id).unwrap();
+        }
+        let back = combined(&store);
+        assert!(back.read_suspicious.is_empty() && back.read_check[0].cleared && back.read_known.len() == 1);
+    }
+
+    #[test]
+    fn what_a_flag_covers_depends_on_who_sent_the_message() {
+        let store = TempStore::new("flag-covers");
+        let opened = |id: &str, days| Message { unread: false, ..message(id, "news@shop.example", days) };
+        connect(&store, "a@one.example", &[FRIEND], vec![
+            message("friend", FRIEND, 1), message("stranger", "x@stranger.example", 1), message("company", "service@paypal.com", 1),
+            Message { auth: Auth::Fail, ..message("forged", "y@stranger.example", 1) },
+            message("familiar", "news@shop.example", 1), opened("1", 5), opened("2", 20), opened("3", 40),
+        ]);
+        let all = combined(&store);
+        let lists = [&all.read_known, &all.read_urgent, &all.read_services, &all.read_check, &all.read_suspicious];
+        for (id, scam, other) in [("friend", false, false), ("stranger", true, true), ("company", false, true), ("forged", false, false), ("familiar", false, true)] {
+            let item = lists.into_iter().flatten().find(|i| i.id.as_deref() == Some(id)).unwrap();
+            assert_eq!((item.scam_covers_sender, item.flag_covers_sender), (scam, other), "{id}");
+        }
+    }
+
+    #[test]
+    fn spam_she_flags_leaves_the_reading_list_unless_it_may_be_a_scam() {
+        const PEST: &str = "ann@pest.example";
+        let store = TempStore::new("flag-spam");
+        // A name of its own, because a contact's name on a stranger's mail is a sign of a scam.
+        let pest = |id: &str, days| Message { from_name: "Ann".into(), ..message(id, PEST, days) };
+        let scam = Message { body: Some(Body { password_box: true, ..Default::default() }), ..pest("scam", 3) };
+        let answered = Message { answered: true, ..pest("answered", 4) };
+        let in_spam = Message { spam: true, ..message("junk", FRIEND, 1) };
+        let account = connect(&store, "a@one.example", &[FRIEND], vec![pest("1", 1), pest("2", 2), scam, answered, message("friend", FRIEND, 5), in_spam]);
+        assert_eq!(combined(&store).spam_rescues.len(), 1);
+        store.flag(&account.id(), "1", Flag::Spam, Some(PEST)).unwrap();
+        for id in ["friend", "junk"] {
+            store.flag(&account.id(), id, Flag::Spam, None).unwrap();
+        }
+        let all = combined(&store);
+        assert_eq!((ids(&all.read_check), ids(&all.read_suspicious)), (vec!["answered"], vec!["scam"]));
+        assert_eq!((ids(&all.likely_spam), all.likely_spam[0].more.len()), (vec!["1", "friend"], 1), "one entry for each sender");
+        assert_eq!(all.likely_spam[0].reasons, ["You flagged this as spam"]);
+        assert!(all.read_known.is_empty() && all.spam_rescues.is_empty());
+    }
+
+    #[test]
+    fn a_note_moves_nothing_and_never_vouches_for_a_forger() {
+        const LANDLORD: &str = "ann@flats.example";
+        let store = TempStore::new("flag-note");
+        let forged = Message { auth: Auth::Unclear, ..message("forged", LANDLORD, 3) };
+        let trick = Message { body: Some(Body { password_box: true, ..Default::default() }), ..message("trick", LANDLORD, 4) };
+        let account = connect(&store, "a@one.example", &[], vec![message("1", LANDLORD, 1), message("2", LANDLORD, 2), forged, trick]);
+        store.flag(&account.id(), "1", Flag::Other { note: "My landlord".into() }, Some(LANDLORD)).unwrap();
+        let all = combined(&store);
+        assert_eq!((ids(&all.read_check), ids(&all.read_suspicious)), (vec!["1", "2", "forged"], vec!["trick"]));
+        assert!(all.read_check[0].reasons.contains(&"You noted: My landlord".to_string()));
+        let told: Vec<_> = all.read_check.iter().map(|i| i.sender.owner_says.as_deref()).collect();
+        assert_eq!(told, [Some("About this message: My landlord"), Some("About earlier mail from this address: My landlord"), None]);
+    }
+
+    #[test]
+    fn mail_flagged_as_a_scam_builds_no_history() {
+        let store = TempStore::new("flag-history");
+        let opened = |id: &str, days| Message { unread: false, ..message(id, "service@partner.example", days) };
+        let posing = Message { from_name: "PayPal".into(), ..message("new", "service@partner.example", 1) };
+        let account = connect(&store, "a@one.example", &[], vec![opened("1", 5), opened("2", 20), opened("3", 40), posing]);
+        assert!(combined(&store).read_suspicious.is_empty());
+        store.flag(&account.id(), "3", Flag::Scam, None).unwrap();
+        assert_eq!(ids(&combined(&store).read_suspicious), ["new"]);
     }
 
     #[test]

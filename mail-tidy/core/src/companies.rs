@@ -105,6 +105,19 @@ const ABANDONED: &[&str] = &[
     "paypal.co.br",     // doesn't exist
 ];
 
+/// Where companies have pages of their own, and where their apps are.
+const SOCIAL: &[&str] = &[
+    "facebook.com", "instagram.com", "threads.net", "threads.com", "x.com", "twitter.com", "linkedin.com", "youtube.com", "tiktok.com", "pinterest.com",
+    "apps.apple.com", "itunes.apple.com", "play.google.com",
+];
+
+/// Whether a host is a social site's own front door. Other names below these can
+/// pass a visitor on to any site, as `l.facebook.com` does.
+pub(crate) fn is_social(host: &str) -> bool {
+    let host = ["www.", "m.", "mobile."].iter().find_map(|start| host.strip_prefix(start)).unwrap_or(host);
+    SOCIAL.contains(&host)
+}
+
 /// Whether a site is, or is part of, one that a company has given up.
 pub(crate) fn is_abandoned(host: &str) -> bool {
     ABANDONED.iter().any(|d| host.strip_suffix(d).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))

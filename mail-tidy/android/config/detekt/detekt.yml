@@ -1,0 +1,53 @@
+# detekt configuration, shared by every module (each applies it with buildUponDefaultConfig = true,
+# so anything not listed here keeps detekt's default). The gate fails on any finding:
+# no module has a detekt-baseline.xml, because findings are fixed rather than baselined or
+# suppressed. Rationale: docs/BUILD.md -> Code health.
+#
+# Every key here is validated against the default config, so a misspelled key fails the run with a
+# message naming it. Only the parse-only `detekt` task runs (no type resolution), so rules marked
+# @RequiresTypeResolution in detekt's docs do nothing here.
+
+complexity:
+  LongMethod:
+    threshold: 80
+  LargeClass:
+    threshold: 500
+  CyclomaticComplexMethod:
+    threshold: 15
+    # A `when` over an enum is house style; each arm would otherwise count toward the limit.
+    ignoreSimpleWhenEntries: true
+  LongParameterList:
+    functionThreshold: 8
+    constructorThreshold: 8
+    ignoreDefaultParameters: false
+    # A composable's parameter list is its slot API, not a smell.
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    thresholdInFiles: 40
+    thresholdInClasses: 40
+    thresholdInInterfaces: 40
+    thresholdInObjects: 40
+    thresholdInEnums: 40
+    ignorePrivate: false
+  NestedBlockDepth:
+    threshold: 4
+
+naming:
+  FunctionNaming:
+    # Composables are PascalCase by convention.
+    ignoreAnnotated: ['Composable']
+
+style:
+  # dp, ms, byte sizes and thresholds carry an inline written reason in this codebase (the house
+  # rule); naming each one would move the reason away from the value it explains.
+  MagicNumber:
+    active: false
+  # Guard-clause early returns are the house style, and counting them would push code toward nesting.
+  ReturnCount:
+    active: false
+  MaxLineLength:
+    # The official Kotlin style's limit, and the measured practice: 99.7% of first-party lines fit.
+    maxLineLength: 120
+    excludeCommentStatements: true
+  UnusedPrivateMember:
+    ignoreAnnotated: ['Preview']

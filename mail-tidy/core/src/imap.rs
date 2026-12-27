@@ -24,7 +24,16 @@ use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 
 mod change;
+mod filer;
+#[cfg(feature = "phone")]
+pub(crate) mod phone;
+pub(crate) mod mail;
+mod service;
 pub(crate) use change::{Changer, Copied, Spot};
+#[cfg(feature = "phone")]
+pub(crate) use change::Label;
+pub use filer::Filer;
+pub(crate) use service::{Login, Words};
 
 /// For each step: connecting, asking, and each part of an answer.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -46,9 +55,9 @@ pub(crate) enum Trouble {
     Lost,
     /// An answer that is malformed, or beyond the limits above.
     Unreadable,
-    /// This version has no secure connection for this system.
-    #[cfg(target_os = "android")]
-    Unsupported,
+    /// The server couldn't prove that it is the one asked for.
+    #[cfg(feature = "phone")]
+    Untrusted,
 }
 
 /// Everything this app can ask a mail service over IMAP.
@@ -74,6 +83,8 @@ pub(crate) enum Question<'a> {
     PartHeaders(u32, &'a [String]),
     /// One part, up to this many bytes.
     Part(u32, &'a str, usize),
+    #[cfg(feature = "phone")]
+    More(phone::More<'a>),
 }
 
 /// Received shows where the headers of the service end: see `phishing::read_icloud_auth`.
@@ -100,6 +111,8 @@ impl Question<'_> {
                 format!("UID FETCH {uid} (UID {})", wanted?.join(" "))
             }
             Question::Part(uid, part, most) => format!("UID FETCH {uid} (UID BODY.PEEK[{}]<0.{most}>)", part_number(part)?),
+            #[cfg(feature = "phone")]
+            Question::More(question) => question.command()?,
         })
     }
 }
@@ -238,23 +251,36 @@ impl Reader {
     /// Opens a folder. Returns the mark that says whether message numbers from
     /// earlier still mean the same, and how many messages there are.
     pub(crate) fn open(&mut self, folder: &str) -> Result<(u32, u32), Trouble> {
-        self.enter(&Question::Open(folder).command()?)
+        let opened = self.enter(&Question::Open(folder).command()?)?;
+        Ok((opened.validity, opened.count))
     }
 
-    fn enter(&mut self, command: &str) -> Result<(u32, u32), Trouble> {
+    fn enter(&mut self, command: &str) -> Result<Opened, Trouble> {
         use async_imap::imap_proto::MailboxDatum::Exists;
-        let (mut validity, mut count) = (None, 0);
+        let (mut validity, mut count, mut next, mut changes) = (None, 0, 0, None);
         self.run(command, |part| match part {
-            Response::Data { outcome, .. } => {
-                if let Some(ResponseCode::UidValidity(v)) = outcome.code {
-                    validity = Some(v);
-                }
-            }
+            Response::Data { outcome, .. } => match outcome.code {
+                Some(ResponseCode::UidValidity(v)) => validity = Some(v),
+                Some(ResponseCode::UidNext(v)) => next = v,
+                Some(ResponseCode::HighestModSeq(v)) => changes = Some(v),
+                _ => {}
+            },
             Response::MailboxData(Exists(n)) => count = *n,
             _ => {}
         })?;
-        Ok((validity.ok_or(Trouble::Refused)?, count))
+        Ok(Opened { validity: validity.ok_or(Trouble::Refused)?, count, next, changes })
     }
+}
+
+/// What a service says about a folder when it is opened.
+#[cfg_attr(not(feature = "phone"), allow(dead_code))]
+struct Opened {
+    validity: u32,
+    count: u32,
+    /// The number that the next new message gets, or zero if the service didn't say.
+    next: u32,
+    /// Grows with every change in the folder, where the service counts them (CONDSTORE).
+    changes: Option<u64>,
 }
 
 async fn in_time<T>(work: impl Future<Output = T>) -> Result<T, Trouble> {
@@ -272,24 +298,39 @@ fn trouble(e: io::Error) -> Trouble {
 
 async fn open(host: &str, port: u16) -> Result<Box<dyn Wire>, Trouble> {
     let plain = TcpStream::connect((host, port)).await.map_err(|_| Trouble::Lost)?;
+    // Commands are short, and each one waits for the answer to the last.
+    plain.set_nodelay(true).map_err(|_| Trouble::Lost)?;
     if cfg!(test) && host == "127.0.0.1" {
         return Ok(Box::new(plain));
     }
     secure(host, plain).await
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(feature = "phone"))]
 async fn secure(host: &str, plain: TcpStream) -> Result<Box<dyn Wire>, Trouble> {
     let tls = tokio_native_tls::native_tls::TlsConnector::new().map_err(|_| Trouble::Lost)?;
     let wire = tokio_native_tls::TlsConnector::from(tls).connect(host, plain).await.map_err(|_| Trouble::Lost)?;
     Ok(Box::new(wire))
 }
 
-/// Which certificates to trust on Android isn't decided: see docs/android-plan.md.
-#[cfg(target_os = "android")]
-async fn secure(_: &str, _: TcpStream) -> Result<Box<dyn Wire>, Trouble> {
-    Err(Trouble::Unsupported)
+/// Trusts Mozilla's list of certificate authorities, as the app's HTTPS does on
+/// Android, and not the phone's. So a server with a private certificate is refused.
+#[cfg(feature = "phone")]
+async fn secure(host: &str, plain: TcpStream) -> Result<Box<dyn Wire>, Trouble> {
+    use tokio_rustls::rustls::{crypto::aws_lc_rs, pki_types::ServerName, ClientConfig, RootCertStore};
+    let name = ServerName::try_from(host.to_string()).map_err(|_| Trouble::Lost)?;
+    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let settings = ClientConfig::builder_with_provider(aws_lc_rs::default_provider().into()).with_safe_default_protocol_versions();
+    #[cfg_attr(not(feature = "stand-in"), allow(unused_mut))]
+    let mut settings = settings.map_err(|_| Trouble::Lost)?.with_root_certificates(roots).with_no_client_auth();
+    #[cfg(feature = "stand-in")]
+    stand_in::trust(host, &mut settings);
+    let wire = tokio_rustls::TlsConnector::from(std::sync::Arc::new(settings)).connect(name, plain).await;
+    wire.map(|wire| Box::new(wire) as Box<dyn Wire>).map_err(|e| if e.kind() == io::ErrorKind::InvalidData { Trouble::Untrusted } else { Trouble::Lost })
 }
+
+#[cfg(feature = "stand-in")]
+mod stand_in;
 
 /// Passes on what the service sends, unless it is nested too deeply or too long.
 #[derive(Debug)]
@@ -434,6 +475,7 @@ pub(crate) mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mut out, seen, answer) = (stream.unwrap(), seen.clone(), answer.clone());
+                out.set_nodelay(true).unwrap();
                 std::thread::spawn(move || {
                     let reader = BufReader::new(out.try_clone().unwrap());
                     out.write_all(b"* OK ready\r\n").unwrap();

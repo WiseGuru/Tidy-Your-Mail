@@ -126,37 +126,96 @@ function openButton(item) {
   } }, label);
 }
 
-/* Saves or removes a mark, then draws the lists again with it. */
+/* Saves or removes a mark, then draws the lists again with it. `done` is what to say then,
+   or makes that from the answer. Returns whether it worked. */
 async function changeMark(command, args, done) {
-  try { await invoke(command, args); } catch (e) { return toast(String(e)); }
+  let answer;
+  try { answer = await invoke(command, args); } catch (e) { toast(String(e)); return false; }
   await refresh();
   $("main").focus({ preventScroll: true }); // The button that was pressed is gone.
-  toast(done);
+  toast(typeof done === "function" ? done(answer) : done);
+  return true;
 }
 /* What the person can say about a message or its sender. */
-function markButtons(item) {
+function markButtons(item, kind) {
   if (!item.id) return [];
   const which = { account: item.account, id: item.id };
   const about = item.subject || "(no subject)";
-  const button = (label, name, command, done) =>
-    el("button", { "aria-label": `${label}: ${name}`, onclick: () => changeMark(command, which, done) }, label);
+  const button = (label, name, act) => el("button", { "aria-label": `${label}: ${name}`, onclick: act }, label);
+  const toRead = REVIEW.some((r) => r.kind === kind);
   return [
-    item.can_clear ? button("Not a scam", about, "mark_not_scam", "Moved out of Possible scams") : null,
-    item.cleared ? button("Undo Not a scam", about, "unmark_not_scam", "The app will judge it again") : null,
-    item.can_say_not_spam ? button("Not spam", item.from_email, "mark_not_spam", `${item.from_email} won't be listed as spam`) : null,
-    item.can_mark ? button("Mark as known", item.from_email, "mark_known", `${item.from_email} now counts as known`) : null,
+    toRead ? button("Mark as scam", about, () => flag(item, { kind: "scam" })) : null,
+    toRead ? button("Mark as spam", about, () => flag(item, { kind: "spam" })) : null,
+    item.can_clear && !item.flag ? button("Not a scam", about, () => sayReal(item)) : null,
+    item.can_say_not_spam && !item.flag ? button("Not spam", item.from_email, () => sayReal(item)) : null,
+    item.can_mark ? button("Mark as known", item.from_email, () => changeMark("mark_known", which, `${item.from_email} now counts as known`)) : null,
+    button("Flag…", about, () => openFlag(item)),
+    item.flag || item.cleared ? button("Remove flag", about, () => removeFlag(item)) : null,
   ];
 }
-function markedSenders(title, lede, emails, mark) {
-  if (!emails.length) return [];
+
+/* What the person says a message is. The AI is told too, so it may read the message again. */
+async function changeFlag(command, args, done) {
+  if (await changeMark(command, args, done)) readWithAi();
+}
+function sayReal(item) {
+  lastSetAside = null;
+  return changeFlag("mark_real", { account: item.account, id: item.id },
+    () => (item.can_say_not_spam ? `${item.from_email} won't be listed as spam` : item.can_clear ? "Moved out of Possible scams" : "You said it's real"));
+}
+function removeFlag(item) {
+  lastSetAside = null;
+  return changeFlag("remove_flag", { account: item.account, id: item.id }, () => "The app will judge it again");
+}
+const FLAGGED = { scam: "Flagged as a scam", spam: "Flagged as spam", other: "Your note is saved" };
+function flag(item, chosen) {
+  // Only these two take it out of the list that Undo is above.
+  lastSetAside = chosen.kind === "other" ? null : { item, flagged: true };
+  return changeFlag("flag_message", { account: item.account, id: item.id, flag: chosen },
+    ({ sender: withSender, sites }) => {
+      const covers = [withSender ? item.from_email : null, sites.length ? `mail that leads to ${sites[0]}${sites.length > 1 ? ` or ${plural(sites.length - 1, "other site")}` : ""}` : null].filter(Boolean);
+      return `${FLAGGED[chosen.kind]}${covers.length ? `. It also counts for ${covers.join(" and ")}` : ", for this message only"}`;
+    });
+}
+
+let flagging = null;
+function openFlag(item) {
+  flagging = item;
+  const choice = (label, about, act) => el("button", { type: "button", onclick: () => { $("flag-dialog").close(); act(); } }, el("b", {}, label), el("small", {}, about));
+  $("flag-subject").textContent = item.subject || "(no subject)";
+  $("flag-choices").replaceChildren(...[
+    item.can_say_real || item.can_say_not_spam ? choice("Real", "You're sure it's genuine. The app stops doubting it.", () => sayReal(item)) : null,
+    choice("Scam", "Someone is trying to trick you. It goes to Possible scams.", () => flag(item, { kind: "scam" })),
+    choice("Spam", "Unwanted, but not dangerous. It goes to Looks like spam, under Could go.", () => flag(item, { kind: "spam" })),
+  ].filter(Boolean));
+  $("flag-note").value = item.flag?.kind === "other" ? item.flag.note : "";
+  $("flag-dialog").showModal();
+}
+$("flag-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const item = flagging;
+  const note = $("flag-note").value.trim();
+  if (!note) return;
+  $("flag-dialog").close();
+  flag(item, { kind: "other", note });
+});
+$("flag-cancel").addEventListener("click", () => $("flag-dialog").close());
+$("flag-dialog").addEventListener("close", () => { flagging = null; });
+/* Addresses or sites, each with a button to remove it. */
+function removableList(title, lede, names, remove, about = () => "") {
+  if (!names.length) return [];
   return [
     el("h3", { class: "sub" }, title),
     el("p", { class: "lede" }, lede),
-    ...emails.map((email) => el("div", { class: "choose" }, el("span", { class: "search" }, email),
-      el("button", { "aria-label": `Remove ${email}`,
-        onclick: () => changeMark("unmark_sender", { mark, email }, `${email} was removed from the list`) }, "Remove"))),
+    ...names.map((name) => el("div", { class: "choose" }, el("span", { class: "search" }, name), about(name),
+      el("button", { "aria-label": `Remove ${name}`, onclick: () => remove(name, `${name} was removed from the list`) }, "Remove"))),
   ];
 }
+const markedSenders = (title, lede, emails, mark) =>
+  removableList(title, lede, emails, (email, done) => changeMark("unmark_sender", { mark, email }, done));
+const flaggedSenders = (title, lede, kind) =>
+  removableList(title, lede, Object.keys(report.flagged_senders).filter((email) => report.flagged_senders[email].kind === kind),
+    (email, done) => changeFlag("unflag_sender", { email }, done), (email) => report.flagged_senders[email].note || "");
 
 /* What URLScan said about each site of a message since the app opened, and how to show
    it on the page. What it said before comes with the message. */
@@ -215,6 +274,7 @@ const TONES = {
   service: { tone: "aside", label: "Service you use" },
   rescue: { tone: "keep", label: "Looks real" },
   check: { tone: "unsure", label: "Not sure" },
+  real: { tone: "aside", label: "You said it's real" },
   done: { tone: "aside", label: "Done" },
   "marked-read": { tone: "aside", label: "Marked as read", pending: "Marking as read…" },
   filed: { tone: "aside", label: "Filed", pending: "Filing…" },
@@ -279,16 +339,17 @@ function headersOf(item) {
 }
 
 /* An AI caution or a malicious site takes away the green and the neutral color, but nothing here adds any. */
-const DOUBTFUL_LATER = ["contact", "known", "urgent", "service", "rescue"];
+const DOUBTFUL_LATER = ["contact", "known", "urgent", "service", "rescue", "real"];
 function toneOf(item, kind) {
-  return inDoubt(item) && DOUBTFUL_LATER.includes(kind) ? { tone: "unsure", label: "Look carefully" } : TONES[kind];
+  const shown = kind === "check" && item.cleared ? "real" : kind;
+  return inDoubt(item) && DOUBTFUL_LATER.includes(shown) ? { tone: "unsure", label: "Look carefully" } : TONES[shown];
 }
 
 function readItem(item, kind) {
   const { tone, label, pending } = toneOf(item, kind);
   const filed = item.set_aside?.state === "filed" ? item.set_aside : null;
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
-  const actions = [...setAsideButtons(item, kind), openButton(item), ...markButtons(item)].filter(Boolean);
+  const actions = [...setAsideButtons(item, kind), openButton(item), ...markButtons(item, kind)].filter(Boolean);
   const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item tone-${tone}` },
     el("div", { class: "head" }, el("span", { class: "badge" }, item.set_aside?.pending ? pending : label), el("span", { class: "when" }, when)),
@@ -351,7 +412,7 @@ const setAsideMail = () => report[ASIDE].map((item) => ({ item, kind: item.set_a
 let filter = "all";
 /* The chosen message, and its place in the list, which the next one takes when it leaves. */
 let selected = { key: "", at: 0 };
-/* The last message set aside, for Undo. */
+/* The last message set aside, or flagged as a scam or spam, for Undo. */
 let lastSetAside = null;
 /* Messages the mail service didn't change, with what was wanted and why not. */
 const failures = new Map();
@@ -425,9 +486,10 @@ function setAside(item, choice, { place, path } = {}) {
 }
 
 function undoSetAside() {
-  const { item } = lastSetAside;
+  const { item, flagged } = lastSetAside;
   filter = "all";
   selected = { key: keyOf(item), at: 0 };
+  if (flagged) return removeFlag(item);
   setAside(item, "put-back");
 }
 
@@ -590,6 +652,10 @@ function scamView() {
     cards(suspicious.map((i) => readItem(i, "scam"))),
     ...markedSenders("Senders you marked as known", "Their mail is listed under Others you know, or under Services you use if a company sent it. It is never suggested for deletion.", report.marked_known, "known"),
     ...markedSenders("Senders you said aren't scams", "The app still warns you if one asks for money or a password, or sends a program.", report.marked_not_scam, "not-scam"),
+    ...flaggedSenders("Senders you flagged as scams", "All of their mail is listed as a possible scam.", "scam"),
+    ...removableList("Sites from scams you flagged", "Mail that leads to one of these is listed as a possible scam. If one turns out to be innocent, remove it.", report.flagged_sites,
+      (site, done) => changeFlag("unflag_site", { site }, done)),
+    ...flaggedSenders("Your notes about senders", "If an AI model reads your mail, it is told your note when it reads their mail. Notes don't change what the app warns you about.", "other"),
   ];
 }
 
@@ -690,14 +756,15 @@ function copyChoices() {
 
 function goView() {
   return [...groupsView(), ...spamView(report.likely_spam),
-    ...markedSenders("Senders you said aren't spam", "Their mail is never listed as spam. The app still checks it for scams.", report.marked_not_spam, "not-spam")];
+    ...markedSenders("Senders you said aren't spam", "Their mail is never listed as spam. The app still checks it for scams.", report.marked_not_spam, "not-spam"),
+    ...flaggedSenders("Senders you flagged as spam", "Their new mail is listed under Looks like spam, unless it may be a scam.", "spam")];
 }
 
 function spamView(items) {
   if (!items.length) return [];
   return [
     el("h3", { class: "sub" }, "Looks like spam"),
-    el("p", { class: "lede" }, `You have no history with these senders. If you don't want one, open it in ${mailNames()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
+    el("p", { class: "lede" }, `You flagged these, or have no history with the sender. If you don't want one, open it in ${mailNames()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
     cards(items.map((i) => readItem(i, "spam"))),
   ];
 }
@@ -1104,7 +1171,7 @@ function accountSettings(account) {
   } }, ...limitOptions(account.provider));
   limit.value = savedLimit(account.id);
   const signIn = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openConnect(account.provider, account.address); } }, "Sign in again");
-  const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam go too." : "";
+  const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam, and your flags and notes, go too." : "";
   const disconnect = askFirst("Disconnect", `Its sign-ins, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
   const changes = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openChanges(account.id); } }, "File and mark mail");
   signIn.disabled = disconnect.first.disabled = Boolean(checking);
@@ -1298,7 +1365,7 @@ const AI_SERVICES = {
   fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "accounts/fireworks/models/glm-5p3-flash" },
   claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
 };
-const sendsMailTo = (service) => `Send the full text and headers of the mail under Read these to ${service}. It may keep them for as long as its own rules allow.`;
+const sendsMailTo = (service) => `Send the full text and headers of the mail under Read these, and what you said about it, to ${service}. It may keep them for as long as its own rules allow.`;
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
 
 const dollars = (amount) => (amount < .01 ? "less than $0.01" : `about $${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -1537,10 +1604,11 @@ function showSetup() {
   $("use-setup-found").hidden = !setupFound;
   $("use-setup-go").textContent = setupFound ? "Add to this computer" : "Open";
   if (!setupFound) return;
-  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
+  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, flagged, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
   const signIns = ({ sign_in: reads, changes }) => (reads ? changes ? "with sign-ins for reading and changing mail" : "with its sign-in" : "you'll need to sign in");
   const counts = [[known, "sender marked as known", "senders marked as known"], [notScam, "sender marked as not a scam", "senders marked as not a scam"],
-    [notSpam, "sender marked as not spam", "senders marked as not spam"], [cleared, "message you cleared", "messages you cleared"], [topics, "folder to file into", "folders to file into"]];
+    [notSpam, "sender marked as not spam", "senders marked as not spam"], [cleared, "message you cleared", "messages you cleared"],
+    [flagged, "message you flagged", "messages you flagged"], [topics, "folder to file into", "folders to file into"]];
   $("setup-made").textContent = `Saved on ${moment(made)}. It holds:`;
   $("setup-list").replaceChildren(...accounts.map((a) => el("li", {}, `${a.address}, ${signIns(a)}`)),
     ...counts.filter(([n]) => n).map(([n, one, many]) => el("li", {}, plural(n, one, many))), key ? el("li", {}, "Your URLScan key") : "");

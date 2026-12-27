@@ -3,6 +3,13 @@ name = "mail-tidy-core"
 version = "0.3.0"
 edition = "2021"
 
+[features]
+# What a mail client may do and the desktop app may not: archive, move to Trash, star.
+# Only `mobile/` turns it on, so the desktop's program doesn't contain any of it.
+phone = ["dep:tokio-rustls", "dep:webpki-roots"]
+# Lets a test build trust the mail server that docs/TESTING.md starts. Refused in release builds.
+stand-in = ["phone"]
+
 [dependencies]
 base64 = "0.22"
 getrandom = "0.3"
@@ -22,6 +29,9 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # Reads mail over IMAP. `imap.rs` decides what may be asked and checks each answer first.
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+# Secure connections with certificate authorities of the app's own, because Rust can't use Android's.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 # Decodes headers and text as they were sent, which IMAP leaves to the app.
 mail-parser = { version = "1.1", features = ["full_encoding"] }
 # Reads the lists of contacts that CardDAV answers with. It never loads anything an XML file names.
@@ -42,3 +52,7 @@ tokio-native-tls = "0.3"
 # Android has no TLS that Rust can link to, so its app brings one, with Mozilla's list of certificate authorities.
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
+# The tests go through every combination of what the rules look at.
+[profile.test]
+opt-level = 1

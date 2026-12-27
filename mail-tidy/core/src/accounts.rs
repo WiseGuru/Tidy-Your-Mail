@@ -9,6 +9,7 @@ use crate::ai::{prices, settings, usage};
 use crate::bad_sites;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
+use crate::flags;
 use crate::marks::Mark;
 use crate::moved;
 use crate::review;
@@ -106,13 +107,14 @@ impl Store {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());
         }
         self.forget_cleared_messages(account)?;
         self.forget_set_aside(account)?;
+        self.forget_flags(account)?;
         self.forget_filing(account)?;
         self.forget_moved(account)?;
         self.save_list(&left)
@@ -304,14 +306,16 @@ pub(crate) mod tests {
         store.mark_not_scam(&gmail.id(), "k1", Some("shop@x.example")).unwrap();
         store.mark_sender(Mark::NotSpam, "news@x.example").unwrap();
         store.set_aside(&gmail.id(), "k1", Some(review::SetAside::Done)).unwrap();
+        store.flag(&gmail.id(), "k1", flags::Flag::Scam, Some("trick@x.example")).unwrap();
         store.allow_changes(&gmail, true).unwrap();
         store.remove(&gmail).unwrap();
         assert!(!store.filing(&gmail).unwrap().allowed);
         let id = fastmail.id();
-        assert_eq!(store.files(), ["accounts.json", "filing.json", "known-senders.json", &format!("mailbox-{id}.json"),
+        assert_eq!(store.files(), ["accounts.json", "filing.json", "flagged-mail.json", "known-senders.json", &format!("mailbox-{id}.json"),
             "not-scam-messages.json", "not-scam-senders.json", "not-spam-senders.json", "reviewed-messages.json"]);
         assert!(store.marks(Mark::MessageNotScam).unwrap().is_empty());
         assert!(store.messages_set_aside(&gmail, Utc::now()).unwrap().is_empty());
+        assert_eq!((store.flags().unwrap().len(), store.flags().unwrap().senders.len()), (0, 1), "the sender counts in every account");
         let left = overview(&store, Utc::now()).unwrap().unwrap();
         assert_eq!(left.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [id]);
         assert!(!left.read_suspicious.is_empty());

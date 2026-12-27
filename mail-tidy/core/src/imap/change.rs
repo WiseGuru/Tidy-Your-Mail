@@ -20,6 +20,22 @@ enum Change<'a> {
     /// Removes one message, if it is marked for that.
     Remove(u32),
     MakeFolder(&'a str),
+    #[cfg(feature = "phone")]
+    SetStar(u32, bool),
+    /// Moves one message in a single step (RFC 6851).
+    #[cfg(feature = "phone")]
+    Move(u32, &'a str),
+    /// Puts one of Gmail's labels on a message, or takes it off.
+    #[cfg(feature = "phone")]
+    SetLabel(u32, Label<'a>, bool),
+}
+
+/// Gmail's labels are folders over IMAP, except that the inbox is named in a way of its own.
+#[cfg(feature = "phone")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Label<'a> {
+    Inbox,
+    Own(&'a str),
 }
 
 impl Change<'_> {
@@ -32,8 +48,25 @@ impl Change<'_> {
             Change::MarkForRemoval(uid) => format!("UID STORE {uid} +FLAGS (\\Deleted)"),
             Change::Remove(uid) => format!("UID EXPUNGE {uid}"),
             Change::MakeFolder(name) => format!("CREATE {}", quoted(name)?),
+            #[cfg(feature = "phone")]
+            Change::SetStar(uid, on) => format!("UID STORE {uid} {}FLAGS (\\Flagged)", sign(*on)),
+            #[cfg(feature = "phone")]
+            Change::Move(uid, folder) => format!("UID MOVE {uid} {}", quoted(folder)?),
+            #[cfg(feature = "phone")]
+            Change::SetLabel(uid, label, on) => {
+                let label = match label {
+                    Label::Inbox => "\\Inbox".into(),
+                    Label::Own(name) => quoted(name)?,
+                };
+                format!("UID STORE {uid} {}X-GM-LABELS ({label})", sign(*on))
+            }
         })
     }
+}
+
+#[cfg(feature = "phone")]
+fn sign(on: bool) -> char {
+    if on { '+' } else { '-' }
 }
 
 /// Where a message is.
@@ -59,7 +92,11 @@ impl Copied {
 }
 
 /// A signed-in connection that can change mail.
-pub(crate) struct Changer(Reader);
+pub(crate) struct Changer {
+    reader: Reader,
+    #[cfg(feature = "phone")]
+    can_move: bool,
+}
 
 impl Changer {
     pub(crate) fn is_possible(abilities: &[String]) -> bool {
@@ -69,31 +106,35 @@ impl Changer {
     /// None if the service has no way to remove just one message.
     pub(crate) fn new(mut reader: Reader) -> Result<Option<Self>, Trouble> {
         let abilities = reader.abilities()?;
-        Ok(Self::is_possible(&abilities).then_some(Changer(reader)))
+        Ok(Self::is_possible(&abilities).then(|| Changer {
+            reader,
+            #[cfg(feature = "phone")]
+            can_move: abilities.iter().any(|a| a.eq_ignore_ascii_case("MOVE")),
+        }))
     }
 
     /// For looking, which this can do as well.
     pub(crate) fn reader(&mut self) -> &mut Reader {
-        &mut self.0
+        &mut self.reader
     }
 
     fn change(&mut self, change: Change, each: impl FnMut(&Response)) -> Result<(), Trouble> {
-        self.0.run(&change.command()?, each)
+        self.reader.run(&change.command()?, each)
     }
 
     /// False if the folder has numbered its messages anew, so that the number
     /// could be another message's.
     fn enter(&mut self, spot: &Spot) -> Result<bool, Trouble> {
-        Ok(self.0.enter(&Change::Open(&spot.folder).command()?)?.0 == spot.validity)
+        Ok(self.reader.enter(&Change::Open(&spot.folder).command()?)?.validity == spot.validity)
     }
 
     /// Whether the message is marked as read afterwards. None if it is gone.
     pub(crate) fn set_read(&mut self, spot: &Spot, read: bool) -> Result<Option<bool>, Trouble> {
-        if !self.enter(spot)? || self.0.is_read(spot.uid)?.is_none() {
+        if !self.enter(spot)? || self.reader.is_read(spot.uid)?.is_none() {
             return Ok(None);
         }
         self.change(Change::SetRead(spot.uid, read), |_| {})?;
-        self.0.is_read(spot.uid)
+        self.reader.is_read(spot.uid)
     }
 
     /// Copies a message to another folder. None if the service didn't say where
@@ -105,12 +146,47 @@ impl Changer {
         let mut place = None;
         self.change(Change::Copy(spot.uid, folder), |part| {
             let Response::Done { outcome, .. } = part else { return };
-            let Some(ResponseCode::CopyUid(validity, from, to)) = &outcome.code else { return };
-            if let (Some(from), Some(to)) = (only(from), only(to)) {
-                place = (from == spot.uid).then_some((*validity, to));
-            }
+            place = place.or_else(|| copied_to(outcome.code.as_ref()?, spot.uid));
         })?;
         Ok(place.map(|(validity, uid)| Copied { original: spot.clone(), copy: Spot { folder: folder.into(), validity, uid } }))
+    }
+
+    #[cfg(feature = "phone")]
+    pub(crate) fn can_move(&self) -> bool {
+        self.can_move
+    }
+
+    /// Moves a message in one step, and says where it is now. None if the service
+    /// didn't say, which is also its answer when the message is gone.
+    #[cfg(feature = "phone")]
+    pub(crate) fn move_to(&mut self, spot: &Spot, folder: &str) -> Result<Option<Spot>, Trouble> {
+        if folder == spot.folder || !self.enter(spot)? {
+            return Ok(None);
+        }
+        let mut place = None;
+        self.change(Change::Move(spot.uid, folder), |part| {
+            // Before the final line, because the original is gone by then.
+            let (Response::Done { outcome, .. } | Response::Data { outcome, .. }) = part else { return };
+            place = place.or_else(|| copied_to(outcome.code.as_ref()?, spot.uid));
+        })?;
+        Ok(place.map(|(validity, uid)| Spot { folder: folder.into(), validity, uid }))
+    }
+
+    /// False if the message is gone.
+    #[cfg(feature = "phone")]
+    pub(crate) fn set_star(&mut self, spot: &Spot, on: bool) -> Result<bool, Trouble> {
+        if !self.enter(spot)? || self.reader.is_read(spot.uid)?.is_none() {
+            return Ok(false);
+        }
+        self.change(Change::SetStar(spot.uid, on), |_| {}).map(|()| true)
+    }
+
+    #[cfg(feature = "phone")]
+    pub(crate) fn set_label(&mut self, spot: &Spot, label: Label, on: bool) -> Result<bool, Trouble> {
+        if !self.enter(spot)? {
+            return Ok(false);
+        }
+        self.change(Change::SetLabel(spot.uid, label, on), |_| {}).map(|()| true)
     }
 
     /// Can be tried again if the connection was lost meanwhile.
@@ -122,13 +198,19 @@ impl Changer {
         self.change(Change::MarkForRemoval(uid), |_| {})?;
         self.change(Change::Remove(uid), |_| {})?;
         let mut left = false;
-        self.0.ask(Question::Marks(uid), |part| left |= matches!(part, Response::Fetch(..)))?;
+        self.reader.ask(Question::Marks(uid), |part| left |= matches!(part, Response::Fetch(..)))?;
         if left { Err(Trouble::Refused) } else { Ok(()) }
     }
 
     pub(crate) fn make_folder(&mut self, name: &str) -> Result<(), Trouble> {
         self.change(Change::MakeFolder(name), |_| {})
     }
+}
+
+/// Where a service says that this one message was copied to.
+fn copied_to(code: &ResponseCode, uid: u32) -> Option<(u32, u32)> {
+    let ResponseCode::CopyUid(validity, from, to) = code else { return None };
+    (only(from)? == uid).then_some((*validity, only(to)?))
 }
 
 /// The number in a list that has to hold just one.
@@ -163,6 +245,47 @@ mod tests {
             for change in [Change::Open(bad), Change::Copy(1, bad), Change::MakeFolder(bad)] {
                 assert_eq!(change.command(), Err(Trouble::Refused), "{bad:?}");
             }
+        }
+    }
+
+    #[cfg(feature = "phone")]
+    #[test]
+    fn every_change_of_the_phone_is_one_it_offers() {
+        let all = [
+            (Change::SetStar(7, true), r"UID STORE 7 +FLAGS (\Flagged)"),
+            (Change::SetStar(7, false), r"UID STORE 7 -FLAGS (\Flagged)"),
+            (Change::Move(7, "[Gmail]/Trash"), r#"UID MOVE 7 "[Gmail]/Trash""#),
+            (Change::SetLabel(7, Label::Inbox, false), r"UID STORE 7 -X-GM-LABELS (\Inbox)"),
+            (Change::SetLabel(7, Label::Own("Bills/2026"), true), r#"UID STORE 7 +X-GM-LABELS ("Bills/2026")"#),
+        ];
+        for (change, command) in all {
+            assert_eq!(change.command().unwrap(), command);
+        }
+        for bad in ["", "a\r\nx EXPUNGE", "ü"] {
+            for change in [Change::Move(1, bad), Change::SetLabel(1, Label::Own(bad), true)] {
+                assert_eq!(change.command(), Err(Trouble::Refused), "{bad:?}");
+            }
+        }
+    }
+
+    #[cfg(feature = "phone")]
+    #[test]
+    fn a_message_that_was_moved_in_one_step_is_found_by_its_new_number() {
+        let service = |answer: &'static str| {
+            let (port, _) = fake_service(move |command| match command.split(' ').next().unwrap() {
+                "CAPABILITY" => (b"* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n".to_vec(), "OK done".into()),
+                "SELECT" => (b"* OK [UIDVALIDITY 7] fine\r\n".to_vec(), "OK done".into()),
+                "UID" => (answer.as_bytes().to_vec(), "OK done".into()),
+                _ => (Vec::new(), "OK done".into()),
+            });
+            Changer::new(Reader::connect("127.0.0.1", port, "pat", "secret").unwrap()).unwrap().unwrap()
+        };
+        let mut c = service("* OK [COPYUID 9 5 31] moved\r\n* 1 EXPUNGE\r\n");
+        assert!(c.can_move());
+        assert_eq!(c.move_to(&spot(7), "Bills").unwrap(), Some(Spot { folder: "Bills".into(), validity: 9, uid: 31 }));
+        assert_eq!(c.move_to(&spot(6), "Bills").unwrap(), None, "the numbers mean something else now");
+        for unclear in ["", "* OK [COPYUID 9 6 31] moved\r\n"] {
+            assert_eq!(service(unclear).move_to(&spot(7), "Bills").unwrap(), None, "{unclear}");
         }
     }
 

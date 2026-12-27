@@ -29,6 +29,9 @@ pub(crate) fn address(mailbox: &Mailbox, m: &Message) -> Option<String> {
             url
         }
         Provider::ICloud => Url::parse("https://www.icloud.com/mail/").ok()?,
+        // The phone shows mail itself.
+        #[cfg(feature = "phone")]
+        Provider::Yahoo | Provider::Other => return None,
     };
     if mailbox.provider == Provider::Gmail {
         // "All mail" leaves Spam out.

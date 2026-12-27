@@ -252,6 +252,7 @@ dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); 
 /* Buttons under each other, for choices with long names. */
 .stack { display: grid; gap: 8px; }
 .stack button { text-align: left; background: var(--sheet); color: var(--post); overflow-wrap: anywhere; }
+.stack small { display: block; color: var(--soft); font-weight: 400; }
 .stack button:hover { background: var(--post-tint); }
 .stack + * { margin-top: 14px; }
 .failed { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 8px 0; padding: 8px 14px; border-radius: 8px; background: var(--stamp-tint); font-size: .9rem; }

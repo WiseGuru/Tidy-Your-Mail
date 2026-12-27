@@ -6,6 +6,7 @@
 //! second sign-in for it.
 
 use crate::accounts::{delete, Account, Store};
+use crate::problem::Problem;
 use crate::review::SetAside;
 use crate::web::plain;
 use crate::{clean_address, clean_text, MAX_NAME};
@@ -27,8 +28,8 @@ pub(crate) enum Role {
     Folder,
     Inbox,
     Archive,
-    /// Trash or Spam.
-    Discarded,
+    Trash,
+    Spam,
     /// Sent, Drafts and the like.
     Other,
 }
@@ -44,6 +45,12 @@ pub(crate) struct Folder {
 
 #[derive(Clone)]
 pub struct Folders(pub(crate) Vec<Folder>);
+
+impl Role {
+    fn is_discarded(self) -> bool {
+        matches!(self, Role::Trash | Role::Spam)
+    }
+}
 
 impl Folders {
     fn get(&self, id: &str) -> Option<&Folder> {
@@ -331,14 +338,14 @@ impl Store {
 
 /// Everything a mail service can be asked to change, one message or folder at a time.
 pub trait Service: Send {
-    fn folders(&mut self) -> Result<Folders, String>;
+    fn folders(&mut self) -> Result<Folders, Problem>;
     /// The ids of the folders a message is in now.
-    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String>;
+    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, Problem>;
     /// Makes a folder inside another and returns its id.
-    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, String>;
+    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, Problem>;
     /// Returns the message's new id, where moving one changes it.
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String>;
-    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String>;
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, Problem>;
+    fn set_read(&mut self, message: &str, read: bool) -> Result<(), Problem>;
 }
 
 /// What the window may ask for. Both hold a folder's id.
@@ -354,9 +361,17 @@ pub enum Place {
 /// What filing changed, which is what undoing it has to put back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
-    from: Vec<String>,
+    pub(crate) from: Vec<String>,
     /// None if the message already had this folder besides its inbox.
-    to: Option<String>,
+    pub(crate) to: Option<String>,
+}
+
+#[cfg(feature = "phone")]
+impl Move {
+    /// The folders the message was taken out of.
+    pub fn places_before(&self) -> &[String] {
+        &self.from
+    }
 }
 
 #[derive(Debug)]
@@ -377,7 +392,7 @@ impl Filed {
 
 /// Moves a message out of the inbox or archive. Nothing is changed or made
 /// unless the message can be filed.
-pub fn file(service: &mut dyn Service, filing: &Filing, message: &str, received_at: DateTime<Utc>, place: &Place) -> Result<Filed, String> {
+pub fn file(service: &mut dyn Service, filing: &Filing, message: &str, received_at: DateTime<Utc>, place: &Place) -> Result<Filed, Problem> {
     let folders = service.folders()?;
     let (start, layout) = match place {
         Place::Folder(id) => (id, Layout::Straight),
@@ -397,7 +412,7 @@ pub fn file(service: &mut dyn Service, filing: &Filing, message: &str, received_
     let missing = &steps[found.len()..];
     let already_there = missing.is_empty() && here.contains(&target);
     if already_there && from.is_empty() {
-        return Err(format!("This message is already in {}.", folders.path(&target)));
+        return Err(format!("This message is already in {}.", folders.path(&target)).into());
     }
 
     let mut folders = folders.clone();
@@ -413,15 +428,15 @@ pub fn file(service: &mut dyn Service, filing: &Filing, message: &str, received_
 }
 
 /// The inbox or archive, whichever the message is in.
-fn places_to_leave(folders: &Folders, here: &[String]) -> Result<Vec<String>, String> {
+fn places_to_leave(folders: &Folders, here: &[String]) -> Result<Vec<String>, Problem> {
     // Ids that aren't folders, such as Gmail's mark for unread mail, say nothing.
     let known: Vec<&Folder> = here.iter().filter_map(|id| folders.get(id)).collect();
-    if known.iter().any(|f| f.role == Role::Discarded) {
+    if known.iter().any(|f| f.role.is_discarded()) {
         return Err("This message is in Trash or Spam now, so it wasn't filed.".into());
     }
     let leave: Vec<String> = known.iter().filter(|f| matches!(f.role, Role::Inbox | Role::Archive)).map(|f| f.id.clone()).collect();
     match known.first() {
-        Some(other) if leave.is_empty() => Err(format!("This message is already in {}, so it wasn't moved.", folders.path(&other.id))),
+        Some(other) if leave.is_empty() => Err(format!("This message is already in {}, so it wasn't moved.", folders.path(&other.id)).into()),
         // In no folder at all is how Gmail archives.
         _ => Ok(leave),
     }
@@ -429,10 +444,10 @@ fn places_to_leave(folders: &Folders, here: &[String]) -> Result<Vec<String>, St
 
 /// Puts a filed message back. False if it has been moved since: then it is left
 /// where she put it.
-pub fn unfile(service: &mut dyn Service, message: &str, change: &Move) -> Result<bool, String> {
+pub fn unfile(service: &mut dyn Service, message: &str, change: &Move) -> Result<bool, Problem> {
     let folders = service.folders()?;
     let here = service.folders_of(message)?;
-    let discarded = here.iter().filter_map(|id| folders.get(id)).any(|f| f.role == Role::Discarded);
+    let discarded = here.iter().filter_map(|id| folders.get(id)).any(|f| f.role.is_discarded());
     if discarded || change.to.as_ref().is_some_and(|to| !here.contains(to)) {
         return Ok(false);
     }
@@ -464,7 +479,7 @@ mod tests {
             let folders = vec![
                 folder("in", None, "Inbox", Role::Inbox),
                 folder("ar", None, "Archive", Role::Archive),
-                folder("tr", None, "Trash", Role::Discarded),
+                folder("tr", None, "Trash", Role::Trash),
                 folder("se", None, "Sent", Role::Other),
                 plain_folder("b", None, "Bills"),
                 plain_folder("b25", Some("b"), "2025"),
@@ -477,25 +492,25 @@ mod tests {
         }
     }
     impl Service for Fake {
-        fn folders(&mut self) -> Result<Folders, String> {
+        fn folders(&mut self) -> Result<Folders, Problem> {
             Ok(Folders(self.folders.clone()))
         }
-        fn folders_of(&mut self, _: &str) -> Result<Vec<String>, String> {
+        fn folders_of(&mut self, _: &str) -> Result<Vec<String>, Problem> {
             Ok(self.here.clone())
         }
-        fn make_folder(&mut self, _: &Folders, parent: &str, name: &str) -> Result<String, String> {
+        fn make_folder(&mut self, _: &Folders, parent: &str, name: &str) -> Result<String, Problem> {
             let id = format!("{parent}/{name}");
             self.changes.push(format!("make {id}"));
             self.folders.push(plain_folder(&id, Some(parent), name));
             Ok(id)
         }
-        fn relocate(&mut self, _: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
+        fn relocate(&mut self, _: &str, add: &[String], remove: &[String]) -> Result<Option<String>, Problem> {
             self.changes.push(format!("add {add:?} remove {remove:?}"));
             self.here.retain(|h| !remove.contains(h));
             self.here.extend(add.iter().cloned());
             Ok(None)
         }
-        fn set_read(&mut self, _: &str, _: bool) -> Result<(), String> {
+        fn set_read(&mut self, _: &str, _: bool) -> Result<(), Problem> {
             unreachable!()
         }
     }
@@ -507,7 +522,7 @@ mod tests {
     fn bills(layout: Layout) -> Filing {
         Filing { allowed: true, topics: vec![Topic { folder: "b".into(), path: "Bills".into(), layout }], ..Default::default() }
     }
-    fn file_bill(fake: &mut Fake, layout: Layout, date: &str) -> Result<Filed, String> {
+    fn file_bill(fake: &mut Fake, layout: Layout, date: &str) -> Result<Filed, Problem> {
         file(fake, &bills(layout), "M1", noon(date), &Place::Topic("b".into()))
     }
 
@@ -546,7 +561,7 @@ mod tests {
         for (here, why) in [(&["tr"][..], "Trash or Spam"), (&["sh"], "already in Shopping"), (&["se"], "already in Sent"), (&["in", "tr"], "Trash or Spam")] {
             let mut fake = Fake::with_message_in(here);
             let refused = file_bill(&mut fake, Layout::Month(MonthStyle::Name), "2030-01-02").unwrap_err();
-            assert!(refused.contains(why), "{refused}");
+            assert!(refused.text.contains(why), "{refused}");
             assert!(fake.changes.is_empty(), "no folder either: {:?}", fake.changes);
         }
         let mut fake = Fake::with_message_in(&["in"]);

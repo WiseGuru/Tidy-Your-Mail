@@ -21,13 +21,13 @@ One set of rules, in Rust, used by both apps. The phone's interface is native: K
 
 | Part | What it does |
 | --- | --- |
-| `mail-tidy/core/` (exists) | Has `imap.rs`, which reads. Gains a changer for IMAP, `inbox.rs` (a group for every message) and `send.rs` |
-| `mail-tidy/mobile/` (new) | Rust: sync, the mail database (SQLite) and the bindings for Kotlin (UniFFI). It also runs on Linux, so most tests need no phone |
-| `mail-tidy/android/` (new) | The app: screens, notifications, the service that waits for mail, and sign-ins in Android's Keystore |
+| `mail-tidy/core/` | The rules, shared with the desktop, and `inbox.rs`, which gives every message a group. The cargo feature `phone` adds what only the phone asks of a mail service. Gains `send.rs` |
+| `mail-tidy/mobile/` | Rust: sync, the mail database (SQLite) and the bindings for Kotlin (UniFFI). It also runs on Linux, so most tests need no phone |
+| `mail-tidy/android/` | The app: screens, and sign-ins in Android's Keystore. Gains notifications and the service that waits for mail |
 
 The database is in Rust because the rules need the whole mailbox at once, for a sender's history and for what the person usually deletes. Kotlin gets only the messages it shows.
 
-Copied from the owner's other Android apps: the Gradle setup of `ReWrite-Android-Text-Editor`, and `KeystoreSecretStore.kt` from `ReWrite-Voice-Vault`.
+Gradle builds the Rust library and writes the Kotlin that calls it (`android/app/build.gradle.kts`). `Engine` in `mobile/src/engine.rs` is all that Kotlin sees of it.
 
 ## Services
 
@@ -48,7 +48,7 @@ Copied from the owner's other Android apps: the Gradle setup of `ReWrite-Android
 - **The order** is Your contacts, Needs you, Others you know, Act soon, Found in Spam, Not sure, Services you use, and last a new group, Newsletters and the rest.
 - **Possible scams and Looks like spam** have screens of their own, with a count at the top of the inbox.
 - **Read mail stays in its group**, under the unread. A button switches to one list by date.
-- **How:** the decision about one message moves out of the loop in `reading_lists` (`analyze.rs`) into a function that both apps use. The desktop's lists must not change.
+- **How:** `Sorter` in `analyze.rs` decides about one message, for both apps.
 
 ## The open message
 
@@ -57,11 +57,12 @@ From the top: the sender and whether the address was confirmed, warnings with th
 - **HTML is cleaned in Rust** and shown in a WebView without JavaScript, network or any connection to the app's code.
 - **Pictures from the web** load only after Show pictures. A possible scam doesn't have that button.
 - **A link shows its real site first.** In a possible scam, links don't open.
-- **A message the AI hasn't read yet** is read when it is opened.
 
 ## AI reading
 
-It works as [on the desktop](../mail-tidy/README.md#let-an-ai-model-help), with the same consent and the same [limits](SECURITY.md#text-aimed-at-ai-assistants). Setup offers it as a step that can be skipped. The choices are a remote service or the person's own server.
+It works as [on the desktop](../mail-tidy/README.md#let-an-ai-model-help), with the same consent and the same [limits](SECURITY.md#text-aimed-at-ai-assistants). The inbox offers it once. The choices are Fireworks, Claude or another service that works like OpenAI's. A server at home isn't one of them, because Android asks for one more permission to reach it.
+
+It also reads mail that isn't new, when the person opens it.
 
 ## New mail
 
@@ -74,10 +75,10 @@ It works as [on the desktop](../mail-tidy/README.md#let-an-ai-model-help), with 
 
 Each is a session of its own and ends with something to try.
 
-1. **IMAP, groups and sync, without a phone.** A changer beside the reader in `imap.rs`, and a secure connection there for Android. `inbox.rs`. Sync in `mobile/` that fetches only what changed. `read_auth` learns the name that Yahoo uses for its sender check; at an unknown service nothing counts as confirmed, and Alerts says so. New folders need lines in `.gitignore`.
-2. **First usable version.** Accounts, inbox, open message, folders, search on the phone and at the service. Archive, File, Trash, star, read and unread, each with Undo. Marks, Later, Alerts and all scam checks.
+1. **IMAP, groups and sync, without a phone.** Built, except that `read_auth` doesn't know the name that Yahoo uses for its sender check. Until then nothing from Yahoo counts as confirmed, as at an unknown service, and Alerts says so.
+2. **First usable version.** Built: accounts, inbox, open message, folders, search, the changes with Undo, marks, Later, Alerts and all scam checks. [What was tried](TESTING.md#state-on-android) was in the emulator, so it stays open until it works with real accounts on a phone.
 3. **New mail at once, and notifications.**
-4. **AI reading and the rest of the desktop's features.** URLScan, the list of models with prices and costs, "Could go" and "Keep it tidy", with searches for rules in Fastmail and Gmail only.
+4. **AI reading and the rest of the desktop's features.** AI reading is built, with the list of models, prices and costs. Left are URLScan, flagging a message, folders for topics, "Could go" and "Keep it tidy", with searches for rules in Fastmail and Gmail only.
 5. **Writing and sending.** New, Reply, Reply all, Forward, drafts, attachments, signature, and 10 seconds to undo. Answering a possible scam, or an address that isn't the sender's, asks first. If the connection drops while sending, the app says that the message may have been sent, and never sends it again by itself. `mail-builder` (MIT or Apache-2.0) could write the messages, but wasn't tried.
 6. **Public release.** "Sign in with Fastmail", which [needs no registration for native apps](https://www.fastmail.com/dev/). Opening a setup file from the desktop. A signed download on GitHub, a setup guide and a security review.
 
@@ -85,9 +86,9 @@ Each is a session of its own and ends with something to try.
 
 Both trials ran on 2026-12-25 with throwaway code.
 
-**The core runs on Android.** It builds for `arm64-v8a` and `x86_64` without a change to its code. In an emulator with Android 17 and 16 KB pages, the rules sorted the practice mailbox, the core downloaded the list of prices over HTTPS, and SQLite's full-text search found a word with an umlaut. A panic in Rust reached Kotlin as an exception, and the app went on. It hasn't run on a real phone yet.
+**The core runs on Android.** It builds for `arm64-v8a` and `x86_64` without a change to its code. In an emulator with Android 17 and 16 KB pages, the rules sorted the practice mailbox, the core downloaded the list of prices over HTTPS, and SQLite's full-text search found a word with an umlaut. A panic in Rust reached Kotlin as an exception, and the app went on.
 
-- **HTTPS on Android uses `rustls` with Mozilla's certificate authorities**, built into the app (`core/Cargo.toml`). The desktop still uses the system's. Someone whose own mail server has a private certificate can't connect that way, which [happened to a Hyperbox user](https://github.com/daedlock/hyperbox/issues/682) with a company's server for sending. `rustls-platform-verifier` asks Android instead, but wasn't tried. Decide in stage 1, since IMAP needs the same setup.
+- **HTTPS and IMAP on Android use `rustls` with Mozilla's certificate authorities**, built into the app (`core/Cargo.toml`). The desktop still uses the system's. Someone whose own mail server has a private certificate can't connect that way, which [happened to a Hyperbox user](https://github.com/daedlock/hyperbox/issues/682) with a company's server for sending. `rustls-platform-verifier` asks Android instead, but wasn't tried.
 
 **`async-imap` 0.12 does what the app needs**, tried against Dovecot 2.4.5: folder roles, headers, one text part cut to a length without its attachments, word of new mail through IDLE, moving, and what changed or left since the last time. Reading left every message unread. What to know when using it:
 
@@ -147,8 +148,7 @@ The emulator needs the system image `android-37.0/google_apis_ps16k/x86_64`. Sta
 
 | Before | What |
 | --- | --- |
-| Stage 1 ends | The headers of one real Yahoo message, if there is such an account |
-| Stage 2 | A phone with USB debugging |
-| Stage 2 ends | A decision on [the link rule](ROADMAP.md#fr-3-flag-possible-phishing), because the phone uses the same scam rules |
+| Stage 1 closes | The headers of one real Yahoo message, if there is such an account |
+| Stage 2 closes | The [checks by hand](TESTING.md#by-hand) on a phone, with real accounts |
 | Stage 6 | A Google Android developer account for [full distribution](https://support.google.com/android-developer-console/answer/16640817), which costs $25 once and checks an identity. Google [requires it for apps from outside the Play Store](https://android-developers.googleblog.com/2026/03/android-developer-verification-rolling-out-to-all-developers.html) worldwide from 2027 |
 | Stage 6 | A license for the repo, which has none |

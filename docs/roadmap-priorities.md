@@ -8,7 +8,7 @@
 > is a row that should have been deleted, and this file is not where the history of its own
 > reconciliations belongs (that is git history).
 >
-> Ordering proposed **2026-12-24**, not yet agreed with the owner; last reconciled **2026-12-25**.
+> Ordering proposed **2026-12-24**, not yet agreed with the owner; last reconciled **2026-12-26**.
 >
 > **Reading this file top to bottom should be reading every open thread in the project**, including
 > items that live in a sprint doc or another register, because an item nobody schedules is an item
@@ -26,14 +26,14 @@ Empty is the healthy state. An occupant here is blocking or urgent.
 
 | # | Item | What it needs |
 |---|---|---|
-| 1 | Scam and spam rules on real mail | Look at "Possible scams" in the app, say which are real, and decide on [the link rule](ROADMAP.md#fr-3-flag-possible-phishing) |
+| 1 | Scam and spam rules on real mail | Check mail again, look at "Possible scams" in the app, and say which are real. [The link rule](ROADMAP.md#fr-3-flag-possible-phishing) has only been tried on invented mail |
 | 2 | Gmail on Linux | Cancel a sign-in once, then finish the rest of the table in [TESTING.md](TESTING.md#state-on-linux) |
 
 ## P2: scheduled behind P1
 
 | # | Item | What it needs |
 |---|---|---|
-| 3 | [FR-20](ROADMAP.md#fr-20-read-and-answer-mail-on-an-android-phone) | Build [Stage 1](android-plan.md#stages): a group for every message, a changer for IMAP, and sync. Settle row 1 before Stage 2 ends, because the phone uses the same rules |
+| 3 | [FR-20](ROADMAP.md#fr-20-read-and-answer-mail-on-an-android-phone) | Try [Stage 2](android-plan.md#stages) on a phone with real accounts, by the list in [TESTING.md](TESTING.md#by-hand). AI reading, from Stage 4, is built and needs a try with a real key. Then build Stage 3, notifications. Settle row 1 first, because the phone uses the same rules |
 | 4 | [FR-21](ROADMAP.md#fr-21-connect-gmail-through-its-api-on-the-phone) | Wait for FR-20, then try Google's desktop sign-in from a browser on Android |
 
 ## P3: closeout and verification debt
@@ -55,3 +55,4 @@ what it still waits on.
 | 13 | [FR-18](ROADMAP.md#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | The cost of a day in Settings is close to what Fireworks' own page says |
 | 14 | [FR-19](ROADMAP.md#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | On real accounts, companies are under Services you use, people are not, and "Act soon" has only real alerts |
 | 15 | [FR-6](ROADMAP.md#fr-6-connect-apples-icloud-mail) | 2026-12-25 | The live check shows mostly passed sender checks, some contacts and that filing is possible, and the iCloud checks in [TESTING.md](TESTING.md#by-hand) pass |
+| 16 | [FR-22](ROADMAP.md#fr-22-flag-what-a-message-is) | 2026-12-26 | The flag checks in [TESTING.md](TESTING.md#by-hand) pass on a real account, and with an AI model on, a note has only that message read again |

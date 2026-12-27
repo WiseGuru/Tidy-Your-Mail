@@ -1,0 +1,23 @@
+{
+  "//": "What the merged release manifest may contain, for check-manifest.mjs. The reasons are in docs/SECURITY.md. Adding an entry is a security decision, and needs a line there.",
+  "allowedPermissions": [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.READ_CONTACTS",
+    "${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+  ],
+  "allowedExported": [
+    { "tag": "activity", "name": "app.mailtidy.android.MainActivity" },
+    {
+      "//": "Merged in by androidx.profileinstaller. Only a caller holding DUMP (the shell) can reach it.",
+      "tag": "receiver",
+      "name": "androidx.profileinstaller.ProfileInstallReceiver",
+      "permission": "android.permission.DUMP"
+    }
+  ],
+  "requiredApplicationAttributes": {
+    "allowBackup": "false",
+    "usesCleartextTraffic": "false"
+  },
+  "forbiddenTrueApplicationAttributes": ["debuggable", "testOnly"]
+}

@@ -8,6 +8,9 @@ Update this when a test layer, a check or a known Linux problem changes.
 | --- | --- | --- |
 | Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, against fake servers | No |
 | Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
+| Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
+| Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
+| Phone tests, `android/` | Names of attachments, numbers of links, code style, Android's own checks, and what the manifest may ask for | No |
 | Keyring test | Both sign-ins of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
 | Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
@@ -38,6 +41,29 @@ podman stop mail-tidy-dovecot
 
 To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
 
+### The phone app
+
+From `mail-tidy/`. `JAVA_HOME` has to be a JDK 21, and `android/local.properties` holds `sdk.dir=` with the place of the Android SDK. [The plan](android-plan.md#toolchain) lists the other tools.
+
+```bash
+cargo test --manifest-path core/Cargo.toml --features phone,stand-in
+cargo test --manifest-path mobile/Cargo.toml
+cd android && ./gradlew :app:testDebugUnitTest :app:detekt :app:lintDebug :app:assembleDebug -Pabis=arm64-v8a
+./gradlew :app:processReleaseManifest && node scripts/check-manifest.mjs
+```
+
+The app is then in `app/build/outputs/apk/debug/`. It is signed with this computer's debug key, so a phone takes updates only from the same computer. With `apkSyncDir=` in `local.properties`, each debug build is copied to that folder too.
+
+After changing a version in `gradle/libs.versions.toml`, run the same tasks once with `--write-verification-metadata sha256`, and look at what changed in `gradle/verification-metadata.xml`.
+
+**In the emulator, without a real account:** start Dovecot as above, but with `-p 127.0.0.1:31993:31993`. Build with `-PstandIn=true -Pabis=x86_64`, install the app, and let it reach this computer:
+
+```bash
+adb shell pm grant app.mailtidy.android.debug android.permission.ACCESS_LOCAL_NETWORK
+```
+
+Connect "Another service" with any address, the server `10.0.2.2`, port 31993 and the password `secret`. Without the permission, "Connecting" ends only after a minute, because Android 17 drops what an app sends to the local network.
+
 ## By hand
 
 Use a built app (`npm run build -- --debug --no-bundle`, then `src-tauri/target/debug/mail-tidy`). `npm run dev` loads the page from a local server, so it may not exercise the packaged content policy.
@@ -56,7 +82,11 @@ For each service:
 - With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
 - Mark a person as known under "Not sure": they move up to Others you know at once. Remove the mark, and they move back. A company moves to Services you use instead.
 - Under "Read these", no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
-- Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Undo or Remove brings it back. Nothing moves in the mail service.
+- Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
+- Under "Read these", press Mark as scam: the message moves to "Possible scams" with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under "Could go".
+- After marking a scam with a link, its site is at the bottom of "Possible scams", and other mail that leads there is a possible scam too. No newsletter service or real company is in that list. Remove takes the site back.
+- Flag a contact's message as a scam: only that message moves. Real isn't offered for one the app doesn't doubt.
+- With an AI model on, save a note on a message: the AI reads that one again, and only that one.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
 
 Filing and marking, for Fastmail and Gmail. Use messages that don't matter:
@@ -143,6 +173,33 @@ iCloud only:
 - After an hour without use, File still works at the first try.
 - "Keep it tidy" gives an address to copy, and its steps lead to a rule on icloud.com that does what is shown.
 - In the live check, the sender checks are in the order `bimi`, `arc`, `dmarc`, `dkim-verifier`, `spf`, with `Received` after them, Folders names Inbox, Sent, Trash and Spam, and "Can file mail" says yes. Anything else means that `role` in `icloud.rs` or `read_icloud_auth` has to follow.
+
+The phone app, on a phone with real accounts. Use messages that don't matter:
+
+- Each service connects with the steps on the screen, and a wrong password gives a reason.
+- After the first check, every message of the inbox is in one group, and the unread count at the mail service is the same.
+- Archive, File, Trash, star and Mark as unread show at the mail service, and Undo takes each back. In Gmail, an archived message is in All Mail, and one in Trash can be put back.
+- Without a connection, archive a message and close the app. Alerts counts one change, and it is made once the phone is online again.
+- A newsletter shows no pictures until Show pictures, and is readable.
+- A link shows its site before it opens. In a possible scam, no link reacts.
+- An attachment opens, and Save puts it where you choose.
+- With the largest account: how long the first check takes, and whether the lists scroll smoothly.
+- Under AI reading in Settings, a wrong key gives a reason. With a right one, Find models lists models with prices, and Try it and save works.
+- New mail then gets summaries, and what needs you is right below your contacts. Possible scams, "Looks like spam" and their messages have nothing from the AI. A message that was read before gets its summary when you open it.
+- The next day, the cost under AI reading is close to what the service's own page says.
+- Turn off deletes every summary.
+- Turn the phone, use the largest text size, and try TalkBack on the inbox and on a message.
+- Disconnect removes the account, and signing in again starts from nothing.
+
+## State on Android
+
+Tested on 2026-12-26 in the emulator (Android 17, 16 KB pages), with invented mail in Dovecot. These passed: a wrong password, first check, groups, archive, move back, Trash and Undo, filing, search on the phone and at the service, a change made offline that outlived the app, opening an attachment, contacts, dark colors, and Disconnect, after which none of the mail was left in the app's files. A message with scripts, forms, frames and trackers caused no request to a server that logs them, and pictures were asked for only after Show pictures. A message with a megabyte of text opened and scrolled. For one with 20,000 nested tags, the app says that it can't show it safely.
+
+AI reading was tried there with an invented service. It refused a wrong key, sent only mail that the rules allow, showed summaries and "Needs you", read an older message once it was opened, named a service that didn't answer under Alerts, and deleted everything when it was turned off. Fireworks was reached over HTTPS and refused a made-up key, so no real model has read mail for the phone yet. Updating over an older version kept the account.
+
+The owner has connected a real account on a phone and sees its mail. None of the checks by hand has been reported yet.
+
+Not tried: TalkBack, a tablet, a minified release build in use, and a large mailbox. In a test on a computer, sorting 10,000 messages into groups takes about 2 seconds, and each check sorts at least twice.
 
 ## State on Linux
 

@@ -14,6 +14,7 @@
 use crate::filing::{Folder, Folders, Role, Service};
 use crate::google::{self, Access, Credentials};
 use crate::phishing::{self, Auth, Body, FINDINGS_VERSION};
+use crate::problem::Problem;
 use crate::qr::{Allowance, Codes, Picture};
 use crate::source::{Source, Sources};
 use crate::web::plain;
@@ -610,13 +611,14 @@ impl Changer {
 }
 
 impl Service for Changer {
-    fn folders(&mut self) -> Result<Folders, String> {
+    fn folders(&mut self) -> Result<Folders, Problem> {
         let answer = self.0.gmail("/labels", &[], LIST)?.unwrap_or(Value::Null);
         let labels: Vec<(&str, &str, Role)> = answer["labels"].as_array().into_iter().flatten().filter_map(|l| {
             let role = match (l["type"].as_str(), l["id"].as_str()?) {
                 (Some("user"), _) => Role::Folder,
                 (_, "INBOX") => Role::Inbox,
-                (_, "TRASH" | "SPAM") => Role::Discarded,
+                (_, "TRASH") => Role::Trash,
+                (_, "SPAM") => Role::Spam,
                 // Such as "unread" and "important", which say nothing about where a message is.
                 _ => return None,
             };
@@ -633,27 +635,29 @@ impl Service for Changer {
         }).collect()))
     }
 
-    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String> {
+    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, Problem> {
         let id = plain(message).ok_or("Gmail sent an unexpected id, so nothing was changed.")?;
         let found = self.0.gmail(&format!("/messages/{id}"), &[("format", "minimal"), ("fields", "labelIds")], GET)?;
         let found = found.ok_or("That message isn't in Gmail any more. Check mail again.")?;
         Ok(found["labelIds"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())
     }
 
-    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, String> {
+    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, Problem> {
         let name = folders.names(parent).into_iter().chain([name]).collect::<Vec<_>>().join("/");
         let answer = self.change(&Change::MakeLabel { name: &name })?;
         Ok(answer["id"].as_str().unwrap_or_default().to_string())
     }
 
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
-        self.change(&Change::Label { message, add, remove }).map(|_| None)
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, Problem> {
+        self.change(&Change::Label { message, add, remove })?;
+        Ok(None)
     }
 
-    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
+    fn set_read(&mut self, message: &str, read: bool) -> Result<(), Problem> {
         let unread = [UNREAD.to_string()];
         let (add, remove): (&[String], &[String]) = if read { (&[], &unread) } else { (&unread, &[]) };
-        self.change(&Change::Label { message, add, remove }).map(drop)
+        self.change(&Change::Label { message, add, remove })?;
+        Ok(())
     }
 }
 
@@ -942,7 +946,7 @@ pub(crate) mod tests {
         let mut read: Vec<_> = mb.messages.iter().filter(|m| m.body.is_some()).collect();
         read.sort_by_key(|m| &m.id);
         assert_eq!(read.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), READ_IN_FULL);
-        let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()) };
+        let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()), asks: false };
         let body = read[4].body.as_ref().unwrap();
         assert!(body.links == [link] && body.program_attached, "{body:?}");
         assert!(mb.notices.len() == 2 && mb.notices[0].contains("text of 5 messages.") && mb.notices[1].contains("1 picture"), "{:?}", mb.notices);
@@ -990,9 +994,9 @@ pub(crate) mod tests {
         ]);
 
         // The answer still says unread, and still lacks the other label.
-        assert!(c.set_read("filed", true).unwrap_err().contains("didn't confirm"));
-        assert!(c.relocate("filed", &["Label_1".into()], &[]).unwrap_err().contains("didn't confirm"));
-        assert!(c.set_read("gone", true).unwrap_err().contains("isn't in Gmail any more"));
+        assert!(c.set_read("filed", true).unwrap_err().text.contains("didn't confirm"));
+        assert!(c.relocate("filed", &["Label_1".into()], &[]).unwrap_err().text.contains("didn't confirm"));
+        assert!(c.set_read("gone", true).unwrap_err().text.contains("isn't in Gmail any more"));
         log.lock().unwrap().clear();
         for bad in ["", "a/b", "../labels", "a?b"] {
             assert!(c.set_read(bad, true).is_err() && c.folders_of(bad).is_err() && c.relocate("filed", &[bad.into()], &[]).is_err());

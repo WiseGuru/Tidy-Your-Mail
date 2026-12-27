@@ -1,0 +1,37 @@
+[package]
+name = "mail-tidy-mobile"
+version = "0.3.0"
+edition = "2021"
+
+[lib]
+name = "mail_tidy_mobile"
+crate-type = ["cdylib", "lib"]
+
+# Writes the Kotlin that calls this crate. Gradle runs it.
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+# See the feature of the same name in `core`. Debug builds of the app only.
+stand-in = ["mail-tidy-core/stand-in"]
+
+[dependencies]
+mail-tidy-core = { path = "../core", features = ["phone"] }
+# Removes everything from a message's HTML that isn't on a list.
+ammonia = "4"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+# Brings its own SQLite, with full-text search.
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uniffi = "0.33"
+
+[profile.test]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

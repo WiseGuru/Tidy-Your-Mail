@@ -1,164 +1,29 @@
-//! Files iCloud mail and marks it as read, as `filing` asks.
-//!
-//! A message gets a new id when it moves: see `moved`.
+//! Files iCloud mail and marks it as read: `imap::Filer` does the work.
 
-use super::{every_folder, explain, folder_key, id, place, Client, Folder, Role, Servers};
-use crate::filing::{self, Folders, Service};
-use crate::imap::{self, readable, Copied, Reader, Spot, Trouble};
-use chrono::{DateTime, Duration, Utc};
+use super::Client;
+use crate::imap::Filer;
 
-const GONE: &str = "That message isn't in iCloud Mail any more. Check mail again.";
-const NO_FOLDER: &str = "That folder isn't in iCloud Mail any more. Choose another one, or update your topics in Settings.";
-const NO_SAFE_WAY: &str = "iCloud Mail doesn't offer this app a safe way to move a message, so it can only read this account.";
-const UNCLEAR: &str = "iCloud didn't confirm the change. Look for the message in iCloud Mail before trying again.";
-const IN_BOTH: &str = "The message was copied to the folder, but iCloud didn't remove it from where it was. It may be in both now, so look in iCloud Mail.";
-/// A connection that was idle for longer is made again, since iCloud may have
-/// ended it without a word, and finding out takes a minute.
-const IDLE_SECONDS: i64 = 60;
-
-/// Makes the changes in `filing`, once the person allowed them. It uses the
-/// password that also reads, because Apple has none that can do less.
-pub struct Changer {
-    servers: Servers,
-    user: String,
-    password: String,
-    mail: imap::Changer,
-    used_at: DateTime<Utc>,
-    /// As they were when last asked for.
-    folders: Vec<Folder>,
-}
+/// Signs in to change mail.
+pub struct Changer;
 
 impl Changer {
-    pub fn connect(address: &str, password: &str) -> Result<Self, String> {
+    pub fn connect(address: &str, password: &str) -> Result<Filer, String> {
         Self::with(Client::connect(address, password)?)
     }
 
-    fn with(client: Client) -> Result<Self, String> {
-        let Client { servers, user, password, reader, .. } = client;
-        let mail = imap::Changer::new(reader).map_err(explain)?.ok_or(NO_SAFE_WAY)?;
-        Ok(Changer { servers, user, password, mail, used_at: Utc::now(), folders: Vec::new() })
-    }
-
-    fn reconnect(&mut self) -> Result<(), Trouble> {
-        let reader = Reader::connect(&self.servers.mail, self.servers.port, &self.user, &self.password)?;
-        self.mail = imap::Changer::new(reader)?.ok_or(Trouble::Refused)?;
-        Ok(())
-    }
-
-    /// Every change starts here, so that it goes by the folders as they are now.
-    fn look_up_folders(&mut self) -> Result<(), Trouble> {
-        let idle = Utc::now() - self.used_at;
-        // Less than nothing if the clock was set back.
-        if idle > Duration::seconds(IDLE_SECONDS) || idle < Duration::zero() {
-            self.reconnect()?;
-        }
-        self.folders = every_folder(self.mail.reader())?;
-        self.used_at = Utc::now();
-        Ok(())
-    }
-
-    fn folder(&self, key: &str) -> Result<&Folder, String> {
-        self.folders.iter().find(|f| folder_key(&f.name) == key).ok_or_else(|| NO_FOLDER.into())
-    }
-
-    fn spot(&self, message: &str) -> Result<Spot, String> {
-        let (folder, validity, uid) = place(&self.folders, message).ok_or(GONE)?;
-        Ok(Spot { folder: folder.name.clone(), validity, uid })
-    }
-
-    /// The copy is safe by now, so a lost connection is worth another try.
-    fn remove_original(&mut self, copied: &Copied) -> Result<(), Trouble> {
-        match self.mail.remove_original(copied) {
-            Err(Trouble::Lost) => self.reconnect().and_then(|()| self.mail.remove_original(copied)),
-            done => done,
-        }
-    }
-}
-
-/// The folder this one is in, and its own name without that one's.
-fn parent<'a>(all: &'a [Folder], folder: &'a Folder) -> (Option<&'a Folder>, &'a str) {
-    let Some(divider) = &folder.divider else { return (None, &folder.name) };
-    let outer = folder.name.rmatch_indices(divider.as_str()).find_map(|(at, _)| all.iter().find(|f| f.name == folder.name[..at]));
-    (outer, outer.map_or(&folder.name, |f| &folder.name[f.name.len() + divider.len()..]))
-}
-
-impl Service for Changer {
-    fn folders(&mut self) -> Result<Folders, String> {
-        self.look_up_folders().map_err(explain)?;
-        Ok(Folders(self.folders.iter().map(|folder| {
-            let (outer, own) = parent(&self.folders, folder);
-            let role = match folder.role {
-                _ if !folder.opens => filing::Role::Other,
-                Role::Inbox => filing::Role::Inbox,
-                Role::Archive => filing::Role::Archive,
-                Role::Trash | Role::Spam => filing::Role::Discarded,
-                Role::Sent | Role::Drafts => filing::Role::Other,
-                Role::Other => filing::Role::Folder,
-            };
-            filing::Folder { id: folder_key(&folder.name), parent: outer.map(|f| folder_key(&f.name)), name: readable(own), role }
-        }).collect()))
-    }
-
-    /// Only one: in iCloud a message is never in two folders.
-    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String> {
-        let spot = self.spot(message)?;
-        let reader = self.mail.reader();
-        let (validity, _) = reader.open(&spot.folder).map_err(explain)?;
-        if validity != spot.validity || reader.is_read(spot.uid).map_err(explain)?.is_none() {
-            return Err(GONE.into());
-        }
-        Ok(vec![folder_key(&spot.folder)])
-    }
-
-    fn make_folder(&mut self, _: &Folders, parent: &str, name: &str) -> Result<String, String> {
-        let outer = self.folder(parent)?;
-        let divider = outer.divider.clone().ok_or("iCloud Mail doesn't allow a folder inside that one.")?;
-        // These would make it a different folder, and no year or month has them.
-        if name.contains(&divider) || name.contains('&') {
-            return Err("iCloud Mail doesn't allow a folder with that name.".into());
-        }
-        let name = format!("{}{divider}{name}", outer.name);
-        self.mail.make_folder(&name).map_err(|why| match why {
-            Trouble::Refused => "iCloud didn't make the folder, so the message wasn't filed.".into(),
-            why => explain(why),
-        })?;
-        let made = folder_key(&name);
-        self.folders.push(Folder { name, role: Role::Other, divider: Some(divider), opens: true });
-        Ok(made)
-    }
-
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
-        let spot = self.spot(message)?;
-        let ([to], [from]) = (add, remove) else { return Err(NO_FOLDER.into()) };
-        if *from != folder_key(&spot.folder) {
-            return Err(GONE.into());
-        }
-        let to = self.folder(to)?.name.clone();
-        let copied = self.mail.copy(&spot, &to).map_err(|why| match why {
-            Trouble::Refused => "iCloud didn't move the message, so it is still where it was.".into(),
-            // The copy may have been made before the connection ended.
-            _ => format!("{} {UNCLEAR}", explain(why)),
-        })?;
-        let copied = copied.ok_or(UNCLEAR)?;
-        self.remove_original(&copied).map_err(|_| IN_BOTH)?;
-        let now = copied.copy();
-        Ok(Some(id(&now.folder, now.validity, now.uid)))
-    }
-
-    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
-        self.look_up_folders().map_err(explain)?;
-        let spot = self.spot(message)?;
-        match self.mail.set_read(&spot, read).map_err(explain)? {
-            Some(now) if now == read => Ok(()),
-            Some(_) => Err(UNCLEAR.into()),
-            None => Err(GONE.into()),
-        }
+    fn with(client: Client) -> Result<Filer, String> {
+        Ok(Filer::new(client.login(), client.reader)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filing::Service;
+    use crate::imap::{Filer, mail::{folder_key, id}};
+    use crate::icloud::Servers;
+    use crate::problem::{Kind, Problem};
+    use chrono::{Duration, Utc};
     use crate::accounts::{tests::TempStore, Account};
     use crate::carddav::tests::fake_contacts;
     use crate::filing::{file, unfile, Filed, Filing, Layout, Place, Topic};
@@ -232,13 +97,13 @@ mod tests {
         (Servers { mail: "127.0.0.1".into(), port, contacts: fake_contacts("/").0 }, mail, log)
     }
 
-    fn changer(servers: &Servers) -> Changer {
+    fn changer(servers: &Servers) -> Filer {
         Changer::with(Client::connect_to(servers.clone(), "pat@icloud.com", "secret").unwrap()).unwrap()
     }
     fn uids(mail: &Mail, folder: &str) -> Vec<u32> {
         mail.lock().unwrap()[folder].keys().copied().collect()
     }
-    fn into_bills(service: &mut dyn Service, message: &str) -> Result<Filed, String> {
+    fn into_bills(service: &mut dyn Service, message: &str) -> Result<Filed, Problem> {
         let bills = folder_key("Bills");
         let setup = Filing { allowed: true, topics: vec![Topic { folder: bills.clone(), path: "Bills".into(), layout: Layout::Year }], ..Default::default() };
         file(service, &setup, message, "2026-12-10T12:00:00Z".parse().unwrap(), &Place::Topic(bills))
@@ -283,11 +148,12 @@ mod tests {
     fn a_message_that_was_moved_elsewhere_is_left_there() {
         let (servers, mail, _) = fake_icloud(|_| None);
         let mut service = changer(&servers);
-        for (gone, why) in [(id("INBOX", 7, 99), GONE), (id("INBOX", 8, 5), GONE), (id("INBOX", 7, 4), GONE), ("x".into(), GONE)] {
+        let why = Problem::new(Kind::Gone, "That message isn't in iCloud Mail any more. Check mail again.");
+        for gone in [id("INBOX", 7, 99), id("INBOX", 8, 5), id("INBOX", 7, 4), "x".into()] {
             assert_eq!(into_bills(&mut service, &gone).unwrap_err(), why);
             assert_eq!(service.set_read(&gone, true).unwrap_err(), why);
         }
-        assert!(into_bills(&mut service, &id("Deleted Messages", 7, 1)).unwrap_err().contains("Trash or Spam"));
+        assert!(into_bills(&mut service, &id("Deleted Messages", 7, 1)).unwrap_err().text.contains("Trash or Spam"));
         assert_eq!(uids(&mail, "INBOX"), [4, 5]);
         assert!(!mail.lock().unwrap().contains_key("Bills/2026"), "no folder is made for nothing");
     }
@@ -297,11 +163,11 @@ mod tests {
         for (answer, said) in [("NO full", "still where it was"), ("OK done", "didn't confirm")] {
             let (servers, mail, _) = fake_icloud(move |c| c.starts_with("UID COPY").then_some(answer));
             let why = into_bills(&mut changer(&servers), &id("INBOX", 7, 5)).unwrap_err();
-            assert!(why.contains(said), "{why}");
+            assert!(why.text.contains(said), "{why}");
             assert_eq!(uids(&mail, "INBOX"), [4, 5]);
         }
         let (servers, mail, _) = fake_icloud(|c| c.starts_with("UID EXPUNGE").then_some("NO not now"));
-        assert_eq!(into_bills(&mut changer(&servers), &id("INBOX", 7, 5)).unwrap_err(), IN_BOTH);
+        assert_eq!(into_bills(&mut changer(&servers), &id("INBOX", 7, 5)).unwrap_err().text, "The message was copied to the folder, but iCloud didn't remove it from where it was. It may be in both now, so look in iCloud Mail.");
         assert_eq!((uids(&mail, "INBOX").len(), uids(&mail, "Bills/2026").len()), (2, 1));
     }
 

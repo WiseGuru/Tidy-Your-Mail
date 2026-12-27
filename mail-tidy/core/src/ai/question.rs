@@ -214,7 +214,7 @@ impl Question<'_> {
 
 /// What the app found out itself, in words a model can weigh.
 fn facts(e: &Evidence) -> Value {
-    json!({
+    let mut facts = json!({
         "address_check": match e.check {
             Auth::Pass => "passed: it really came from this address's domain",
             Auth::Fail => "FAILED: someone else may be using this address",
@@ -225,7 +225,12 @@ fn facts(e: &Evidence) -> Value {
         "earlier_mail_the_owner_kept": e.since.map_or("none".to_string(), |since| format!("{} since {}", e.earlier, since.format("%B %Y"))),
         "answers_go_to": e.answers_go_to.as_deref().unwrap_or("the same domain"),
         "warnings_from_the_app": e.noticed,
-    })
+    });
+    // Left out for the rest, so that most mail is asked about in the same words as in the benchmark.
+    if let Some(said) = &e.owner_says {
+        facts["owner_says"] = json!(said);
+    }
+    facts
 }
 
 /// The headers that say most come first, in case the rest don't fit.
@@ -370,6 +375,8 @@ pub(crate) mod tests {
         let f = facts(&e);
         assert_eq!((&f["earlier_mail_the_owner_kept"], &f["answers_go_to"], &f["known_to_owner"]), (&json!("3 since March 2025"), &json!("a@b.example"), &json!("In your contacts")));
         assert!(f["address_check"].as_str().unwrap().starts_with("FAILED"));
+        let said = facts(&Evidence { owner_says: Some("This message is real".into()), ..Default::default() });
+        assert_eq!(said["owner_says"], "This message is real");
     }
 
     #[test]

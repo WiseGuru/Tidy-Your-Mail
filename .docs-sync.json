@@ -39,6 +39,15 @@
       "note": "The README names pages, buttons and settings as they appear in the window."
     },
     {
+      "name": "The phone app -> SECURITY.md",
+      "when": [
+        "mail-tidy/core/src/phone.rs", "mail-tidy/core/src/phone/", "mail-tidy/core/src/jmap/phone.rs", "mail-tidy/core/src/imap/", "mail-tidy/mobile/src/",
+        "mail-tidy/android/app/src/main/", "mail-tidy/android/scripts/manifest-policy.json"
+      ],
+      "require": ["docs/SECURITY.md"],
+      "note": "\"On the phone\" and the table under it name what the phone may do and the guard of each flow. A new permission, a new way into the app or a new change to mail needs a line there."
+    },
+    {
       "name": "Live check and scripts -> TESTING.md",
       "when": ["mail-tidy/core/examples/live_check.rs", "mail-tidy/scripts/"],
       "require": ["docs/TESTING.md"],

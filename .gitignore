@@ -51,6 +51,41 @@
 !/mail-tidy/core/src/ai/prompt.txt
 !/mail-tidy/core/src/ai/sites.txt
 
+# Phone: sync, saved mail and what its screens can ask for
+!/mail-tidy/mobile/
+!/mail-tidy/mobile/Cargo.toml
+!/mail-tidy/mobile/Cargo.lock
+!/mail-tidy/mobile/uniffi.toml
+!/mail-tidy/mobile/src/
+!/mail-tidy/mobile/src/**/
+!/mail-tidy/mobile/src/**/*.rs
+
+# Phone: the Android app
+!/mail-tidy/android/
+!/mail-tidy/android/*.kts
+!/mail-tidy/android/gradle.properties
+!/mail-tidy/android/gradlew
+!/mail-tidy/android/gradlew.bat
+!/mail-tidy/android/config/
+!/mail-tidy/android/config/detekt/
+!/mail-tidy/android/config/detekt/detekt.yml
+!/mail-tidy/android/gradle/
+!/mail-tidy/android/gradle/libs.versions.toml
+!/mail-tidy/android/gradle/verification-metadata.xml
+!/mail-tidy/android/gradle/wrapper/
+!/mail-tidy/android/gradle/wrapper/gradle-wrapper.jar
+!/mail-tidy/android/gradle/wrapper/gradle-wrapper.properties
+!/mail-tidy/android/scripts/
+!/mail-tidy/android/scripts/*.mjs
+!/mail-tidy/android/scripts/manifest-policy.json
+!/mail-tidy/android/app/
+!/mail-tidy/android/app/build.gradle.kts
+!/mail-tidy/android/app/proguard-rules.pro
+!/mail-tidy/android/app/src/
+!/mail-tidy/android/app/src/**/
+!/mail-tidy/android/app/src/**/*.kt
+!/mail-tidy/android/app/src/**/*.xml
+
 # Desktop shell
 !/mail-tidy/src-tauri/
 !/mail-tidy/src-tauri/Cargo.toml
@@ -80,6 +115,10 @@ token*.json
 *.key
 *.p12
 *.pfx
+*.jks
+*.keystore
+# Where the SDK is on this computer
+local.properties
 # Real mail, and what was said about it
 answers*.json
 real*.jsonl
@@ -91,6 +130,7 @@ ai.json
 ai-*.json
 cache.json
 filing.json
+flagged-mail.json
 gmail-*.json
 known-senders.json
 mailbox-*.json

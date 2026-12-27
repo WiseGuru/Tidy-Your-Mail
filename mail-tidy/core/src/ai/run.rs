@@ -176,21 +176,27 @@ impl Waiting {
     pub fn find(store: &Store, account: &Account, choice: &Choice, now: DateTime<Utc>) -> Result<Self, String> {
         let all = overview::overview(store, now)?.unwrap_or_default();
         let id = account.id();
-        let label = choice.label();
-        let done = store.readings(account);
-        // The person may have had a site checked since the model read the message.
-        let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && (r.knew_malicious || !any_malicious(&item.site_checks));
-        let is_new = |item: &ReadItem| item.id.as_ref().is_some_and(|id| !done.get(id).is_some_and(|r| is_done(item, r)));
         let Overview { read_known, read_urgent, read_services, read_check, spam_rescues, set_aside, .. } = all;
         // Possible scams and likely spam aren't here, so no model ever sees them. Neither
         // does it see mail that tries to instruct it, as far as the rules can tell.
         let real = read_known.into_iter().chain(read_urgent).chain(read_services).chain(read_check);
         let to_read: Vec<_> = real.chain(spam_rescues).filter(|i| i.account == id && !i.aimed_at_ai).collect();
         let listed = to_read.iter().chain(set_aside.iter().filter(|i| i.account == id)).filter_map(|i| i.id.clone()).collect();
+        Ok(Self::among(store, account, choice, to_read, listed))
+    }
+
+    /// Those of `to_read` that are new to the model. The phone calls this itself,
+    /// because it keeps its mail elsewhere: see `inbox::Sorted::ai_may_read`.
+    pub fn among(store: &Store, account: &Account, choice: &Choice, to_read: Vec<ReadItem>, listed: HashSet<String>) -> Self {
+        let label = choice.label();
+        let done = store.readings(account);
+        // The person may have had a site checked, or flagged something, since the model read the message.
+        let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && r.owner_said == item.sender.owner_says && (r.knew_malicious || !any_malicious(&item.site_checks));
+        let is_new = |item: &ReadItem| item.id.as_ref().is_some_and(|id| !done.get(id).is_some_and(|r| is_done(item, r)));
         let mut items: Vec<_> = to_read.into_iter().filter(is_new).collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.received_at));
         items.truncate(MAX_MESSAGES);
-        Ok(Waiting { account: account.clone(), items, listed })
+        Waiting { account: account.clone(), items, listed }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -240,7 +246,7 @@ impl Waiting {
                 store.save_site_check(&self.account, id, &c.site, c.finding, now)?;
             }
             let knew_malicious = item.site_checks.iter().chain(&checked).any(|c| c.finding == Finding::Malicious);
-            all.insert(id.clone(), Read { check_next, knew_malicious, ..Read::new(reading.or(before), source.headers, &label) });
+            all.insert(id.clone(), Read { check_next, knew_malicious, owner_said: item.sender.owner_says.clone(), ..Read::new(reading.or(before), source.headers, &label) });
             if n % SAVE_EVERY == SAVE_EVERY - 1 {
                 store.save_readings(&self.account, &mut all, &self.listed)?;
                 model.save_usage(store, Some(now), now)?;
@@ -259,6 +265,7 @@ mod tests {
     use crate::ai::client::tests::{chat_answer, service, Log};
     use crate::ai::question::tests::{answer, now};
     use crate::ai::settings::Settings;
+    use crate::flags::Flag;
     use crate::overview::overview;
     use crate::phishing::{Auth, Body};
     use crate::review::Choice as Review;
@@ -365,7 +372,7 @@ mod tests {
     fn read_with_sites(name: &str, found: Result<Option<Finding>, String>, answers: Vec<(u16, Value)>) -> (TempStore, Account, Result<(), String>, Vec<String>, Log) {
         let (store, account) = store(name);
         let mut mailbox = store.saved_mailbox(&account).unwrap().mailbox;
-        let link = |host: &str| crate::phishing::Link { host: host.into(), shown: None };
+        let link = |host: &str| crate::phishing::Link { host: host.into(), shown: None, asks: false };
         mailbox.messages[1].body = Some(Body { links: vec![link("a.example"), link("b.example")], ..Default::default() });
         mailbox.messages.remove(0);
         store.save_mailbox(&account, mailbox, now()).unwrap();
@@ -443,6 +450,25 @@ mod tests {
         let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
         assert_eq!(item.ai.unwrap().cautions.len(), 1, "a second reading can't take the caution away");
         assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_the_person_says_is_told_to_the_model_which_reads_again() {
+        let (store, account) = store("ai-flag");
+        let (first, _) = model(vec![wait_answer("look")]);
+        read(&store, &account, &first, &|| false).0.unwrap();
+        store.flag(&account.id(), "check", Flag::Other { note: "My <landlord>".into() }, None).unwrap();
+        let (second, log) = model(vec![wait_answer("act")]);
+        assert_eq!(read(&store, &account, &second, &|| false).1, ["check"], "only that one");
+        let asked = log.lock().unwrap()[0].2["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(asked.contains(r#""owner_says":"About this message: My \u003clandlord>""#), "{asked}");
+        assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
+
+        // No model reads what she flagged as a scam or spam.
+        for flag in [Flag::Scam, Flag::Spam] {
+            store.flag(&account.id(), "check", flag, None).unwrap();
+            assert!(Waiting::find(&store, &account, &settings("other").choice, now()).unwrap().items.iter().all(|i| i.id.as_deref() == Some("known")));
+        }
     }
 
     #[test]

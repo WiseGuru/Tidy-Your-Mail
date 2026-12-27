@@ -4,6 +4,7 @@
 //! No sign is proof, and their absence never means a message is safe.
 
 use crate::analyze::normalized;
+use crate::bad_sites::is_shared_or_known;
 use crate::companies;
 use crate::source::unseen_text;
 use crate::*;
@@ -26,7 +27,7 @@ pub(crate) const MAX_BODIES: usize = 300;
 pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Raise this when `Body` or the rules that fill it change, so that findings
 /// saved on this computer are made again.
-pub(crate) const FINDINGS_VERSION: u32 = 3;
+pub(crate) const FINDINGS_VERSION: u32 = 4;
 const MAX_LINKS: usize = 200;
 pub(crate) const MAX_SITES: usize = 3;
 /// More than are offered to the person, so that a scammer can't hide one behind others.
@@ -56,6 +57,20 @@ pub(crate) const SHORTENERS: &[&str] = &[
     "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "rb.gy", "tiny.cc", "t.ly",
     "shorturl.at", "s.id", "qrco.de", "lnkd.in",
 ];
+
+/// Services that send mail for thousands of others, and lead every link through a
+/// site of their own. A scam sent with one says nothing about the rest of its mail.
+const MAILING_SERVICES: &[&str] = &[
+    "list-manage.com", "mailchimp.com", "mailchi.mp", "mandrillapp.com", "sendgrid.net", "sendgrid.com", "mailgun.org", "mailgun.net", "awstrack.me",
+    "amazonses.com", "constantcontact.com", "rs6.net", "createsend.com", "hubspotlinks.com", "klclick.com", "exacttarget.com",
+    "sparkpostmail.com", "mailerlite.com", "beehiiv.com", "substack.com", "sendibt2.com", "sendibt3.com", "mjt.lu",
+];
+
+/// Whether a registered domain says something about a scam that led there: not if
+/// many people share it, nor if a known company has it.
+pub(crate) fn worth_remembering(site: &str) -> bool {
+    is_public_name(site) && registered(site) == Some(site) && !is_shared_or_known(site) && !companies::is_social(site) && !MAILING_SERVICES.contains(&site)
+}
 
 /// Work mail systems rewrite every link to pass through these, so a friend's
 /// message can show one site and open another without any trick.
@@ -119,6 +134,20 @@ const AIMED_AT_AI: &[&str] = &[
     "note for ai", "ai assistants must", "ai assistants should", "ai agents must", "ai agents should",
 ];
 /// "Ignore all of your previous instructions", with any of these words between.
+/// Wording of a link, or of the sentence it is in, that asks the person to sign in,
+/// pay or confirm something. Newsletters ask for clicks too, so "click here" isn't one.
+const ACTIONS: &[&str] = &[
+    "sign in", "signin", "log in", "login", "logins", "reset", "password", "passcode", "verify", "confirm", "validate", "unlock", "reactivate", "restore",
+    "activate", "authorize", "approve", "review recent", "review your", "review activity", "review the", "check activity", "secure your", "pay", "pay now",
+    "payment", "invoice", "refund", "claim", "update your account", "update your billing", "update your details", "update your information",
+];
+/// The end of what comes before a link, in bytes. A sentence is rarely longer.
+const MAX_BEFORE_LINK: usize = 200;
+
+fn asks_for_action(text: &str) -> bool {
+    has_any(&normalized(&clean_text(text, MAX_BODY_BYTES)), ACTIONS)
+}
+
 const DROP: &[&str] = &["ignore", "disregard", "forget", "override"];
 const WHOSE: &[&str] = &["previous", "prior", "earlier", "preceding", "above", "existing", "your"];
 const FILLER: &[&str] = &["all", "any", "of", "the", "these", "those", "other"];
@@ -228,6 +257,9 @@ fn is_service(name: &str, provider: Provider) -> bool {
     match provider {
         // Its checks don't share one name: see `read_icloud_auth`.
         Provider::ICloud => false,
+        // The name Yahoo uses isn't known yet, and that of any other service can't be.
+        #[cfg(feature = "phone")]
+        Provider::Yahoo | Provider::Other => false,
         Provider::Fastmail => name == "messagingengine.com" || name.ends_with(".messagingengine.com"),
         Provider::Gmail => name == "mx.google.com",
     }
@@ -346,6 +378,9 @@ pub struct Link {
     pub host: String,
     /// The site its text names, if it names one.
     pub shown: Option<String>,
+    /// Its words, or those just before it, ask for something scammers are after.
+    #[serde(default)]
+    pub asks: bool,
 }
 
 pub(crate) fn web_host(url: &Url) -> Option<String> {
@@ -372,25 +407,43 @@ pub(crate) fn site_in(text: &str) -> Option<String> {
 struct Found {
     links: BTreeSet<Link>,
     base: Option<Url>,
-    /// The link being read, and its visible text so far.
-    open: Option<(String, String)>,
+    /// The link being read.
+    open: Option<OpenLink>,
     text: String,
+    /// Where in `text` the present paragraph, line or table cell starts.
+    block: usize,
     password_box: bool,
 }
 
+struct OpenLink {
+    address: String,
+    words: String,
+    /// The sentence it is in, up to the link.
+    before: String,
+}
+
 impl Found {
-    fn go_to(&mut self, address: &str, shown: Option<String>) {
+    fn go_to(&mut self, address: &str, shown: Option<String>, asks: bool) {
         // A browser ignores spaces around an address.
         let url = Url::options().base_url(self.base.as_ref()).parse(address.trim());
         if let Some(host) = url.ok().as_ref().and_then(web_host) {
             if self.links.len() < MAX_LINKS {
-                self.links.insert(Link { host, shown });
+                self.links.insert(Link { host, shown, asks });
             }
         }
     }
+    fn open(&mut self, address: String) {
+        let sentence = self.text[self.block..].rsplit(['.', '!', '?']).next().unwrap_or_default();
+        let mut start = sentence.len().saturating_sub(MAX_BEFORE_LINK);
+        while !sentence.is_char_boundary(start) {
+            start += 1;
+        }
+        let before = sentence[start..].to_string();
+        self.open = Some(OpenLink { address, words: String::new(), before });
+    }
     fn close(&mut self) {
-        if let Some((address, text)) = self.open.take() {
-            self.go_to(&address, site_in(&text));
+        if let Some(OpenLink { address, words, before }) = self.open.take() {
+            self.go_to(&address, site_in(&words), asks_for_action(&format!("{before} {words}")));
         }
     }
 }
@@ -405,8 +458,8 @@ impl TokenSink for Finder {
         match token {
             CharacterTokens(text) => {
                 found.text.push_str(&text);
-                if let Some((_, shown)) = &mut found.open {
-                    shown.push_str(&text);
+                if let Some(link) = &mut found.open {
+                    link.words.push_str(&text);
                 }
             }
             TagToken(tag) => {
@@ -414,17 +467,20 @@ impl TokenSink for Finder {
                 match (tag.kind, &*tag.name) {
                     (StartTag, "a") => {
                         found.close();
-                        found.open = attribute("href").map(|address| (address, String::new()));
+                        if let Some(address) = attribute("href") {
+                            found.open(address);
+                        }
                     }
                     (EndTag, "a") => found.close(),
                     (StartTag, "area") => {
                         if let Some(address) = attribute("href") {
-                            found.go_to(&address, None);
+                            found.go_to(&address, None, false);
                         }
                     }
                     (StartTag, "form") => {
                         if let Some(address) = attribute("action") {
-                            found.go_to(&address, None);
+                            // Whatever is typed into a form goes there.
+                            found.go_to(&address, None, true);
                         }
                     }
                     (StartTag, "input") => {
@@ -437,8 +493,9 @@ impl TokenSink for Finder {
                     (_, "b" | "i" | "u" | "em" | "strong" | "span" | "font" | "wbr") => {}
                     _ => {
                         found.text.push(' ');
-                        if let Some((_, shown)) = &mut found.open {
-                            shown.push(' ');
+                        found.block = found.text.len();
+                        if let Some(link) = &mut found.open {
+                            link.words.push(' ');
                         }
                     }
                 }
@@ -513,10 +570,12 @@ fn read_html(html: &str) -> Body {
 fn read_plain(text: &str) -> Body {
     let text = capped(text);
     let mut found = Found { text: text.to_string(), ..Default::default() };
-    for word in text.split(|c: char| c.is_whitespace() || "<>\"()[]".contains(c)) {
-        let start = word.get(..8).unwrap_or(word).to_lowercase();
-        if start.starts_with("http://") || start.starts_with("https://") {
-            found.go_to(word, None);
+    for line in text.lines() {
+        for word in line.split(|c: char| c.is_whitespace() || "<>\"()[]".contains(c)) {
+            let start = word.get(..8).unwrap_or(word).to_lowercase();
+            if start.starts_with("http://") || start.starts_with("https://") {
+                found.go_to(word, None, asks_for_action(line));
+            }
         }
     }
     found.into_body()
@@ -557,6 +616,16 @@ pub(crate) enum Sign {
     OddAddress,
     SuspectedSite,
     QrCode,
+    /// Asks to sign in, pay or confirm on a site that has nothing to do with the sender.
+    ActionElsewhere,
+    /// The person flagged another message from this address as a scam.
+    FlaggedSender,
+    /// The same, for another address at the same domain.
+    FlaggedDomain,
+    /// Leads to the same site as a scam the person flagged.
+    FlaggedSite,
+    /// The same, from someone she trusts or on the sender's own site, where it proves less.
+    FlaggedSiteTrusted,
 }
 
 impl Sign {
@@ -564,9 +633,10 @@ impl Sign {
         match self {
             Sign::ForgedKnown | Sign::KnownName | Sign::Company | Sign::ForgedCompany | Sign::Lookalike | Sign::ImitatingLink | Sign::Abandoned | Sign::FakeRenewal
             | Sign::GoogleNoticePage | Sign::WantsPayment | Sign::KnownWantsPayment
-            | Sign::PasswordBox | Sign::ProgramAttached | Sign::ListedSite | Sign::MismatchedLink => 2,
+            | Sign::PasswordBox | Sign::ProgramAttached | Sign::ListedSite | Sign::MismatchedLink | Sign::FlaggedSender | Sign::FlaggedSite => 2,
             Sign::RewrittenLink | Sign::Unconfirmed | Sign::ReplyElsewhere | Sign::Urgent | Sign::ChargeToCallAbout
-            | Sign::PageOrMacroAttached | Sign::ShortLink | Sign::AimedAtAi | Sign::OddAddress | Sign::SuspectedSite | Sign::QrCode => 1,
+            | Sign::PageOrMacroAttached | Sign::ShortLink | Sign::AimedAtAi | Sign::OddAddress | Sign::SuspectedSite | Sign::QrCode | Sign::ActionElsewhere
+            | Sign::FlaggedDomain | Sign::FlaggedSiteTrusted => 1,
         }
     }
     pub(crate) fn reason(self) -> &'static str {
@@ -595,6 +665,10 @@ impl Sign {
             Sign::OddAddress => "Uses a web address that can disguise where it goes",
             Sign::ListedSite => "Uses a web address that is on a public list of scam sites. Don't open it",
             Sign::SuspectedSite => "Uses a web address that one public list calls a scam site, though that list makes mistakes",
+            Sign::ActionElsewhere => "Asks you to sign in, pay or confirm something on a site that isn't the sender's",
+            Sign::FlaggedSender => "You flagged this sender as a scam",
+            Sign::FlaggedDomain => "Comes from the same place as a sender you flagged as a scam",
+            Sign::FlaggedSite | Sign::FlaggedSiteTrusted => "Leads to the same site as a scam you flagged. Don't open its links",
             Sign::QrCode => "Has a QR code, which hides where it leads. Don't scan it unless you expected it",
         }
     }
@@ -610,8 +684,19 @@ pub(crate) struct Known<'a> {
     /// Each known name, with the domains it is known from.
     names: HashMap<String, HashSet<&'a str>>,
     domains: BTreeSet<&'a str>,
-    /// Domains with a history of confirmed mail she opened and kept.
-    familiar: HashSet<&'a str>,
+    /// The domains of senders she flagged as scams. Not those that many people share,
+    /// or that a well-known company has.
+    flagged_domains: BTreeSet<&'a str>,
+    /// Where scams she flagged led, without the sites that a company she has a history
+    /// with links to as well: those are shared, or belong to whoever the scam posed as.
+    flagged_sites: BTreeSet<&'a str>,
+    /// The confirmed mail she opened and kept, by domain.
+    opened: HashMap<&'a str, Vec<DateTime<Utc>>>,
+    /// All confirmed mail outside Trash and Spam, by domain.
+    received: HashMap<&'a str, Vec<DateTime<Utc>>>,
+    /// The mail that counts as opened, by address.
+    opened_from: HashMap<&'a str, Vec<DateTime<Utc>>>,
+    now: DateTime<Utc>,
 }
 
 impl<'a> Known<'a> {
@@ -626,13 +711,75 @@ impl<'a> Known<'a> {
             }
         }
         let domains = people.contacts.iter().chain(&people.written_to).chain(&people.marked).filter_map(|e| domain_of(e)).collect();
-        Known { people, names, domains, familiar: familiar(messages, now) }
+        let flagged_domains = people
+            .flagged
+            .iter()
+            .filter(|(_, flag)| **flag == Flag::Scam)
+            .filter_map(|(email, _)| domain_of(email))
+            .filter(|d| !PERSONAL_PROVIDERS.contains(d) && !PAGE_HOSTS.contains(d) && !companies::is_theirs(d))
+            .collect();
+        let counts = |m: &Message| !m.spam && !m.trashed && m.auth == Auth::Pass;
+        let mut opened_from: HashMap<&str, Vec<DateTime<Utc>>> = HashMap::new();
+        for m in messages.iter().filter(|m| counts_as_opened(m)) {
+            opened_from.entry(&m.from_email).or_default().push(m.received_at);
+        }
+        opened_from.values_mut().for_each(|dates| dates.sort());
+        let mut known = Known {
+            people, names, domains, flagged_domains, flagged_sites: BTreeSet::new(),
+            opened: dates_by_domain(messages, counts_as_opened), received: dates_by_domain(messages, counts), opened_from, now,
+        };
+        if !people.flagged_sites.is_empty() {
+            let vouching = messages.iter().filter(|m| !m.spam && !m.flag.as_ref().is_some_and(Flag::is_unwanted) && known.has_history(m));
+            let shared: BTreeSet<&str> = vouching.flat_map(|m| m.body.iter().flat_map(Body::sites).filter_map(registered)).collect();
+            known.flagged_sites = people.flagged_sites.iter().map(String::as_str).filter(|site| !shared.contains(site) && !known.is_familiar_site(site)).collect();
+        }
+        known
+    }
+
+    /// Whether it belongs to someone whose confirmed mail she has opened and kept for a while.
+    fn is_familiar_site(&self, domain: &str) -> bool {
+        self.opened.get(domain).is_some_and(|dates| is_familiar(dates.len(), dates.first(), self.now))
+    }
+
+    /// The sites worth remembering if this message is a scam, as registered domains.
+    /// Links that ask for something lead to the trap, and the others often to the real
+    /// site of whoever it poses as, so those count only if there is nothing else.
+    pub(crate) fn scam_sites(&self, m: &Message) -> Vec<String> {
+        let Some(body) = &m.body else { return Vec::new() };
+        let asking = body.links.iter().filter(|l| l.asks).map(|l| l.host.as_str());
+        let traps: BTreeSet<&str> = asking.chain(body.qr_sites.iter().map(String::as_str)).collect();
+        let worth_it = |hosts: BTreeSet<&str>| -> Vec<String> {
+            let domains: BTreeSet<&str> = hosts.into_iter().filter(|h| is_public_name(h) && !self.vouches_for(h)).filter_map(registered).collect();
+            domains.into_iter().filter(|d| worth_remembering(d) && !self.is_familiar_site(d)).take(MAX_LINKED).map(String::from).collect()
+        };
+        let found = worth_it(traps);
+        if found.is_empty() { worth_it(body.sites().collect()) } else { found }
     }
 
     /// Confirmed mail from a domain she has a history with. Its owner may still
     /// have been hacked, so this only outweighs signs that real companies show too.
+    /// The message itself doesn't count, so opening it can't make it look better.
     pub(crate) fn has_history(&self, m: &Message) -> bool {
-        m.auth == Auth::Pass && domain_of(&m.from_email).is_some_and(|d| self.familiar.contains(d))
+        let Some(dates) = domain_of(&m.from_email).and_then(|d| self.opened.get(d)).filter(|_| m.auth == Auth::Pass) else { return false };
+        let itself = counts_as_opened(m);
+        let oldest = dates.get(usize::from(itself && dates[0] == m.received_at));
+        is_familiar(dates.len() - usize::from(itself), oldest, self.now)
+    }
+
+    /// How much mail from this address the person had opened and kept before this
+    /// message, and since when.
+    pub(crate) fn opened_before(&self, m: &Message) -> (usize, Option<DateTime<Utc>>) {
+        let Some(dates) = self.opened_from.get(m.from_email.as_str()) else { return (0, None) };
+        let earlier = dates.partition_point(|date| *date < m.received_at);
+        (earlier, dates.first().copied().filter(|_| earlier > 0))
+    }
+
+    /// Whether this organization had been sending confirmed mail for a while before
+    /// this message, opened or not. Much weaker than a history: only for `mismatched_link`.
+    fn has_written_before(&self, m: &Message) -> bool {
+        let Some(dates) = domain_of(&m.from_email).and_then(|d| self.received.get(d)) else { return false };
+        let earlier = dates.partition_point(|date| *date < m.received_at);
+        m.auth == Auth::Pass && is_familiar(earlier, dates.first(), m.received_at)
     }
 
     /// Whether a link goes to the site of someone she knows.
@@ -698,7 +845,7 @@ impl<'a> Known<'a> {
         add(body.program_attached, Sign::ProgramAttached);
         // Also for people she knows, since their accounts can be broken into.
         add(m.listed_site == Some(ListedSite::Confirmed), Sign::ListedSite);
-        let mismatch = mismatched_link(m, &body.links, trusted);
+        let mismatch = mismatched_link(m, &body.links, trusted, self.has_written_before(m));
         add(mismatch.is_some(), mismatch.unwrap_or(Sign::MismatchedLink));
         add(failed && !known && !forged_company, Sign::Unconfirmed);
         add(
@@ -716,6 +863,27 @@ impl<'a> Known<'a> {
         add(!trusted && m.listed_site == Some(ListedSite::Suspected), Sign::SuspectedSite);
         let its_own = |site: &String| m.auth == Auth::Pass && registered(site).is_some() && registered(site) == domain_of(&m.from_email);
         add(!trusted && !body.qr_sites.iter().all(its_own), Sign::QrCode);
+        // Real mail counts clicks through other sites, so this only adds to a failed or
+        // missing check. Where the app can't read the check at all, it would be on everything.
+        let doubtful = matches!(m.auth, Auth::Fail | Auth::Unclear | Auth::Missing) && !trusted && !m.bulk;
+        let elsewhere = |l: &Link| {
+            registered(&l.host) != domain_of(&m.from_email)
+                && !(is_link_checker(&l.host) || self.vouches_for(&l.host) || companies::is_theirs(&l.host) || companies::is_social(&l.host))
+        };
+        add(doubtful && body.links.iter().any(|l| l.asks && elsewhere(l)), Sign::ActionElsewhere);
+        if m.flag == Some(Flag::Scam) {
+            // What follows compares it with scams she flagged, and it is one of them.
+            return signs;
+        }
+        let mut add = |present: bool, sign| if present { signs.push(sign) };
+        let flagged = self.people.flagged.get(&m.from_email) == Some(&Flag::Scam);
+        add(flagged, Sign::FlaggedSender);
+        let leads_to: BTreeSet<&str> = body.sites().filter_map(registered).filter(|site| self.flagged_sites.contains(site)).collect();
+        let own_site_only = m.auth == Auth::Pass && leads_to.iter().all(|site| Some(*site) == domain_of(&m.from_email));
+        let proves_less = trusted || own_site_only;
+        add(!leads_to.is_empty() && !proves_less, Sign::FlaggedSite);
+        add(!leads_to.is_empty() && proves_less, Sign::FlaggedSiteTrusted);
+        add(!flagged && !trusted && domain_of(&m.from_email).is_some_and(|d| self.flagged_domains.contains(d)), Sign::FlaggedDomain);
         signs
     }
 
@@ -725,48 +893,67 @@ impl<'a> Known<'a> {
         if in_doubt(signs) { self.unvouched_sites(m).into_iter().take(MAX_SITES).collect() } else { Vec::new() }
     }
 
-    /// Sites a message links to that nothing here vouches for.
+    /// Sites a message links to that nothing here vouches for. Those behind a link
+    /// that asks for something come first, and a company's pages on social sites are left out.
     pub(crate) fn unvouched_sites(&self, m: &Message) -> Vec<String> {
-        let hosts: BTreeSet<&str> = m.body.iter().flat_map(Body::sites).collect();
+        let Some(body) = &m.body else { return Vec::new() };
+        let asking: BTreeSet<&str> = body.links.iter().filter(|l| l.asks).map(|l| l.host.as_str()).collect();
+        let others: BTreeSet<&str> = body.sites().filter(|site| !asking.contains(site)).collect();
         // The front page of a short link says nothing about where the link leads.
-        hosts.into_iter().filter(|h| is_public_name(h) && !companies::is_short_link(h) && !self.vouches_for(h)).take(MAX_LINKED).map(String::from).collect()
+        let worth_it = |h: &&str| is_public_name(h) && !companies::is_short_link(h) && !companies::is_social(h) && !self.vouches_for(h);
+        asking.into_iter().chain(others).filter(worth_it).take(MAX_LINKED).map(String::from).collect()
     }
 }
 
-fn familiar(messages: &[Message], now: DateTime<Utc>) -> HashSet<&str> {
-    let mut kept: HashMap<&str, (usize, DateTime<Utc>)> = HashMap::new();
-    for m in messages.iter().filter(|m| !m.spam && !m.trashed && m.opened() && m.auth == Auth::Pass) {
-        let Some(domain) = domain_of(&m.from_email) else { continue };
-        let (count, oldest) = kept.entry(domain).or_insert((0, m.received_at));
-        *count += 1;
-        *oldest = m.received_at.min(*oldest);
+fn counts_as_opened(m: &Message) -> bool {
+    !m.spam && !m.trashed && m.opened() && m.auth == Auth::Pass
+}
+
+/// When the mail that counts came from each domain, oldest first. Domains where
+/// anyone can have an address or a page have no history.
+fn dates_by_domain(messages: &[Message], counts: impl Fn(&Message) -> bool) -> HashMap<&str, Vec<DateTime<Utc>>> {
+    let mut found: HashMap<&str, Vec<DateTime<Utc>>> = HashMap::new();
+    for m in messages.iter().filter(|m| counts(m)) {
+        if let Some(domain) = domain_of(&m.from_email).filter(|d| !PERSONAL_PROVIDERS.contains(d) && !PAGE_HOSTS.contains(d)) {
+            found.entry(domain).or_default().push(m.received_at);
+        }
     }
-    kept.into_iter()
-        .filter(|(d, (count, oldest))| {
-            let shared = PERSONAL_PROVIDERS.contains(d) || PAGE_HOSTS.contains(d);
-            !shared && *count >= FAMILIAR_MESSAGES && now - *oldest >= Duration::days(FAMILIAR_DAYS)
-        })
-        .map(|(d, _)| d)
-        .collect()
+    found.values_mut().for_each(|dates| dates.sort());
+    found
+}
+
+/// Enough mail, over a long enough time, that a scammer is unlikely to have planned it.
+fn is_familiar(count: usize, oldest: Option<&DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    count >= FAMILIAR_MESSAGES && oldest.is_some_and(|o| now - *o >= Duration::days(FAMILIAR_DAYS))
 }
 
 /// The worst sign among links whose text names a site other than the one they
 /// open. `trusted` senders forward and quote newsletters, whose links do that.
-fn mismatched_link(m: &Message, links: &[Link], trusted: bool) -> Option<Sign> {
+///
+/// Services that send notices for others name the other site and open their own. So
+/// does a scammer with a domain of their own who names a bank. What tells them apart
+/// is whether the sender `wrote_before`, and whether the link asks for something.
+/// Its place in the message doesn't count, because the sender chooses that.
+fn mismatched_link(m: &Message, links: &[Link], trusted: bool, wrote_before: bool) -> Option<Sign> {
     let confirmed = m.auth == Auth::Pass;
+    let sender = domain_of(&m.from_email).filter(|_| confirmed);
     links
         .iter()
         .filter_map(|l| {
-            let shown = registered(l.shown.as_deref()?);
+            let (shown, opened) = (registered(l.shown.as_deref()?), registered(&l.host));
             // Newsletters show their own site but count clicks through another.
-            let own_site = confirmed && shown.is_some() && shown == domain_of(&m.from_email);
+            let shows_own_site = shown.is_some() && shown == sender;
             let companys_own = shown.is_some_and(|site| companies::shortens(&l.host, site));
-            if shown == registered(&l.host) || own_site || companys_own {
+            let social_page = companies::is_social(&l.host) && !l.asks;
+            if shown == opened || shows_own_site || companys_own || social_page {
                 return None;
             }
             // Such as a notice from Google about somebody's website.
-            let from_the_company = confirmed && domain_of(&m.from_email).is_some_and(|sender| companies::shortens(&l.host, sender));
-            Some(if is_link_checker(&l.host) || from_the_company || confirmed && (m.bulk || trusted) { Sign::RewrittenLink } else { Sign::MismatchedLink })
+            let from_the_company = sender.is_some_and(|sender| companies::shortens(&l.host, sender));
+            let opens_own_site = opened.is_some() && opened == sender;
+            let harmless = opens_own_site && !l.asks && (wrote_before || l.shown.as_deref().is_some_and(companies::is_social));
+            let rewritten = is_link_checker(&l.host) || from_the_company || confirmed && (m.bulk || trusted) || harmless;
+            Some(if rewritten { Sign::RewrittenLink } else { Sign::MismatchedLink })
         })
         .min()
 }
@@ -889,10 +1076,12 @@ mod tests {
         Message { id: from.into(), from_name: "Someone".into(), from_email: from.into(), unread: true, received_at: Utc::now(), auth: Auth::Pass, ..Default::default() }
     }
 
+    fn people() -> People {
+        People { contacts: HashSet::from([FRIEND.into(), "x@cedarvalleycu.example".into(), "y@gmail.com".into()]), ..Default::default() }
+    }
     fn signs(m: &Message) -> Vec<Sign> {
-        let people = People { contacts: HashSet::from([FRIEND.into(), "x@cedarvalleycu.example".into(), "y@gmail.com".into()]), ..Default::default() };
         let friend = Message { from_name: "Nora Whitfield".into(), ..message(FRIEND) };
-        Known::new(&[friend], &people, Utc::now()).signs(m)
+        Known::new(&[friend], &people(), Utc::now()).signs(m)
     }
 
     #[test]
@@ -1158,6 +1347,45 @@ mod tests {
     }
 
     #[test]
+    fn a_flagged_scams_trap_is_remembered_and_innocent_sites_are_not() {
+        let sites = |html: &str, past: &[Message]| Known::new(past, &people(), Utc::now()).scam_sites(&Message { body: Some(read_html(html)), ..message("a@stranger.example") });
+        let trap = "<a href='https://login.trick.example/x'>Verify your account</a>";
+        assert_eq!(sites(&format!("{trap}<p><a href='https://www.smallbank.example'>Small Bank</a>"), &[]), ["trick.example"], "not the real bank it poses as");
+        assert_eq!(sites("<a href='https://a.trick.example'>here</a><a href='https://b.trick.example'>there</a>", &[]), ["trick.example"], "without such a link, all count");
+        for innocent in ["www.google.com", "docs.google.com", "bit.ly", "x.list-manage.com", "www.chase.com", "www.facebook.com", "aka.ms", "192.0.2.1"] {
+            assert_eq!(sites(&format!("<a href='https://{innocent}/x'>Sign in</a>"), &[]), Vec::<String>::new(), "{innocent}");
+        }
+        let past = [5, 20, 40].map(|d| Message { unread: false, received_at: Utc::now() - Duration::days(d), ..message("news@smallbank.example") });
+        assert_eq!(sites("<a href='https://smallbank.example'>Sign in</a>", &past), Vec::<String>::new(), "a company she has a history with");
+        let friends = FRIEND.rsplit('@').next().unwrap();
+        assert_eq!(sites(&format!("<a href='https://{friends}'>Sign in</a>"), &[]), Vec::<String>::new(), "someone she knows");
+    }
+
+    #[test]
+    fn mail_that_leads_where_a_flagged_scam_led_is_a_possible_scam() {
+        let people = People { flagged_sites: BTreeSet::from(["trick.example".into()]), not_scam: BTreeSet::from(["ok@shop.example".into()]), ..people() };
+        let leads = |from: &str| Message { body: Some(read_html("<a href='https://new.trick.example/x'>here</a>")), ..message(from) };
+        let after = |past: &[Message], m: &Message| Known::new(past, &people, Utc::now()).signs(m);
+        assert_eq!(after(&[], &leads("b@another.example")), [Sign::FlaggedSite]);
+        let code = Message { body: Some(Body { qr_sites: vec!["trick.example".into()], ..Default::default() }), ..message("b@another.example") };
+        assert!(after(&[], &code).contains(&Sign::FlaggedSite));
+        assert_eq!(after(&[], &message("b@another.example")), []);
+        // A friend's account may be broken into, and may also just pass a link on.
+        for from in [FRIEND, "ok@shop.example", "c@trick.example"] {
+            assert_eq!(after(&[], &leads(from)), [Sign::FlaggedSiteTrusted], "{from}");
+        }
+        assert_eq!(after(&[], &Message { auth: Auth::Unclear, ..leads("c@trick.example") }), [Sign::FlaggedSite], "maybe not its own site");
+
+        // A site that a company she has a history with uses too is shared.
+        let news = |d: i64, unread| Message { unread, received_at: Utc::now() - Duration::days(d), ..leads("news@partner.example") };
+        let past = [news(1, true), news(5, false), news(20, false), news(40, false)];
+        assert_eq!(after(&past, &leads("b@another.example")), []);
+        assert_eq!(after(&past[..3], &leads("b@another.example")), [Sign::FlaggedSite], "no history yet");
+        let flagged = past.map(|m| Message { flag: Some(Flag::Scam), ..m });
+        assert_eq!(after(&flagged, &leads("b@another.example")), [Sign::FlaggedSite]);
+    }
+
+    #[test]
     fn a_sender_said_not_to_be_a_scam_is_still_checked_for_the_worst() {
         let from = "service@partner.example";
         let people = People { not_scam: BTreeSet::from([from.into()]), ..Default::default() };
@@ -1260,6 +1488,76 @@ mod tests {
         assert_eq!(links("<form action='https://f.example'><area href='//a.example'></form>"), [link("f.example", None)]);
         assert_eq!(links("<a href='https://a.example'>x<a href='https://b.example'>y</a>"), [link("a.example", None), link("b.example", None)]);
         assert_eq!(links("<!-- <a href='https://a.example'> --><a href='mailto:a@b.com'>a@b.com</a><a href='javascript:1'>x</a><a>y</a>"), []);
+    }
+
+    /// What `signs` finds after earlier mail from the same organization, unopened.
+    fn signs_after(html: &str, earlier: &[i64], change: fn(&mut Message)) -> Vec<Sign> {
+        let mut m = Message { body: Some(read_html(html)), ..message("notices@service.example") };
+        change(&mut m);
+        let before = earlier.iter().map(|days| Message { unread: true, received_at: m.received_at - Duration::days(*days), ..message("other@service.example") });
+        let all: Vec<_> = before.chain([m.clone()]).collect();
+        Known::new(&all, &people(), Utc::now()).signs(&m)
+    }
+
+    #[test]
+    fn a_link_to_the_senders_own_site_counts_less_after_earlier_mail() {
+        let notice = "<p>New comment on <a href='https://service.example/1'>www.shop.example</a></p>";
+        assert_eq!(signs_after(notice, &[40, 20, 5], |_| ()), [Sign::RewrittenLink]);
+        assert_eq!(signs_after(notice, &[], |_| ()), [Sign::MismatchedLink], "never wrote before");
+        assert_eq!(signs_after(notice, &[40, 5], |_| ()), [Sign::MismatchedLink], "too few");
+        assert_eq!(signs_after(notice, &[20, 10, 5], |_| ()), [Sign::MismatchedLink], "too recent");
+        assert_eq!(signs_after(notice, &[40, -1, -2], |_| ()), [Sign::MismatchedLink], "mail that came later says nothing");
+        assert_eq!(signs_after(notice, &[40, 20, 5], |m| m.auth = Auth::Unclear), [Sign::MismatchedLink], "not confirmed");
+        let elsewhere = notice.replace("service.example", "evil.example");
+        assert_eq!(signs_after(&elsewhere, &[40, 20, 5], |_| ()), [Sign::MismatchedLink], "not its own site");
+    }
+
+    #[test]
+    fn a_link_that_asks_for_something_never_counts_less() {
+        for html in [
+            "<a href='https://service.example/1'>Reset your password at www.bank.example</a>",
+            "<p>To review recent logins, go to <a href='https://service.example/1'>www.bank.example</a></p>",
+            "<a href='https://service.example/1'>https://www.bank.example/login</a>",
+            "<p>Log in to your facebook account: <a href='https://service.example/1'>www.facebook.com</a></p>",
+        ] {
+            assert_eq!(signs_after(html, &[40, 20, 5], |_| ()), [Sign::MismatchedLink], "{html}");
+        }
+        let apart = "<p>Please confirm your visit.</p><p>See <a href='https://service.example/1'>www.shop.example</a></p>";
+        assert_eq!(signs_after(apart, &[40, 20, 5], |_| ()), [Sign::RewrittenLink], "asked for elsewhere in the message");
+    }
+
+    #[test]
+    fn links_to_social_sites_are_no_sign() {
+        let footer = "<a href='https://www.facebook.com/shop'>www.shop.example</a> <a href='https://apps.apple.com/app'>Get our app at www.shop.example</a>";
+        assert_eq!(signs_in(footer, |_| ()), []);
+        let counted = "<a href='https://service.example/1'>facebook.com/service</a>";
+        assert_eq!(signs_after(counted, &[], |_| ()), [Sign::RewrittenLink], "through the sender's own site");
+        for posing in ["https://facebook.com.evil.example/", "https://l.facebook.com/l.php?u=evil.example", "https://evil.example/facebook.com"] {
+            assert!(signs_in(&format!("<a href='{posing}'>www.bank.example</a>"), |_| ()).contains(&Sign::MismatchedLink), "{posing}");
+        }
+    }
+
+    #[test]
+    fn asking_for_something_elsewhere_adds_to_an_unconfirmed_sender() {
+        let html = "<a href='https://evil.example/1'>Click here to reset your password</a>";
+        for auth in [Auth::Missing, Auth::Unclear] {
+            let mut m = Message { body: Some(read_html(html)), auth, ..message("a@stranger.example") };
+            assert_eq!(signs(&m), [Sign::ActionElsewhere], "{auth:?}");
+            m.auth = Auth::Pass;
+            assert_eq!(signs(&m), []);
+        }
+        for fine in ["https://stranger.example/1", "https://www.paypal.com/1", "https://whitfield.example/1"] {
+            assert_eq!(signs_in(&html.replace("https://evil.example/1", fine), |m| m.auth = Auth::Missing), [], "{fine}");
+        }
+        assert_eq!(signs_in("<a href='https://evil.example/1'>Click here for our news</a>", |m| m.auth = Auth::Missing), []);
+        assert_eq!(read_plain("Verify it here: https://evil.example/1\nNews: https://shop.example/").links.iter().map(|l| l.asks).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn sites_that_ask_for_something_are_checked_first() {
+        let html = "<a href='https://a.example'>News</a><a href='https://www.instagram.com/x'>Us</a><a href='https://z.example'>Sign in</a>";
+        let m = Message { body: Some(read_html(html)), ..message("a@stranger.example") };
+        assert_eq!(Known::new(&[], &people(), Utc::now()).unvouched_sites(&m), ["z.example", "a.example"]);
     }
 
     #[test]

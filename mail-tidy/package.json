@@ -6,7 +6,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "test": "cargo test --manifest-path core/Cargo.toml",
-    "test:scripts": "node --test scripts/get-engine.test.mjs bench/bench.test.mjs && node bench/check-cases.mjs",
+    "test:scripts": "node --test scripts/get-engine.test.mjs bench/bench.test.mjs android/scripts/check-manifest.test.mjs && node bench/check-cases.mjs",
     "sample": "cargo run --quiet --manifest-path core/Cargo.toml --example sample_report > ui/sample-report.js"
   },
   "devDependencies": { "@tauri-apps/cli": "^2" }

@@ -7,6 +7,7 @@
 use crate::accounts::{delete, Account, Store};
 use crate::filing::{Folders, Service};
 use crate::marks::message_key;
+use crate::problem::Problem;
 use crate::source::{Source, Sources};
 use crate::Message;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,14 +63,14 @@ impl Store {
 }
 
 /// A mail service that finds messages by their first ids.
-pub struct Followed<'a> {
-    service: &'a mut dyn Service,
+pub struct Followed<'a, S: Service + ?Sized> {
+    service: &'a mut S,
     store: &'a Store,
     account: &'a Account,
 }
 
-impl<'a> Followed<'a> {
-    pub fn new(service: &'a mut dyn Service, store: &'a Store, account: &'a Account) -> Self {
+impl<'a, S: Service + ?Sized> Followed<'a, S> {
+    pub fn new(service: &'a mut S, store: &'a Store, account: &'a Account) -> Self {
         Followed { service, store, account }
     }
 
@@ -78,18 +79,18 @@ impl<'a> Followed<'a> {
     }
 }
 
-impl Service for Followed<'_> {
-    fn folders(&mut self) -> Result<Folders, String> {
+impl<S: Service + ?Sized> Service for Followed<'_, S> {
+    fn folders(&mut self) -> Result<Folders, Problem> {
         self.service.folders()
     }
-    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, String> {
+    fn folders_of(&mut self, message: &str) -> Result<Vec<String>, Problem> {
         let now = self.now(message)?;
         self.service.folders_of(&now)
     }
-    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, String> {
+    fn make_folder(&mut self, folders: &Folders, parent: &str, name: &str) -> Result<String, Problem> {
         self.service.make_folder(folders, parent, name)
     }
-    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, String> {
+    fn relocate(&mut self, message: &str, add: &[String], remove: &[String]) -> Result<Option<String>, Problem> {
         let now = self.now(message)?;
         let new = self.service.relocate(&now, add, remove)?;
         if let Some(new) = &new {
@@ -99,9 +100,35 @@ impl Service for Followed<'_> {
         }
         Ok(new)
     }
-    fn set_read(&mut self, message: &str, read: bool) -> Result<(), String> {
+    fn set_read(&mut self, message: &str, read: bool) -> Result<(), Problem> {
         let now = self.now(message)?;
         self.service.set_read(&now, read)
+    }
+}
+
+#[cfg(feature = "phone")]
+impl<S: crate::phone::Changing + ?Sized> crate::phone::Changing for Followed<'_, S> {
+    fn set_star(&mut self, message: &str, on: bool) -> Result<(), Problem> {
+        let now = self.now(message)?;
+        self.service.set_star(&now, on)
+    }
+    fn one_folder_only(&self) -> bool {
+        self.service.one_folder_only()
+    }
+    fn make_archive(&mut self) -> Result<String, Problem> {
+        self.service.make_archive()
+    }
+}
+
+#[cfg(feature = "phone")]
+impl Store {
+    /// The first ids of the messages the app moved, by the ones they have now.
+    pub fn first_ids(&self, account: &Account) -> Result<HashMap<String, String>, String> {
+        Ok(self.moved_in(account)?.into_iter().map(|(first, now)| (now, first)).collect())
+    }
+    /// The id a message has at the service, given its first one.
+    pub fn id_now(&self, account: &Account, message: &str) -> Result<String, String> {
+        Ok(self.moved_in(account)?.remove(message).unwrap_or_else(|| message.to_string()))
     }
 }
 

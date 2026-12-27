@@ -8,14 +8,12 @@
 //! docs/ROADMAP.md, and `describe` shows whether it still does.
 
 use crate::carddav;
-use crate::imap::{self, Question, Reader, Trouble};
+use crate::imap::mail::{checks, data, entry, every_folder, is_header, parse, place, recipients, Entry, Folder, Role};
+use crate::imap::{self, Login, Question, Reader, Trouble};
 use crate::phishing;
-use crate::qr::{Allowance, Picture, MAX_PICTURE_BYTES};
-use crate::source::{unseen_text, visible_text, Source, Sources};
+use crate::qr::Allowance;
+use crate::source::{Source, Sources};
 use crate::*;
-use async_imap::imap_proto::{AttributeValue, BodyStructure, MailboxDatum, MessageSection, NameAttribute, Response, SectionPath};
-use mail_parser::{Message as Parsed, MessageParser};
-use sha2::{Digest, Sha256};
 
 mod change;
 pub use change::Changer;
@@ -28,16 +26,6 @@ const MAX_TRASH: usize = 5_000;
 const MAX_SPAM: usize = 500;
 /// Keeps each command short, and each answer small enough to show progress.
 const PAGE: usize = 200;
-/// Enough for the first lines when a message starts with plain text, as most do.
-const START_BYTES: usize = 2 * 1024;
-/// For messages that start with a long description of how they look.
-const LONGER_START_BYTES: usize = 32 * 1024;
-/// Text can take twice its size on the way.
-const TEXT_BYTES: usize = 2 * phishing::MAX_BODY_BYTES;
-const HEADER_BYTES: usize = 256 * 1024;
-/// A message has one or two. The rest would only cost time.
-const MAX_TEXTS: usize = 10;
-const MAX_ATTACHMENTS: usize = 100;
 /// How often a check goes on after the connection was cut.
 const MAX_LOST: usize = 3;
 /// For `describe`.
@@ -62,73 +50,15 @@ pub struct Client {
     open: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    Inbox,
-    Archive,
-    Sent,
-    Drafts,
-    Trash,
-    Spam,
-    /// One of the person's own.
-    Other,
-}
-
-#[derive(Clone, Debug)]
-struct Folder {
-    /// As iCloud sends it. `imap::readable` makes it fit to show.
-    name: String,
-    role: Role,
-    /// What stands between a folder's name and that of one inside it.
-    divider: Option<String>,
-    /// False for one that only holds other folders.
-    opens: bool,
-}
-
-/// A message as the first pass over its folder shows it.
-#[derive(Clone, Debug)]
-struct Entry {
-    /// Which of the folders it is in.
-    folder: usize,
-    /// Tells whether the folder still numbers its messages the same way.
-    validity: u32,
-    uid: u32,
-    received_at: DateTime<Utc>,
-    unread: bool,
-    pinned: bool,
-    answered: bool,
-    /// Marked for deletion, though it is still in its folder.
-    deleted: bool,
-}
-
-/// What a message holds, before the rules reduce it to a `Body`.
-#[derive(Default)]
-struct Contents {
-    html: String,
-    plain: String,
-    attachments: Vec<String>,
-    pictures: Vec<Picture>,
-}
-
-/// One part of a message, as its structure lists it.
-#[derive(Clone, Debug)]
-struct Part {
-    number: String,
-    kind: String,
-    attached: bool,
-    size: u64,
+/// Signs in for the phone app: the address, how to sign in again, and the connection.
+#[cfg(feature = "phone")]
+pub(crate) fn sign_in(address: &str, password: &str) -> Result<(String, Login, Reader), String> {
+    let client = Client::connect(address, password)?;
+    Ok((client.address.clone(), client.login(), client.reader))
 }
 
 fn explain(trouble: Trouble) -> String {
-    match trouble {
-        Trouble::SignIn => "iCloud didn't accept the address or the password. Use an app-specific password, not the one for your Apple Account. If you changed your Apple Account password, make a new one. If this address is an extra one, an alias, type your main iCloud address.",
-        Trouble::Refused => "iCloud didn't answer a request to read mail. Try again in a few minutes.",
-        Trouble::Lost => "Couldn't reach iCloud, or it took too long to answer. Check the internet connection, then try again.",
-        Trouble::Unreadable => "iCloud sent an answer this app couldn't read.",
-        #[cfg(target_os = "android")]
-        Trouble::Unsupported => "This version can't connect to iCloud Mail on a phone.",
-    }
-    .into()
+    imap::Words::of(Provider::ICloud).explain(trouble)
 }
 
 /// The address if it is one of iCloud's own.
@@ -160,9 +90,14 @@ impl Client {
         Ok(Client { servers, address, user, password, reader, open: None })
     }
 
+    fn login(&self) -> Login {
+        let Servers { mail, port, .. } = &self.servers;
+        Login { host: mail.clone(), port: *port, user: self.user.clone(), password: self.password.clone(), words: imap::Words::of(Provider::ICloud) }
+    }
+
     fn reconnect(&mut self) -> Result<(), Trouble> {
         self.open = None;
-        self.reader = Reader::connect(&self.servers.mail, self.servers.port, &self.user, &self.password)?;
+        self.reader = self.login().connect()?;
         Ok(())
     }
 
@@ -312,23 +247,8 @@ impl Client {
                 progress("Reading your mail", done, all.len());
                 done += some.len();
                 self.go_to(&folder.name).map_err(explain)?;
-                let mut unclear = Vec::new();
-                for (most, last) in [(START_BYTES, false), (LONGER_START_BYTES, true)] {
-                    let wanted = if last { std::mem::take(&mut unclear) } else { some.to_vec() };
-                    if wanted.is_empty() {
-                        continue;
-                    }
-                    let ask = self.reader.ask(Question::Summaries(&wanted, most), |part| {
-                        let Some(entry) = uid(part).and_then(|uid| entries.get(&uid)) else { return };
-                        let (Some(header), start) = (data(part, is_header), data(part, is_text)) else { return };
-                        let Some((message, has_words)) = message(folder, entry, header, start.unwrap_or_default()) else { return };
-                        if !has_words && start.is_some_and(|s| s.len() >= most) {
-                            unclear.push(entry.uid);
-                        }
-                        found.insert((i, entry.uid), message);
-                    });
-                    ask.map_err(explain)?;
-                }
+                let answered = self.reader.summaries(Provider::ICloud, folder, &entries, some).map_err(explain)?;
+                found.extend(answered.into_iter().map(|(uid, message)| ((i, uid), message)));
             }
         }
         Ok(all.iter().filter_map(|e| found.remove(&(e.folder, e.uid))).collect())
@@ -345,12 +265,12 @@ impl Client {
         for (i, id) in ids.iter().enumerate() {
             progress("Checking for scams", i, ids.len());
             let Some((folder, _, uid)) = place(folders, id) else { continue };
-            let read = self.go_to(&folder.name).and_then(|()| self.contents(uid));
+            let read = self.go_to(&folder.name).and_then(|()| self.reader.contents(uid));
             match read {
                 Ok(Some(contents)) => {
-                    let mut body = phishing::read_body(&contents.html, &contents.plain, contents.attachments.iter().map(String::as_str));
+                    let mut body = phishing::read_body(&contents.html, &contents.plain, contents.attachments());
                     if strangers.contains(id) {
-                        body.qr_sites = allowance.read(&contents.pictures, |p| self.picture(uid, p)).sites;
+                        body.qr_sites = allowance.read(&contents.pictures, |p| self.reader.picture(uid, p)).sites;
                     }
                     found.insert(id.clone(), body);
                 }
@@ -364,92 +284,6 @@ impl Client {
             }
         }
         phishing::Bodies { downloaded: found.len(), found, pictures: allowance.count }
-    }
-
-    /// The text and the names of the attachments of a message in the open folder.
-    /// None if it is gone. No attachment is downloaded.
-    fn contents(&mut self, uid: u32) -> Result<Option<Contents>, Trouble> {
-        let mut parts = None;
-        self.reader.ask(Question::Structure(uid), |answer| {
-            let Response::Fetch(_, values) = answer else { return };
-            let structure = values.iter().find_map(|v| if let AttributeValue::BodyStructure(s) = v { Some(s) } else { None });
-            parts = structure.map(|s| {
-                let mut found = Vec::new();
-                list_parts(s, "", &mut found);
-                found
-            });
-        })?;
-        let Some(parts) = parts else { return Ok(None) };
-        let is_text = |p: &&Part| !p.attached && matches!(p.kind.as_str(), "text/html" | "text/plain");
-        let (texts, others): (Vec<&Part>, Vec<&Part>) = parts.iter().partition(is_text);
-        let (texts, others) = (&texts[..texts.len().min(MAX_TEXTS)], &others[..others.len().min(MAX_ATTACHMENTS)]);
-        let headers = self.part_headers(uid, &texts.iter().chain(others).map(|p| p.number.clone()).collect::<Vec<_>>())?;
-
-        let mut contents = Contents::default();
-        for part in texts {
-            let so_far = if part.kind == "text/html" { &mut contents.html } else { &mut contents.plain };
-            if so_far.len() >= phishing::MAX_BODY_BYTES {
-                continue;
-            }
-            let (Some(header), Some(encoded)) = (headers.get(&part.number), self.download(uid, &part.number, TEXT_BYTES)?) else { continue };
-            let raw = [header.as_slice(), &encoded].concat();
-            so_far.push_str(&parse(&raw).and_then(|p| p.root_part().text().map(String::from)).unwrap_or_default());
-            so_far.push('\n');
-        }
-        for part in others {
-            let name = headers.get(&part.number).and_then(|h| parse(h)?.root_part().attachment_name().map(String::from)).unwrap_or_default();
-            contents.pictures.extend(Picture::new(&part.kind, &name, &part.number, part.size));
-            if !name.is_empty() {
-                contents.attachments.push(name);
-            }
-        }
-        Ok(Some(contents))
-    }
-
-    /// The headers of some parts, by number. They name a part and say how it is encoded.
-    fn part_headers(&mut self, uid: u32, numbers: &[String]) -> Result<HashMap<String, Vec<u8>>, Trouble> {
-        let mut found = HashMap::new();
-        if !numbers.is_empty() {
-            self.reader.ask(Question::PartHeaders(uid, numbers), |answer| {
-                let Response::Fetch(_, values) = answer else { return };
-                for value in values {
-                    if let AttributeValue::BodySection { section: Some(SectionPath::Part(path, Some(MessageSection::Mime))), data: Some(data), .. } = value {
-                        found.insert(numbered(path), data.to_vec());
-                    }
-                }
-            })?;
-        }
-        // The only part of a message without others has no headers of its own, so
-        // services differ in what they send. The message's say the same.
-        if let [only] = numbers {
-            if only == "1" && found.get(only).is_none_or(|h| h.trim_ascii().is_empty()) {
-                found.extend(self.header(uid)?.map(|h| (only.clone(), h)));
-            }
-        }
-        Ok(found)
-    }
-
-    /// The whole header of a message in the open folder.
-    fn header(&mut self, uid: u32) -> Result<Option<Vec<u8>>, Trouble> {
-        self.section(Question::Header(uid, HEADER_BYTES), is_header)
-    }
-
-    /// The first `most` bytes of a part, as it was sent.
-    fn download(&mut self, uid: u32, number: &str, most: usize) -> Result<Option<Vec<u8>>, Trouble> {
-        self.section(Question::Part(uid, number, most), |s| matches!(s, SectionPath::Part(_, None)))
-    }
-
-    fn section(&mut self, question: Question, wanted: impl Fn(&SectionPath) -> bool) -> Result<Option<Vec<u8>>, Trouble> {
-        let mut found = None;
-        self.reader.ask(question, |answer| found = found.take().or_else(|| data(answer, &wanted).map(<[u8]>::to_vec)))?;
-        Ok(found)
-    }
-
-    fn picture(&mut self, uid: u32, picture: &Picture) -> Option<Vec<u8>> {
-        let mut raw = self.part_headers(uid, std::slice::from_ref(&picture.id)).ok()?.remove(&picture.id)?;
-        // Base64 takes a third more, and has line breaks.
-        raw.extend(self.download(uid, &picture.id, MAX_PICTURE_BYTES * 3 / 2).ok()??);
-        Some(parse(&raw)?.root_part().decoded().into_owned())
     }
 
     /// What iCloud does that this code relies on, without anything about the
@@ -500,113 +334,12 @@ impl Client {
             return Ok(None);
         }
         self.open = Some(folder.name.clone());
-        let (Some(header), Some(contents)) = (self.header(uid)?, self.contents(uid)?) else { return Ok(None) };
+        let (Some(header), Some(contents)) = (self.reader.header(uid)?, self.reader.contents(uid)?) else { return Ok(None) };
         let Some(parsed) = parse(&header) else { return Ok(None) };
         let headers: Vec<_> = parsed.root_part().headers().iter().map(|h| (h.raw_name().to_string(), String::from_utf8_lossy(h.raw_value()).into_owned())).collect();
         let source = Source::new(headers.iter().map(|(name, value)| (name.as_str(), value.as_str())), &contents.html, &contents.plain);
-        Ok(Some(source.with_attachments(contents.attachments.iter().map(String::as_str))))
+        Ok(Some(source.with_attachments(contents.attachments())))
     }
-}
-
-fn every_folder(reader: &mut Reader) -> Result<Vec<Folder>, Trouble> {
-    let mut found = Vec::new();
-    reader.ask(Question::Folders, |part| {
-        if let Response::MailboxData(MailboxDatum::List(list)) = part {
-            // The library leaves these as they were sent.
-            let plain = |sent: &str| sent.replace("\\\"", "\"").replace(r"\\", r"\");
-            let name = plain(&list.name);
-            found.push(Folder {
-                role: role(&name, &list.name_attributes),
-                name,
-                divider: list.delimiter.as_deref().map(plain).filter(|d| !d.is_empty()),
-                opens: !list.name_attributes.contains(&NameAttribute::NoSelect),
-            });
-        }
-    })?;
-    Ok(found)
-}
-
-fn parse(raw: &[u8]) -> Option<Parsed<'_>> {
-    MessageParser::new().parse(raw)
-}
-
-/// iCloud doesn't mark which folder is which, so the names it gives them count
-/// too. A folder of the person's own inside another one never has these names.
-fn role(name: &str, marks: &[NameAttribute]) -> Role {
-    let marked = marks.iter().find_map(|mark| match mark {
-        NameAttribute::Archive => Some(Role::Archive),
-        NameAttribute::Sent => Some(Role::Sent),
-        NameAttribute::Drafts => Some(Role::Drafts),
-        NameAttribute::Trash => Some(Role::Trash),
-        NameAttribute::Junk => Some(Role::Spam),
-        _ => None,
-    });
-    marked.unwrap_or(match name {
-        "INBOX" => Role::Inbox,
-        "Archive" => Role::Archive,
-        "Sent Messages" => Role::Sent,
-        "Drafts" => Role::Drafts,
-        "Deleted Messages" => Role::Trash,
-        "Junk" => Role::Spam,
-        _ => Role::Other,
-    })
-}
-
-fn entry(part: &Response, folder: usize, validity: u32) -> Option<Entry> {
-    let Response::Fetch(_, values) = part else { return None };
-    let (mut date, mut flags) = (None, None);
-    for value in values {
-        match value {
-            AttributeValue::InternalDate(text) => date = DateTime::parse_from_str(text.trim(), "%d-%b-%Y %H:%M:%S %z").ok(),
-            AttributeValue::Flags(all) => flags = Some(all),
-            _ => {}
-        }
-    }
-    let flags = flags?;
-    let has = |flag: &str| flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
-    Some(Entry {
-        folder,
-        validity,
-        uid: uid(part)?,
-        received_at: date?.to_utc(),
-        unread: !has("\\Seen"),
-        pinned: has("\\Flagged"),
-        answered: has("\\Answered"),
-        deleted: has("\\Deleted"),
-    })
-}
-
-fn uid(part: &Response) -> Option<u32> {
-    let Response::Fetch(_, values) = part else { return None };
-    values.iter().find_map(|v| if let AttributeValue::Uid(uid) = v { Some(*uid) } else { None })
-}
-
-/// The first section of the kind that is wanted.
-fn data<'a>(part: &'a Response, wanted: impl Fn(&SectionPath) -> bool) -> Option<&'a [u8]> {
-    let Response::Fetch(_, values) = part else { return None };
-    values.iter().find_map(|v| match v {
-        AttributeValue::BodySection { section: Some(section), data, .. } if wanted(section) => data.as_deref(),
-        _ => None,
-    })
-}
-fn is_header(section: &SectionPath) -> bool {
-    *section == SectionPath::Full(MessageSection::Header)
-}
-fn is_text(section: &SectionPath) -> bool {
-    *section == SectionPath::Full(MessageSection::Text)
-}
-
-fn recipients(header: &[u8]) -> Vec<String> {
-    let Some(parsed) = parse(header) else { return Vec::new() };
-    let lists = parsed.root_part().headers();
-    let all = lists.iter().filter_map(|h| h.value().as_address()).flat_map(|list| list.mailboxes().filter_map(|m| m.address().map(|a| a.trim().to_lowercase())).collect::<Vec<_>>());
-    all.filter(|a| a.contains('@')).collect()
-}
-
-/// The headers that `phishing::read_icloud_auth` goes by, from the top.
-fn checks<'a>(parsed: &'a Parsed) -> Vec<(&'a str, String)> {
-    let wanted = |name: &str| ["Authentication-Results", "Received"].iter().any(|w| w.eq_ignore_ascii_case(name));
-    parsed.root_part().headers().iter().filter(|h| wanted(h.raw_name())).map(|h| (h.raw_name(), String::from_utf8_lossy(h.raw_value()).into_owned())).collect()
 }
 
 /// Who added each header, from the top, with nothing that a sender wrote.
@@ -624,90 +357,6 @@ fn check_order(checks: &[(&str, String)]) -> String {
         .collect();
     names.dedup();
     if names.is_empty() { "none".into() } else { names.join(", ") }
-}
-
-/// The message, and whether the start of its text had any words to show.
-fn message(folder: &Folder, entry: &Entry, header: &[u8], start: &[u8]) -> Option<(Message, bool)> {
-    let raw = [header, start].concat();
-    let parsed = parse(&raw)?;
-    let root = parsed.root();
-    let from = root.from().and_then(|list| list.first());
-    let name = from.and_then(|f| f.name()).unwrap_or("");
-    let from_email = from.and_then(|f| f.address()).unwrap_or("").trim().to_lowercase();
-    let subject = root.subject().unwrap_or("");
-    let first = root.text_body().next();
-    let is_html = first.is_some_and(|part| part.is_content_type("text", "html"));
-    let text = first.and_then(|part| part.text()).unwrap_or_default();
-    // Advertisers often hide the padding from people too.
-    let (preview, hidden) = if is_html { (visible_text(&text), unseen_text(&text)) } else { (text.into_owned(), String::new()) };
-    let has = |header: &str| root.root_part().headers().iter().any(|h| h.raw_name().eq_ignore_ascii_case(header));
-    let can_unsubscribe = has("List-Unsubscribe");
-    let message = Message {
-        id: id(&folder.name, entry.validity, entry.uid),
-        from_name: clean_text(name, MAX_NAME),
-        subject: clean_text(subject, MAX_SUBJECT),
-        preview: clean_text(&preview, MAX_PREVIEW),
-        received_at: entry.received_at,
-        unread: entry.unread,
-        pinned: entry.pinned,
-        answered: entry.answered,
-        trashed: folder.role == Role::Trash || entry.deleted,
-        spam: folder.role == Role::Spam && !entry.deleted,
-        filed: folder.role == Role::Other && !entry.deleted,
-        padded: has_padding(&preview) || has_padding(&hidden),
-        bulk: can_unsubscribe || has("List-Id"),
-        can_unsubscribe,
-        auth: phishing::read_icloud_auth(checks(&parsed).iter().map(|(name, value)| (*name, value.as_str())), &from_email),
-        reply_to: clean_address(root.reply_to().and_then(|list| list.first()).and_then(|m| m.address()).unwrap_or("")),
-        hidden_text: has_hidden_text(name) || has_hidden_text(subject),
-        from_email,
-        ..Default::default()
-    };
-    let has_words = !message.preview.is_empty();
-    Some((message, has_words))
-}
-
-/// Names a message by its folder, what the folder's numbers mean, and its number.
-/// The folder's name is only hashed, because an id has to be plain letters and digits.
-fn id(folder: &str, validity: u32, uid: u32) -> String {
-    format!("{}-{validity}-{uid}", folder_key(folder))
-}
-
-fn folder_key(name: &str) -> String {
-    Sha256::digest(name).iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-/// Where the message with this id is.
-fn place<'a>(folders: &'a [Folder], id: &str) -> Option<(&'a Folder, u32, u32)> {
-    let mut pieces = id.split('-');
-    let (key, validity, uid) = (pieces.next()?, pieces.next()?.parse().ok()?, pieces.next()?.parse().ok()?);
-    Some((folders.iter().find(|f| folder_key(&f.name) == key)?, validity, uid))
-}
-
-fn numbered(path: &[u32]) -> String {
-    path.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
-}
-
-/// Every part that isn't only a container, in order. `imap.rs` limits how deep
-/// they go. A message inside the message counts as one attachment.
-fn list_parts(structure: &BodyStructure, at: &str, found: &mut Vec<Part>) {
-    let (common, size) = match structure {
-        BodyStructure::Multipart { bodies, .. } => {
-            for (i, body) in bodies.iter().enumerate() {
-                let number = if at.is_empty() { format!("{}", i + 1) } else { format!("{at}.{}", i + 1) };
-                list_parts(body, &number, found);
-            }
-            return;
-        }
-        BodyStructure::Basic { common, other, .. } | BodyStructure::Text { common, other, .. } | BodyStructure::Message { common, other, .. } => (common, other.octets),
-    };
-    found.push(Part {
-        number: if at.is_empty() { "1".into() } else { at.into() },
-        kind: format!("{}/{}", common.ty.ty, common.ty.subtype).to_lowercase(),
-        attached: common.disposition.as_ref().is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment")),
-        // Nearly every attachment is sent as base64, and limits are for what comes out of it.
-        size: u64::from(size) * 3 / 4,
-    });
 }
 
 #[cfg(test)]
@@ -1016,9 +665,10 @@ pub(crate) mod tests {
 
     /// Signs in to the test mail server, past this app's own code. What comes back
     /// sends a command and returns its answer, without the final line.
-    pub(super) fn real_mail_server(user: &str) -> impl FnMut(&str) -> String {
+    pub(crate) fn real_mail_server(user: &str) -> impl FnMut(&str) -> String {
         use std::io::{BufRead, BufReader, Write};
         let mut out = std::net::TcpStream::connect(("127.0.0.1", REAL_PORT)).expect("the test mail server isn't running");
+        out.set_nodelay(true).unwrap();
         let mut lines = BufReader::new(out.try_clone().unwrap()).lines();
         lines.next().unwrap().unwrap();
         let mut say = move |command: &str| {

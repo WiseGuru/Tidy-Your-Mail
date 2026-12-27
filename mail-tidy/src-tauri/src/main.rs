@@ -8,11 +8,12 @@ use accounts::{ICloudSignIn, SignIn};
 use chrono::{DateTime, Local, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::engine;
+use mail_tidy_core::flags::Flag;
 use mail_tidy_core::filing::{self, FolderChoice, Layout, Place, Service};
 use mail_tidy_core::moved::Followed;
 use mail_tidy_core::overview::{self, Overview};
 use mail_tidy_core::review::{Change, Choice};
-use mail_tidy_core::{gmail, google, icloud, jmap, marks::Mark, urlscan, Provider};
+use mail_tidy_core::{gmail, google, icloud, jmap, marks::Mark, problem::Problem, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,7 +58,7 @@ impl Changers {
 
     /// Does one thing in the mail service, if the person allowed changes there. A
     /// connection that failed isn't used again.
-    fn with<T>(&self, store: &Store, account: &Account, work: impl FnOnce(&mut dyn Service) -> Result<T, String>) -> Result<T, String> {
+    fn with<T>(&self, store: &Store, account: &Account, work: impl FnOnce(&mut dyn Service) -> Result<T, Problem>) -> Result<T, String> {
         if !store.filing(account)?.allowed {
             return Err("The app isn't allowed to change this account's mail. Allow it in Settings.".into());
         }
@@ -98,8 +99,11 @@ struct ListedMessage {
     sender: String,
     /// What the person may say about it.
     can_mark: bool,
-    can_clear: bool,
+    can_say_real: bool,
     clears_sender: bool,
+    scam_covers_sender: bool,
+    flag_covers_sender: bool,
+    scam_sites: Vec<String>,
     cleared: bool,
     can_say_not_spam: bool,
     can_set_aside: bool,
@@ -129,8 +133,11 @@ impl Listed {
                     web_address: item.web_address.clone()?,
                     sender: item.from_email.clone(),
                     can_mark: item.can_mark,
-                    can_clear: item.can_clear,
+                    can_say_real: item.can_say_real,
                     clears_sender: item.clears_sender,
+                    scam_covers_sender: item.scam_covers_sender,
+                    flag_covers_sender: item.flag_covers_sender,
+                    scam_sites: item.scam_sites.clone(),
                     cleared: item.cleared,
                     can_say_not_spam: item.can_say_not_spam,
                     can_set_aside: item.can_set_aside,
@@ -145,12 +152,16 @@ impl Listed {
 }
 
 impl Listed {
-    /// The sender of a listed message, and whether clearing it covers them too, if
-    /// the window offered what is being asked for.
-    fn sender_if(&self, account: &str, id: &str, offered: impl Fn(&ListedMessage) -> bool) -> Result<(String, bool), String> {
+    /// What `get` finds in a listed message. None from it means that the window
+    /// didn't offer what is being asked for.
+    fn about<T>(&self, account: &str, id: &str, get: impl FnOnce(&ListedMessage) -> Option<T>) -> Result<T, String> {
         let listed = self.lock();
-        let message = listed.get(&(account.to_string(), id.to_string())).filter(|m| offered(m)).ok_or(NOT_LISTED)?;
-        Ok((message.sender.clone(), message.clears_sender))
+        Ok(listed.get(&(account.to_string(), id.to_string())).and_then(get).ok_or(NOT_LISTED)?)
+    }
+
+    /// The sender of a listed message, if the window offered what is being asked for.
+    fn sender_if(&self, account: &str, id: &str, offered: impl Fn(&ListedMessage) -> bool) -> Result<String, String> {
+        self.about(account, id, |m| offered(m).then(|| m.sender.clone()))
     }
 }
 
@@ -298,39 +309,90 @@ fn open_message(listed: State<Listed>, account: String, id: String) -> Result<()
 #[tauri::command]
 async fn mark_known(app: AppHandle, account: String, id: String) -> Result<(), String> {
     background(move || {
-        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_mark)?;
-        store(&app)?.mark_sender(Mark::Known, &sender)
+        let sender = app.state::<Listed>().sender_if(&account, &id, |m| m.can_mark)?;
+        let store = store(&app)?;
+        store.mark_sender(Mark::Known, &sender)?;
+        store.forget_flags_on(&account, &id, Some(&sender))
     })
     .await
 }
 
-/// Never lists this sender as spam again.
+/// Says that a message is real, against what the app or an earlier flag says. For
+/// one that looks like spam, its sender is never listed as spam again. For any
+/// other, it is no longer doubted, nor is its sender where that is safe.
 #[tauri::command]
-async fn mark_not_spam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+async fn mark_real(app: AppHandle, account: String, id: String) -> Result<(), String> {
     background(move || {
-        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_say_not_spam)?;
-        store(&app)?.mark_sender(Mark::NotSpam, &sender)
+        let (sender, from_spam, clears_sender) = app.state::<Listed>().about(&account, &id, |m| {
+            (m.can_say_not_spam || m.can_say_real).then(|| (m.sender.clone(), m.can_say_not_spam, m.clears_sender))
+        })?;
+        let store = store(&app)?;
+        let covered = (from_spam || clears_sender).then_some(sender.as_str());
+        if from_spam {
+            store.mark_sender(Mark::NotSpam, &sender)?;
+        } else {
+            store.mark_not_scam(&account, &id, covered)?;
+        }
+        store.forget_flags_on(&account, &id, covered)
     })
     .await
 }
 
-/// Takes a message off the possible scams, and its sender too where that is safe.
+/// What a flag counts for besides its message.
+#[derive(Serialize)]
+struct Covered {
+    /// Later mail from its sender.
+    sender: bool,
+    /// Other mail that leads to these.
+    sites: Vec<String>,
+}
+
+/// Flags a listed message.
 #[tauri::command]
-async fn mark_not_scam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+async fn flag_message(app: AppHandle, account: String, id: String, flag: Flag) -> Result<Covered, String> {
     background(move || {
-        let (sender, clears_sender) = app.state::<Listed>().sender_if(&account, &id, |m| m.can_clear)?;
-        store(&app)?.mark_not_scam(&account, &id, clears_sender.then_some(sender.as_str()))
+        let is_scam = flag == Flag::Scam;
+        let (sender, sites) = app.state::<Listed>().about(&account, &id, |m| {
+            let covered = if is_scam { m.scam_covers_sender } else { m.flag_covers_sender };
+            Some((covered.then(|| m.sender.clone()), if is_scam { m.scam_sites.clone() } else { Vec::new() }))
+        })?;
+        let store = store(&app)?;
+        if is_scam {
+            store.flag_scam(&account, &id, sender.as_deref(), &sites)?;
+        } else {
+            store.flag(&account, &id, flag, sender.as_deref())?;
+        }
+        Ok(Covered { sender: sender.is_some(), sites })
     })
     .await
 }
 
+/// Takes a site from the window, since it can only remove one.
 #[tauri::command]
-async fn unmark_not_scam(app: AppHandle, account: String, id: String) -> Result<(), String> {
+async fn unflag_site(app: AppHandle, site: String) -> Result<(), String> {
+    background(move || store(&app)?.unflag_site(&site)).await
+}
+
+/// Takes back the last thing said about a message: its flag, or else that it is real.
+/// A flagged message may be in no list any more, and this can only remove a flag, so
+/// for that it doesn't have to be listed.
+#[tauri::command]
+async fn remove_flag(app: AppHandle, account: String, id: String) -> Result<(), String> {
     background(move || {
-        let (sender, _) = app.state::<Listed>().sender_if(&account, &id, |m| m.cleared)?;
-        store(&app)?.unmark_not_scam(&account, &id, &sender)
+        let store = store(&app)?;
+        if store.unflag(&account, &id)? {
+            return Ok(());
+        }
+        let sender = app.state::<Listed>().sender_if(&account, &id, |m| m.cleared)?;
+        store.unmark_not_scam(&account, &id, &sender)
     })
     .await
+}
+
+/// Takes an address from the window, since it can only remove a flag.
+#[tauri::command]
+async fn unflag_sender(app: AppHandle, email: String) -> Result<(), String> {
+    background(move || store(&app)?.unflag_sender(&email)).await
 }
 
 /// Says she is done with a listed message, wants it tomorrow, or wants it back.
@@ -615,9 +677,11 @@ fn main() {
             cancel_sign_in,
             open_message,
             mark_known,
-            mark_not_spam,
-            mark_not_scam,
-            unmark_not_scam,
+            mark_real,
+            flag_message,
+            remove_flag,
+            unflag_sender,
+            unflag_site,
             unmark_sender,
             set_aside,
             file_message,

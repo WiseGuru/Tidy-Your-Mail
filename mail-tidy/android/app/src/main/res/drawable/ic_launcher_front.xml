@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The desktop's logo: letters in an open envelope. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#7FB2D8"
+        android:pathData="M37,34h34v14h-34z" />
+    <path
+        android:fillColor="#B9D6EA"
+        android:pathData="M34,39h40v14h-40z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31,45h46v26a3,3 0,0 1,-3 3h-40a3,3 0,0 1,-3 -3z" />
+    <path
+        android:pathData="M32,46l22,15l22,-15"
+        android:strokeWidth="2.5"
+        android:strokeColor="#17517E" />
+</vector>

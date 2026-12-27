@@ -89,6 +89,11 @@ impl Lists {
         }
         mailbox.notices.extend(self.notices.iter().cloned());
     }
+
+    #[cfg(feature = "phone")]
+    pub fn notices(&self) -> &[String] {
+        &self.notices
+    }
 }
 
 fn missing(source: &Source, why: &str) -> String {
@@ -104,11 +109,7 @@ fn names(m: &Message) -> Vec<String> {
 /// The host and each name above it that somebody registered: a listed site's
 /// subdomains are just as bad. Nothing for a site that a list can't fairly name whole.
 fn comparable(host: &str) -> Vec<String> {
-    let Some(domain) = registered(host).filter(|_| is_public_name(host)) else { return Vec::new() };
-    let shared = [PAGE_HOSTS, PERSONAL_PROVIDERS, SHORTENERS].iter().any(|all| all.contains(&domain));
-    if shared || is_link_checker(host) || is_short_link(host) || is_theirs(host) {
-        return Vec::new();
-    }
+    let Some(domain) = registered(host).filter(|_| is_public_name(host) && !is_shared_or_known(host)) else { return Vec::new() };
     let mut names = vec![host.to_string()];
     let mut rest = host;
     while rest != domain {
@@ -117,6 +118,12 @@ fn comparable(host: &str) -> Vec<String> {
         rest = above;
     }
     names
+}
+
+/// Whether many people have pages, addresses or links there, or a known company has it.
+pub(crate) fn is_shared_or_known(host: &str) -> bool {
+    let shared = |domain| [PAGE_HOSTS, PERSONAL_PROVIDERS, SHORTENERS].iter().any(|all| all.contains(&domain));
+    registered(host).is_some_and(shared) || is_link_checker(host) || is_short_link(host) || is_theirs(host)
 }
 
 fn download(address: &str) -> Result<String, String> {
@@ -185,6 +192,22 @@ impl Store {
     }
 }
 
+#[cfg(feature = "phone")]
+impl Store {
+    /// Only what was downloaded earlier: both lists together are about 14 MB, which
+    /// a phone shouldn't spend from someone's mobile data.
+    pub fn saved_bad_sites(&self) -> Lists {
+        let mut lists = Lists::default();
+        for source in &SOURCES {
+            match fs::read_to_string(self.file(source.file)) {
+                Ok(sites) => lists.all.push(List { says: source.says, sites }),
+                Err(_) => lists.notices.push(missing(source, "It is downloaded once the phone is on Wi-Fi.")),
+            }
+        }
+        lists
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,7 +221,7 @@ mod tests {
     }
     fn message(from: &str, link: &str, code: &str) -> Message {
         let hosts = |host: &str| Some(host.to_string()).filter(|h| !h.is_empty());
-        let body = Body { links: hosts(link).map(|host| Link { host, shown: None }).into_iter().collect(), qr_sites: hosts(code).into_iter().collect(), ..Default::default() };
+        let body = Body { links: hosts(link).map(|host| Link { host, shown: None, asks: false }).into_iter().collect(), qr_sites: hosts(code).into_iter().collect(), ..Default::default() };
         Message { from_email: from.into(), body: Some(body), ..Default::default() }
     }
     fn compared(lists: &Lists, m: Message) -> Option<ListedSite> {
