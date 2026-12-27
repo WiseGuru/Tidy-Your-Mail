@@ -12,7 +12,7 @@ Update this when a test layer, a check or a known Linux problem changes.
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
 | Phone tests, `android/` | Names of attachments, numbers of links, code style, Android's own checks, and what the manifest may ask for | No |
 | Keyring test | Every sign-in of an account, the URLScan key and an AI key can be saved, replaced and removed. On a Mac, also that they share one Keychain entry and that entries from earlier versions are moved into it | No |
-| Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, no two functions of the window share a name, and the AI benchmark scores correctly | No |
+| Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, no two functions of the window share a name, a release needs one version everywhere and a signed download for each kind of app, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window. With `saved`, how the rules sort everything the app last read | Yes, prints counts only |
 | [Contact check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | Contacts can be read from the real service, and how many secrets the rules find | Yes, prints counts only |
@@ -261,6 +261,24 @@ The phone app, on a phone with real accounts. Use messages that don't matter:
 - Turn the phone, use the largest text size, and try TalkBack on the inbox and on a message.
 - Disconnect removes the account, and signing in again starts from nothing.
 
+### Releasing a version
+
+1. Set the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `core/Cargo.toml`, then run `npm install --package-lock-only` and `cargo update -w` in `core/` and `src-tauri/`. `node scripts/check-release.mjs tag v0.4.0` names what was missed.
+2. Merge to `main`, then push a tag such as `v0.4.0` from there. [The workflow](../.github/workflows/release.yml) tests, waits for the owner's approval, builds, and leaves a draft.
+3. Install the draft's files and try them, by the list below. A draft reaches nobody.
+4. Publish it as the latest release. Installed copies find it within a day. A prerelease is never offered to them.
+
+A version that went wrong can't be taken back from computers that have it. Publish a higher one.
+
+**The update key** was made with `tauri signer generate`. Its private half and password are secrets of the `release` environment on GitHub, with a copy in the owner's password manager. Without it, installed copies can never update again.
+
+For each kind of file (`.dmg`, `.AppImage`, `.deb`, `.rpm`):
+
+- It installs, opens the practice mailbox, and reads mail with a model file, which shows that the engine starts. Try Linux on the oldest system it should run on.
+- From the version before, Check for updates finds the new one. Restart to update installs it and opens it once, and accounts and choices are still there.
+- On a Mac and with the AppImage, quitting installs it too, without asking anything. With Install updates by itself turned off, quitting doesn't.
+- With a `.deb` or `.rpm`, saying no to the password leaves the old version working, and the app says so.
+
 ## State on Android
 
 Tested on 2026-12-26 in the emulator (Android 17, 16 KB pages), with invented mail in Dovecot. These passed: a wrong password, first check, groups, archive, move back, Trash and Undo, filing, search on the phone and at the service, a change made offline that outlived the app, opening an attachment, contacts, dark colors, and Disconnect, after which none of the mail was left in the app's files. A message with scripts, forms, frames and trackers caused no request to a server that logs them, and pictures were asked for only after Show pictures. A message with a megabyte of text opened and scrolled. For one with 20,000 nested tags, the app says that it can't show it safely.
@@ -320,6 +338,8 @@ Tested on macOS 26.6 on Apple Silicon, without a real account. Nothing in the by
 | The page in the Mac's WebKit with practice mail: light, dark and the smallest window | Passed |
 | The built-in engine reads invented mail on the graphics card | Passed with a small model, through the AI benchmark and not the app |
 | No `llama-server` is left after a normal end or a forced one | Passed, also through the benchmark |
+| Updating a test build in Applications, with the free signature, by the button and by quitting | Passed, from a local server. Not yet from GitHub, or with saved sign-ins |
+| A changed file, another key, an old version under a new number, no internet, updates turned off, and quitting during a download | Passed: the old version stayed and still worked |
 | Installing on another Mac, past the block on unknown apps | Not run |
 
 The engine needs macOS 13.3, and the app itself is set to open from 12.0. Neither has been tried on anything older than 26.6.

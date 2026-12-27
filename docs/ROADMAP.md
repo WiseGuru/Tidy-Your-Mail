@@ -98,6 +98,7 @@ Current version: **0.3.0**.
 | FR-27 | [Trash ads, and move real mail out of Spam](#fr-27-trash-ads-and-move-real-mail-out-of-spam) | 2026-12-27 | Built; waits for a check with real accounts |
 | FR-28 | [Build a rule from a message](#fr-28-build-a-rule-from-a-message) | 2026-12-27 | Built; waits for a look in the installed app |
 | FR-29 | [Receive new mail as it arrives](#fr-29-receive-new-mail-as-it-arrives) | 2026-12-27 | Built; waits for a check with real accounts |
+| FR-30 | [Publish the app, and let it update itself](#fr-30-publish-the-app-and-let-it-update-itself) | 2026-12-27 | Built; waits for the update key, a public repo and the first release |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -530,3 +531,18 @@ New mail comes in and is sorted by itself, so that the whole mailbox doesn't hav
 - **Desktop only.** The phone gets its own way of doing this, in [Stage 3](android-plan.md#stages).
 - **Gmail is asked every 30 seconds.** Its push needs a Pub/Sub topic in each person's Google Cloud project, and Google recommends asking for apps that are installed on a computer.
 - **An update has to end where a full check would.** A full check still runs once a week, in case one didn't.
+
+## FR-30: Publish the app, and let it update itself
+
+People can download the app from GitHub, and it installs new versions by itself. The owner asked for it on 2026-12-27.
+
+**Built, on the desktop.** What it does is in the [README](../mail-tidy/README.md#updates), the guards in [SECURITY.md](SECURITY.md#untrusted-data), and how to release in [TESTING.md](TESTING.md#releasing-a-version). **Left to do:** the owner makes the update key and the repo public, then a first release and a second one that the first updates to.
+
+The owner decided:
+
+- **This repo becomes public, under GPL-3.0.** An app can't download updates from a private one without a sign-in inside it that anyone could take out. The other choice was a second repo for downloads only.
+- **Mac with Apple Silicon, and Linux as `.deb`, `.rpm` and AppImage.** Windows waits until someone has tried the app there.
+- **No Apple membership for now.** The price is the block at the first install, and perhaps a question about saved sign-ins after each update.
+- **Updates install by themselves**, with a choice to turn that off. A Linux package can't, since the system asks for a password.
+
+Phone releases must not be marked as the latest release on GitHub. The desktop app looks there, and would find no update file.

@@ -1,0 +1,107 @@
+# Builds a release when a version tag is pushed, and leaves it as a draft. Nobody gets it
+# until the owner publishes the draft. The steps for the owner are in docs/TESTING.md.
+#
+# This holds the key that installed apps trust. So every action is pinned to a commit, there
+# is no cache that another workflow could fill, and only the build job sees the key.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: mail-tidy
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - name: The tag fits the version everywhere
+        run: node scripts/check-release.mjs tag "$GITHUB_REF_NAME"
+      - name: Linux libraries
+        run: &linux |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev libdbus-1-dev libxdo-dev libayatana-appindicator3-dev
+      - name: Rust
+        run: rustup update stable && rustup default stable && rustup component add clippy
+      - run: npm test
+      - run: npm run test:scripts
+      - run: cargo clippy --locked --all-targets --features contact-secrets --manifest-path core/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+  build:
+    needs: check
+    # The owner approves each run here. The key is a secret of this environment only.
+    environment: release
+    permissions:
+      contents: write
+    strategy:
+      # One after the other: each adds its part to the same latest.json.
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: macos-latest
+            bundles: app,dmg
+          # The oldest one there is, since the app needs a Linux at least as new as this.
+          - runner: ubuntu-22.04
+            bundles: deb,rpm,appimage
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: *linux
+      - name: Rust
+        run: rustup update stable && rustup default stable
+      - run: npm ci --ignore-scripts
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: mail-tidy
+          tagName: ${{ github.ref_name }}
+          releaseName: Mail Tidy ${{ github.ref_name }}
+          releaseBody: |
+            **Mac with Apple Silicon:** the `.dmg`. **Linux:** the `.deb` or `.rpm` for your system, or the `.AppImage`.
+            The other files are for updates. How to install it is in the README.
+          releaseDraft: true
+          args: --config src-tauri/tauri.release.json --bundles ${{ matrix.bundles }}
+
+  complete:
+    needs: build
+    runs-on: ubuntu-22.04
+    # Drafts can only be read by something that may write.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every kind of installed app can update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+          node scripts/check-release.mjs manifest latest.json "${GITHUB_REF_NAME#v}"

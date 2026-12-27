@@ -103,6 +103,7 @@ nav button:hover, #open-settings:hover { background: var(--nav-hover); }
 nav button[aria-current="true"] { background: var(--post-tint); color: var(--post); font-weight: 700; }
 .status { margin-top: auto; display: flex; flex-direction: column; gap: .4rem; }
 .status .quiet, .status .main { padding: .35rem .5rem; }
+#update-ready { display: flex; flex-direction: column; gap: .4rem; margin: 0; padding: .6rem; font-size: .9rem; }
 #account { padding-left: .6rem; font-size: .9rem; overflow-wrap: anywhere; color: var(--soft); }
 /* Across the bottom of the window. It takes its own room, so it covers nothing. */
 #progress { flex: none; display: flex; align-items: center; gap: 1rem; min-height: 2.6rem; padding: .3rem 1.2rem; border-top: 1px solid var(--line); font-size: .9rem; }

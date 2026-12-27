@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod ai;
 mod always;
 pub mod analyze;
+pub mod app_updates;
 pub mod arrivals;
 mod automated;
 pub mod bad_sites;

@@ -63,3 +63,4 @@ what it still waits on.
 | 21 | [FR-27](ROADMAP.md#fr-27-trash-ads-and-move-real-mail-out-of-spam) | 2026-12-27 | The checks for Trash and Move to Inbox in [TESTING.md](TESTING.md#by-hand) pass on each service |
 | 22 | [FR-28](ROADMAP.md#fr-28-build-a-rule-from-a-message) | 2026-12-27 | The check of Build rule… in [TESTING.md](TESTING.md#by-hand) passes in the installed app |
 | 23 | [FR-29](ROADMAP.md#fr-29-receive-new-mail-as-it-arrives) | 2026-12-27 | The checks for new mail in [TESTING.md](TESTING.md#by-hand) pass on each service, and a notification shows in the installed app |
+| 24 | [FR-30](ROADMAP.md#fr-30-publish-the-app-and-let-it-update-itself) | 2026-12-27 | The first release installs on a Mac and on Linux, and updates itself to the second by the list in [TESTING.md](TESTING.md#releasing-a-version) |

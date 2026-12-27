@@ -25,7 +25,7 @@ The disk image is written to `src-tauri/target/release/bundle/dmg/`.
 
 ## Install it on another Mac
 
-It has a free ad-hoc signature, so macOS blocks each new version once. Try to open it, then go to System Settings > Privacy & Security, click Open Anyway and enter the Mac password. After an update, macOS may also ask again before letting it read the saved token.
+It has a free ad-hoc signature, so macOS blocks each copy you download or bring over once. Try to open it, then go to System Settings > Privacy & Security, click Open Anyway and enter the Mac password. After an update, macOS may also ask again before letting it read the saved sign-ins.
 
 With an Apple Developer membership, set `APPLE_SIGNING_IDENTITY` and the notarization variables described in Tauri's macOS signing guide, and remove `"signingIdentity": "-"` from `src-tauri/tauri.conf.json`.
 
@@ -139,8 +139,20 @@ Settings also has:
 | Text size | From 70% to 140%. In a very small window, text is shown smaller than chosen so that it fits |
 | AI reading | [Have an AI model help](#let-an-ai-model-help) with the mail under Worth reading and Review, and choose which one |
 | URLScan key | Add, replace or remove it. The key is never shown |
+| Updates | The version you have, whether the app [updates itself](#updates), and Check for updates |
 | Move to another computer | [Save your setup in a file](#use-the-same-setup-on-another-computer), or open one |
 | Trash and Keep marks | Clear all of them |
+
+## Updates
+
+A copy from the [releases on GitHub](https://github.com/WiseGuru/Tidy-Your-Mail/releases/latest) updates itself. It looks for a new version when it starts and then once a day, downloads it, and shows Restart to update.
+
+- **On a Mac, or as an AppImage,** it also installs when you quit. If only an administrator can replace the app, it waits for the button.
+- **From a `.deb` or `.rpm`,** it waits for the button, because Linux asks for your password.
+- **It installs only what the owner signed.** A changed or older version is refused.
+- **To decide yourself,** turn off Install updates by itself in Settings, under Updates. The app then looks only when you press Check for updates.
+
+If an update doesn't install, the version you have still works. Get the new one from the download page, which Settings opens.
 
 ## Use the same setup on another computer
 
@@ -221,7 +233,7 @@ Your yes to AI reading doesn't cover this. Before it goes to a remote service, t
 | Folder | What it does |
 | --- | --- |
 | `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, reads what changed since the last check (`update.rs`) when the mail service says that something did (`waiting.rs`), chooses what is worth a notification (`arrivals.rs`), looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`) and your rules (`custom_rules.rs`), sorts senders by topic (`themes.rs`), finds secrets in contacts and moves them to 1Password (`contacts/`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
-| `src-tauri/` | The app window and its icon in the menu bar or system tray (`window.rs`), receiving mail in the background (`live.rs`), opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
+| `src-tauri/` | The app window and its icon in the menu bar or system tray (`window.rs`), receiving mail in the background (`live.rs`), new versions of the app (`app_update.rs`), opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 | `mobile/`, `android/` | The Android app, which is being built and tested: see [its plan](../docs/android-plan.md). |
 | `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
@@ -550,6 +562,7 @@ Mail from government addresses, mail that mentions something like a bill or an a
 - No AI model reads mail until the person chooses one and, if mail would leave their network, agrees to where it goes. A model's answer never moves, deletes or marks mail, and never removes a warning.
 - The dashboard can only open, check, mark or file something from the lists it was last given, and can only name an account that is connected. It never supplies an address, a date or a folder's name.
 - Receiving mail in the background only reads. A notification never names a possible scam or spam.
+- The app installs a new version of itself only if it is signed with the owner's key and is newer. The dashboard can ask for that, but never says what to install or from where.
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
@@ -558,6 +571,7 @@ It reads sender, subject, date, a short preview, the mail service's sender check
 - **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each full check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
 - **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.
 - **A list of AI prices is downloaded** from `models.dev` when you press Find models, and when you use Fireworks or Claude and the saved prices are over a week old. The site learns that someone downloaded the list, and not which model you use.
+- **GitHub is asked for a new version of the app** when it starts and once a day, unless you [turn that off](#updates). It learns that someone's copy asked or downloaded, and nothing about your mail.
 - **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).
 - **Who writes to you, how often, a few subjects and the names of your folders and topics go to an AI model** when you have it [write rules, suggest folders or sort senders by topic](#rules-folders-and-topics-from-ai). For a remote service, only after you agree to that too.
 - **A site's address goes to URLScan** when you agree to check it, or when an AI model picks it from a doubtful message and you added a URLScan key.

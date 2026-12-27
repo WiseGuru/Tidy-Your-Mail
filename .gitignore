@@ -8,6 +8,11 @@
 # Repo
 !/.gitignore
 !/CLAUDE.md
+!/README.md
+!/LICENSE
+!/.github/
+!/.github/workflows/
+!/.github/workflows/release.yml
 !/.docs-sync.json
 !/.dash-cleaner.json
 !/.local-review.json
@@ -95,6 +100,7 @@
 !/mail-tidy/src-tauri/Cargo.lock
 !/mail-tidy/src-tauri/build.rs
 !/mail-tidy/src-tauri/tauri.conf.json
+!/mail-tidy/src-tauri/tauri.release.json
 !/mail-tidy/src-tauri/capabilities/
 !/mail-tidy/src-tauri/capabilities/default.json
 !/mail-tidy/src-tauri/engine/

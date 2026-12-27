@@ -31,6 +31,11 @@
       </div>
     </nav>
     <div class="status">
+      <div id="update-ready" class="notice" role="status" hidden>
+        <p id="update-text"></p>
+        <button type="button" id="update-now" class="main">Restart to update</button>
+        <button type="button" id="update-page" class="quiet" hidden>Open the download page</button>
+      </div>
       <p id="account">Opening…</p>
       <button id="rescan" class="quiet" hidden>Check mail again</button>
       <button id="open-connect" class="main" hidden>Connect your mail</button>
@@ -424,6 +429,17 @@
       <div class="choose"><button type="submit" id="key-save">Add key</button></div>
     </form>
     <div id="key-remove"></div>
+  </section>
+  <section id="updates">
+    <h3>Updates</h3>
+    <p>This is version <b id="app-version"></b>. <span id="updates-about"></span></p>
+    <div class="pick">
+      <label><input type="checkbox" id="updates-itself"> Install updates by itself</label>
+    </div>
+    <div class="choose">
+      <button type="button" id="check-update">Check for updates</button>
+      <button type="button" id="open-downloads">Open the download page</button>
+    </div>
   </section>
   <section>
     <h3>Move to another computer</h3>

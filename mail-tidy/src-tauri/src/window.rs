@@ -1,7 +1,7 @@
 //! Closing and opening the window while the app goes on receiving mail, its icon in the menu
 //! bar or system tray, and notifications.
 
-use crate::{background, contacts, store};
+use crate::{app_update, background, contacts, store};
 use mail_tidy_core::arrivals::Background;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -89,6 +89,9 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
 }
 
 pub fn on_run(app: &AppHandle, event: RunEvent) {
+    if let RunEvent::Exit = event {
+        app_update::on_quit(app);
+    }
     #[cfg(target_os = "macos")]
     if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
         show(app);

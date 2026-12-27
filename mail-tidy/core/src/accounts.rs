@@ -15,7 +15,7 @@ use crate::marks::Mark;
 use crate::moved;
 use crate::review;
 use crate::themes;
-use crate::{arrivals, write_private, Mailbox, Message, People, Provider};
+use crate::{app_updates, arrivals, write_private, Mailbox, Message, People, Provider};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -133,6 +133,10 @@ impl Store {
             }
             for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, arrivals::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
+            }
+            // About the app and not the accounts, so it goes only if it is damaged.
+            if self.app_updates().is_err() {
+                delete(&self.file(app_updates::FILE))?;
             }
             return Ok(());
         }

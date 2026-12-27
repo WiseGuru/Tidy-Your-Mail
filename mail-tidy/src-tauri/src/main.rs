@@ -2,6 +2,7 @@
 
 mod accounts;
 mod ai;
+mod app_update;
 mod contacts;
 mod live;
 mod setup;
@@ -731,8 +732,13 @@ fn main() {
     let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| window::show(app)));
     app.plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(app_update::Updates::default())
         .manage(live::Live::default())
-        .setup(|app| Ok(window::add_icon(app.handle())?))
+        .setup(|app| {
+            app_update::start(app.handle());
+            Ok(window::add_icon(app.handle())?)
+        })
         .on_window_event(window::on_event)
         .manage(Listed::default())
         .manage(Busy::default())
@@ -785,6 +791,11 @@ fn main() {
             live::receive_mail,
             window::background_choices,
             window::save_background_choices,
+            app_update::update_state,
+            app_update::save_update_choice,
+            app_update::check_for_update,
+            app_update::install_update,
+            app_update::open_downloads,
             contacts::check_contacts,
             contacts::contact_finds,
             contacts::password_vaults,

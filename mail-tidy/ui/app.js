@@ -2746,9 +2746,51 @@ async function showBackground() {
   try { await invoke("save_background_choices", { keepsRunning: $("keeps-running").checked, notifies: $("notifies").checked }); say(""); }
   catch (e) { say(String(e)); showBackground(); }
 }));
+/* New versions of the app. The window only asks: what is new and where it comes from is
+   decided outside it. */
+let updates = null;
+function showUpdates() {
+  const { version, can_update: canUpdate, automatic, ready, asks_password: asksPassword } = updates;
+  $("app-version").textContent = version;
+  $("updates-itself").checked = automatic;
+  $("updates-itself").disabled = $("check-update").disabled = !canUpdate;
+  $("updates-about").textContent = !canUpdate ? "This copy can't update itself."
+    : asksPassword ? "The app looks for a new one once a day. Installing it needs your computer's password, so it waits until you press the button."
+      : "The app looks for a new one once a day, and installs it when you quit or press the button.";
+  $("update-ready").hidden = !ready;
+  if (ready) $("update-text").textContent = `Version ${ready} is ready.${asksPassword ? " Your computer will ask for your password." : ""}`;
+}
+async function loadUpdates() {
+  try { updates = await invoke("update_state"); showUpdates(); } catch (e) { if (tauri) say(String(e)); }
+}
+$("updates-itself").addEventListener("change", async () => {
+  try { await invoke("save_update_choice", { automatic: $("updates-itself").checked }); say(""); }
+  catch (e) { say(String(e)); }
+  loadUpdates();
+});
+$("check-update").addEventListener("click", async () => {
+  $("check-update").disabled = true;
+  say("Looking for a new version…");
+  try {
+    updates = await invoke("check_for_update");
+    say(updates.ready ? `Version ${updates.ready} is ready. Close Settings and press Restart to update.` : "You have the newest version.");
+  } catch (e) { say(String(e)); }
+  if (updates) showUpdates();
+});
+$("update-now").addEventListener("click", async () => {
+  $("update-now").disabled = true;
+  $("update-text").textContent = "Installing the new version…";
+  try { await invoke("install_update"); } catch (e) {
+    $("update-text").textContent = String(e);
+    $("update-page").hidden = false;
+  }
+  $("update-now").disabled = false;
+});
+["update-page", "open-downloads"].forEach((id) => $(id).addEventListener("click", () => invoke("open_downloads").catch((e) => say(String(e)))));
 $("open-settings").addEventListener("click", () => {
   say("");
   showBackground();
+  loadUpdates();
   showSettings();
   showKeyState();
   showAiState();
@@ -2784,6 +2826,8 @@ window.addEventListener("focus", () => {
     if (shown) readWithAi(true); else aiWaits = true;
   });
   await tauri.event.listen("window-shown", windowShown);
+  await tauri.event.listen("update-ready", ({ payload }) => { updates = payload; showUpdates(); });
+  loadUpdates();
   await tauri.event.listen("check-mail", () => { if (isConnected()) check(report.accounts); });
   await tauri.event.listen("contacts-forgotten", () => {
     if (!isConnected()) return;
