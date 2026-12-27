@@ -40,7 +40,9 @@ export function wanted(names) {
   const numbered = new Set(names.map((n) => n.match(loadedAs)?.[1]).filter(Boolean));
   return names.filter((name) => {
     if (/^LICENSE/.test(name) || /^llama-server(\.exe)?$/.test(name)) return true;
-    if (!/\.(so|dylib|dll)(\.|$)/.test(name) || /rpc/.test(name)) return false;
+    if (!/\.(so|dylib|dll)(\.|$)/.test(name)) return false;
+    // For sharing work between computers, which the app never does. Only the Mac's server won't start without it.
+    if (/rpc/.test(name) && !name.endsWith(".dylib")) return false;
     if (/-impl\./.test(name) && !/llama-server-impl\./.test(name)) return false;
     const library = name.match(/^(lib[^.]+)(?:\.\d+)*(?:\.so|\.dylib)/)?.[1];
     return !numbered.has(library) || loadedAs.test(name);

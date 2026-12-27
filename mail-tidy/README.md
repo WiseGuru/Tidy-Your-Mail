@@ -52,7 +52,7 @@ This reads the newest 100 messages, Trash, Spam and who you write to, and the te
 Fastmail, with a read-only JMAP token that includes Email and Contacts. The token isn't shown as you paste it:
 
 ```bash
-read -rsp "Fastmail token: " T; echo
+printf "Fastmail token: "; read -rs T; echo
 printf %s "$T" | cargo run --manifest-path core/Cargo.toml --example live_check fastmail; unset T
 ```
 
@@ -143,7 +143,7 @@ This is off until you choose a model in Settings, under AI reading:
 | My own server | The address of Ollama, llama.cpp or another server that works like OpenAI's | To that server |
 | A remote service | An account and API key at Fireworks, Claude or another that works like OpenAI's | To that company, over an encrypted connection |
 
-The app tries the model on a practice message, and saves your choice only if that works. A model file runs on the graphics card if it can, and otherwise on the processor, which is much slower. Get model files from a source you trust. On an Intel Mac, only the other two choices work.
+The app tries the model on a practice message, and saves your choice only if that works. A model file runs on the graphics card if it can, and otherwise on the processor, which is much slower. Get model files from a source you trust. On an Intel Mac, or one with a macOS older than 13.3, only the other two choices work.
 
 **Which model to choose.** Of 24 models [compared](../docs/AI_BENCHMARK.md), these did best for what they need:
 

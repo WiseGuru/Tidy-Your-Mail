@@ -96,6 +96,7 @@ Current version: **0.3.0**.
 | FR-17 | [Use the same setup on several devices](#fr-17-use-the-same-setup-on-several-devices) | 2026-12-25 | Built; waits for a check on a second computer |
 | FR-18 | [Choose AI models by price and see what they cost](#fr-18-choose-ai-models-by-price-and-see-what-they-cost) | 2026-12-25 | Built; waits for a check against a real bill |
 | FR-19 | [Keep people, alerts and services apart](#fr-19-keep-people-alerts-and-services-apart) | 2026-12-25 | Built; waits for a check with real accounts |
+| FR-20 | [Move secrets out of contacts](#fr-20-move-secrets-out-of-contacts) | 2026-12-26 | Not started; ready to build the scan |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -475,3 +476,37 @@ Why it works as it does:
 - **"Needs you" changes a message's place and nothing else**, because the AI can be talked into it. A message from a stranger stays yellow there, and one with an AI caution or a malicious site isn't moved. It is done in the window, so the lists that the rules make stay as they are.
 - **Listed companies count without a history**, because many people never open such alerts, and because sites where anyone can have a page, such as `google.com`, can't build one.
 - **Only critical mail is newly listed.** More statements and delivery updates stay [declined](closed/tr-2.md). A grid of 72,576 invented messages, compared before and after, showed no other difference and none in what counts as a possible scam.
+
+## FR-20: Move secrets out of contacts
+
+Find contacts that hold passwords, Social Security numbers or other secrets, copy those to 1Password, and then remove them from the contact.
+
+The owner decided on 2026-12-26 that the app may remove a secret from a contact, but only when both are true:
+
+1. **The app has verified the record in 1Password.** It reads the saved item back and compares it with what the contact holds.
+2. **The person has ticked a box** saying they confirmed that it is there.
+
+**Build it in three steps**, each useful without the next:
+
+1. **Scan.** Request notes, custom fields, names and phone numbers besides email addresses, in `Client` in `jmap.rs` and `contacts` in `gmail.rs`. The sign-ins for reading should already allow this. Then see how many false alarms real contacts give.
+2. **Copy to 1Password**, with its command-line tool `op`. The person reviews each find, picks a vault and presses a button. Its [SDKs](https://developer.1password.com/docs/sdks/desktop-app-integrations) that sign in through the desktop app are for Go, JavaScript and Python, and the core is Rust.
+3. **Remove from the contact**, under the two conditions above.
+
+**What to look for:** Social Security and card numbers, and values labeled as a password, PIN, passport or account number. That includes a contact made only to hold one, such as "Bank PIN" with the PIN as its phone number. Birthdays, home addresses and ordinary phone numbers aren't flagged. A password without a label will sometimes be missed.
+
+**Traps:**
+
+- **The scan must not create a new copy of the secret.** Keep it in memory only: never in `mailbox-<id>.json`, a log, a setup file or an AI request. The window gets the contact's name, the kind of secret and a masked value.
+- **Never pass a secret as a command argument**, where other programs can see it. `op` can [create an item from standard input](https://www.1password.dev/cli/reference/management-commands/item). Test that first, since [an older version failed at it](https://1password.community/discussion/130246/1password-cli-2-error-creating-with-json).
+- **The box starts unticked, and counts for one record**, not for a whole list. If the read-back fails or differs, it can't be ticked.
+- **Read the contact again right before changing it**, and stop if it changed since the scan. Remove only the text that was found, and leave the rest of the contact as it was.
+- **Removing can't be undone from the app**, because it keeps no copy. The one in 1Password is what is left, which is why both conditions matter.
+- **Copies can remain** on synced phones and in backups. Say so, and suggest changing an exposed password.
+- **Without 1Password or `op`, the scan still works** and says what it found.
+
+**To settle before step 3:**
+
+- **The sign-in.** The app can't change contacts today: `Changer` covers mail only, and Google's sign-in for changes asks only for `gmail.modify`. Check what each service offers, keep it optional and apart from the sign-in for reading, and file what it allows beyond this as a security finding, as [S-3](closed/s-3.md) did for mail.
+- **A contact made only to hold a secret.** Removing the secret leaves a nearly empty contact. Whether the app may delete it is for the owner to decide. Until then it doesn't.
+
+When step 3 ships, update what the app may change in [SECURITY.md](SECURITY.md#what-is-protected), the [README](../mail-tidy/README.md#things-that-must-stay-true) and `CLAUDE.md`.

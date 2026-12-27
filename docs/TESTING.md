@@ -27,7 +27,13 @@ cargo test --manifest-path core/Cargo.toml -- --ignored
 
 ### The app without a real account
 
-To run the built app without touching the saved sign-ins, give it a session of its own: start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
+To run the built app without touching the saved sign-ins, give it a session of its own. On Linux, start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. On a Mac, start the program inside the app with `HOME` and `CFFIXED_USER_HOME` pointing to an empty folder:
+
+```bash
+T=$(mktemp -d); HOME=$T CFFIXED_USER_HOME=$T "src-tauri/target/release/bundle/macos/Mail Tidy.app/Contents/MacOS/mail-tidy"
+```
+
+It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
 
 ## By hand
 
@@ -105,7 +111,7 @@ AI reading, once with each of the three choices:
 - "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
 - After saving, messages under "Read these" get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
-- With a model file, close the app while it reads, and once end it from the system monitor: no `llama-server` is left running.
+- With a model file, close the app while it reads, and once end it from the system monitor (Activity Monitor on a Mac): no `llama-server` is left running.
 - With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
 - After a run, Settings shows its messages and cost. The next day, the cost for the day before is close to what the service's own page says.
 - No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone. The AI use in Settings stays.
@@ -122,7 +128,7 @@ Gmail only:
 - Cancelling a sign-in works, and connecting afterwards succeeds.
 - A second scan is much faster than the first, and "Checking who you write to" is gone or brief.
 - After writing to a sender listed under "Could go", the next scan no longer lists them there.
-- The `.json` files in `~/.local/share/app.mailtidy.desktop/` have mode 600. The account's own are gone after Disconnect, and all of them after the last one.
+- The `.json` files in `~/.local/share/app.mailtidy.desktop/` (on a Mac, `~/Library/Application Support/app.mailtidy.desktop/`) have mode 600. The account's own are gone after Disconnect, and all of them after the last one.
 
 ## State on Linux
 
@@ -150,8 +156,26 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 
 URLScan has not been tried with a real key. A setup file was moved between two sets of empty folders with an invented account, without sign-ins. QR codes and the lists of scam sites have not been tried with real mail.
 
-The built-in engine has only run on Linux. The builds for macOS and Windows are downloaded and checked by the same script, but nobody has started the app with them, or signed and installed a package that holds one.
-
 The build, the core tests and the keyring test pass. With invented mail and no real account, the app reopened and disconnected two accounts correctly, opened dark without a white flash, and kept Done and Later after reopening. Fastmail reports a read-only token as read-only, so the app's warning about tokens that can change mail is reliable for them.
 
 If the window is blank or closes with "Error 71", start the app with `__NV_DISABLE_EXPLICIT_SYNC=1`, or failing that `WEBKIT_DISABLE_DMABUF_RENDERER=1`. These are [Tauri's suggestions](https://v2.tauri.app/develop/debug/linux-graphics/) for NVIDIA; the test machine starts without them.
+
+## State on macOS
+
+Tested on macOS 26.6 on Apple Silicon, without a real account. Nothing in the by-hand list has been done on a Mac yet.
+
+| Check | Result |
+| --- | --- |
+| Core, script and keyring tests, and the two that download lists | Passed |
+| `npm run build` makes an app and a disk image with a valid ad-hoc signature | Passed |
+| The app opens from the disk image with an empty home folder | Passed; its contents were not looked at |
+| The page in the Mac's WebKit with practice mail: light, dark and the smallest window | Passed |
+| The built-in engine reads invented mail on the graphics card | Passed with a small model, through the AI benchmark and not the app |
+| No `llama-server` is left after a normal end or a forced one | Passed, also through the benchmark |
+| Installing on another Mac, past the block on unknown apps | Not run |
+
+The engine needs macOS 13.3, and the app itself is set to open from 12.0. Neither has been tried on anything older than 26.6.
+
+## State on Windows
+
+The engine for Windows is downloaded and checked by the same script, but nobody has built or started the app there.

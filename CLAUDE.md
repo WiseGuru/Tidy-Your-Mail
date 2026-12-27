@@ -21,7 +21,7 @@ Run from `mail-tidy/`, with `~/.cargo/bin` on PATH. Without `npm`, use `corepack
 - **Using and building the app, code layout, how suggestions are decided:** [mail-tidy/README.md](mail-tidy/README.md)
 - **What must never break, untrusted data and its guards:** [docs/SECURITY.md](docs/SECURITY.md)
 - **AI prompt, model comparison, how to rerun it:** [docs/AI_BENCHMARK.md](docs/AI_BENCHMARK.md)
-- **Test layers, the by-hand checklist, Linux notes:** [docs/TESTING.md](docs/TESTING.md)
+- **Test layers, the by-hand checklist, Linux and Mac notes:** [docs/TESTING.md](docs/TESTING.md)
 - **Filing an FR, TR or S item:** [docs/ROADMAP.md](docs/ROADMAP.md). **What's next:** [docs/roadmap-priorities.md](docs/roadmap-priorities.md). **Settled items:** [docs/CLOSED_ITEMS.md](docs/CLOSED_ITEMS.md)
 
 ## Conventions
