@@ -4,10 +4,13 @@
 
 pub mod client;
 pub mod engine;
+pub mod folders;
+pub mod history;
 pub mod models;
 pub mod prices;
 pub mod question;
 pub mod reading;
+pub mod rules;
 pub mod run;
 pub mod scenario;
 pub mod settings;

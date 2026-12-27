@@ -3,7 +3,7 @@
 //! `Client` can't change mail: it reaches Gmail only through `Session::get`, which
 //! only sends GET requests, and its sign-in only has read-only permissions.
 //! `Changer` has a sign-in of its own, and can ask only for what `Change` can
-//! describe.
+//! describe. So does `ContactEditor`, which only takes text out of a contact.
 //!
 //! Gmail limits how fast one person's mail can be read, and reading a message's
 //! headers costs far more than listing ids. So headers, which never change, are
@@ -22,9 +22,14 @@ use crate::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Duration as Days;
 use reqwest::blocking::Client as Http;
-use reqwest::Url;
+use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+#[cfg(feature = "contact-secrets")]
+mod contacts;
+#[cfg(feature = "contact-secrets")]
+pub use contacts::Editor as ContactEditor;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +44,8 @@ const GET: f64 = 20.0;
 const GET_FULL: f64 = 60.0;
 const GET_PICTURE: f64 = 20.0;
 const CHANGE: f64 = 5.0;
+/// Each takes a request of its own, and more for a label with a lot of mail.
+const MAX_LABELS: usize = 100;
 const PAGE: usize = 500;
 const MAX_TRASH: usize = 2_000;
 /// Gmail empties Spam after 30 days, and each message costs time to read.
@@ -63,6 +70,9 @@ impl Endpoints {
         }
     }
 }
+
+/// What was to be changed isn't as it was when it was read.
+const OUT_OF_DATE: &str = "It was changed somewhere else a moment ago, so nothing was changed here. Check again.";
 
 /// One sign-in, kept fresh and within Google's limits.
 struct Session {
@@ -177,16 +187,21 @@ impl Cache {
 }
 
 impl Session {
-    fn connect(endpoints: Endpoints, per_minute: f64, credentials: Credentials) -> Result<Self, String> {
+    /// Without asking whose account it is.
+    fn open(endpoints: Endpoints, per_minute: f64, credentials: Credentials) -> Result<Self, String> {
         let access = google::refresh(&endpoints.token, &credentials)?;
-        let mut session = Session {
+        Ok(Session {
             http: google::http()?,
             endpoints,
             credentials,
             access,
             pace: Pace { per_minute, available: per_minute / 10.0, last: Instant::now() },
             address: String::new(),
-        };
+        })
+    }
+
+    fn connect(endpoints: Endpoints, per_minute: f64, credentials: Credentials) -> Result<Self, String> {
+        let mut session = Self::open(endpoints, per_minute, credentials)?;
         let profile = session.gmail("/profile", &[], LIST)?.ok_or("Gmail didn't say whose account this is.")?;
         session.address = profile["emailAddress"].as_str().unwrap_or("").to_lowercase();
         if session.address.is_empty() {
@@ -213,9 +228,9 @@ impl Session {
         self.send(url, None)
     }
 
-    /// Only for `get` and `Changer::change`, which decide what may be sent. With a
-    /// `change` it is a POST. Repeating one is safe, since it says how things should be.
-    fn send(&mut self, url: Url, change: Option<&Value>) -> Result<Option<Value>, String> {
+    /// Only for `get`, `Changer::change` and `take_out` in `contacts.rs`, which decide
+    /// what may be sent. Repeating a change is safe, since it says how things should be.
+    fn send(&mut self, url: Url, change: Option<(Method, &Value)>) -> Result<Option<Value>, String> {
         let mut renewed = false;
         let mut wait = if cfg!(test) { 0 } else { 4 };
         let mut tries = 0;
@@ -227,8 +242,8 @@ impl Session {
             }
             tries += 1;
             let last_try = tries >= most_tries;
-            let request = match change {
-                Some(body) => self.http.post(url.clone()).json(body),
+            let request = match &change {
+                Some((method, body)) => self.http.request(method.clone(), url.clone()).json(body),
                 None => self.http.get(url.clone()),
             };
             let problem = match request.bearer_auth(&self.access.token).send() {
@@ -246,6 +261,7 @@ impl Session {
                         }
                         401 => return Err("Google has ended this sign-in. In Settings, choose Sign in again.".into()),
                         403 if !too_fast(&body) => return Err(refusal(&body)),
+                        400 if reasons(&body).contains("failedPrecondition") || reasons(&body).contains("FAILED_PRECONDITION") => return Err(OUT_OF_DATE.into()),
                         403 | 429 => format!("Google asked this app to slow down. Try again in a few minutes.{resumes}"),
                         500..=599 => format!("Google returned an error ({status}). Try again later.{resumes}"),
                         _ => return Err(format!("Google returned an error ({status}).")),
@@ -337,6 +353,7 @@ impl Client {
             Ok(self.ids(&[("q", &format!("{mail} {search}"))], limit)?.0.into_iter().collect())
         };
         let (unread, starred, filed) = (among("is:unread")?, among("is:starred")?, among("has:userlabels")?);
+        let (folders, labeled) = if filed.is_empty() { (Folders(Vec::new()), HashMap::new()) } else { self.labeled(limit, &mut notices, &progress)? };
 
         progress("Reading your contacts", 0, 0);
         let mut people = People::default();
@@ -371,6 +388,7 @@ impl Client {
                     padded: h.padded,
                     trashed: trash.contains(*id),
                     filed: filed.contains(*id),
+                    folders: labeled.get(*id).filter(|_| filed.contains(*id)).map(|labels| folders.topics(labels.iter().map(String::as_str))).unwrap_or_default(),
                     spam: spam.contains(*id),
                     auth: h.auth,
                     reply_to: h.reply_to.clone(),
@@ -393,11 +411,29 @@ impl Client {
             provider: Provider::Gmail,
             account: self.address.clone(),
             web_account: self.address.clone(),
+            folders: folders.known(),
             messages,
             people,
             total,
             notices,
         })
+    }
+
+    /// The person's labels, and which of them each message has.
+    fn labeled(&mut self, limit: usize, notices: &mut Vec<String>, progress: &impl Fn(&str, usize, usize)) -> Result<(Folders, HashMap<String, Vec<String>>), String> {
+        let folders = folders(&self.session.gmail("/labels", &[], LIST)?.unwrap_or(Value::Null));
+        let own: Vec<&str> = folders.0.iter().filter(|f| f.role == Role::Folder).map(|f| f.id.as_str()).collect();
+        if own.len() > MAX_LABELS {
+            notices.push(format!("Only {MAX_LABELS} of your {} labels were looked at, so some filters can't name a folder.", own.len()));
+        }
+        let mut labeled: HashMap<String, Vec<String>> = HashMap::new();
+        for (i, label) in own.iter().take(MAX_LABELS).enumerate() {
+            progress("Looking through your labels", i, own.len().min(MAX_LABELS));
+            for message in self.ids(&[("labelIds", label)], limit)?.0 {
+                labeled.entry(message).or_default().push(label.to_string());
+            }
+        }
+        Ok((folders, labeled))
     }
 
     /// Reads the text and attachment names of these messages, and any QR codes in
@@ -594,7 +630,7 @@ impl Changer {
         };
         let url = Url::parse(&format!("{}{path}", self.0.endpoints.gmail)).map_err(|e| e.to_string())?;
         self.0.pace.spend(CHANGE);
-        let answer = self.0.send(url, Some(&body))?.ok_or(GONE)?;
+        let answer = self.0.send(url, Some((Method::POST, &body)))?.ok_or(GONE)?;
         // The answer has to show the change. Anything else counts as not done.
         let done = match change {
             Change::Label { add, remove, .. } => {
@@ -610,29 +646,34 @@ impl Changer {
     }
 }
 
+/// What Gmail answered about its labels.
+fn folders(answer: &Value) -> Folders {
+    let labels: Vec<(&str, &str, Role)> = answer["labels"].as_array().into_iter().flatten().filter_map(|l| {
+        let role = match (l["type"].as_str(), l["id"].as_str()?) {
+            (Some("user"), _) => Role::Folder,
+            (_, "INBOX") => Role::Inbox,
+            (_, "TRASH") => Role::Trash,
+            (_, "SPAM") => Role::Spam,
+            // Such as "unread" and "important", which say nothing about where a message is.
+            _ => return None,
+        };
+        Some((l["id"].as_str()?, l["name"].as_str()?, role))
+    }).collect();
+    // A label is inside another when its name starts with the other's and a slash.
+    let parent = |name: &str| {
+        name.rmatch_indices('/').find_map(|(at, _)| labels.iter().find(|(_, n, role)| *role == Role::Folder && *n == &name[..at]))
+    };
+    Folders(labels.iter().map(|(id, name, role)| {
+        let parent = parent(name).filter(|_| *role == Role::Folder);
+        let own = parent.map_or(*name, |(_, p, _)| &name[p.len() + 1..]);
+        Folder { id: id.to_string(), parent: parent.map(|(id, ..)| id.to_string()), name: own.to_string(), role: *role }
+    }).collect())
+}
+
 impl Service for Changer {
     fn folders(&mut self) -> Result<Folders, Problem> {
         let answer = self.0.gmail("/labels", &[], LIST)?.unwrap_or(Value::Null);
-        let labels: Vec<(&str, &str, Role)> = answer["labels"].as_array().into_iter().flatten().filter_map(|l| {
-            let role = match (l["type"].as_str(), l["id"].as_str()?) {
-                (Some("user"), _) => Role::Folder,
-                (_, "INBOX") => Role::Inbox,
-                (_, "TRASH") => Role::Trash,
-                (_, "SPAM") => Role::Spam,
-                // Such as "unread" and "important", which say nothing about where a message is.
-                _ => return None,
-            };
-            Some((l["id"].as_str()?, l["name"].as_str()?, role))
-        }).collect();
-        // A label is inside another when its name starts with the other's and a slash.
-        let parent = |name: &str| {
-            name.rmatch_indices('/').find_map(|(at, _)| labels.iter().find(|(_, n, role)| *role == Role::Folder && *n == &name[..at]))
-        };
-        Ok(Folders(labels.iter().map(|(id, name, role)| {
-            let parent = parent(name).filter(|_| *role == Role::Folder);
-            let own = parent.map_or(*name, |(_, p, _)| &name[p.len() + 1..]);
-            Folder { id: id.to_string(), parent: parent.map(|(id, ..)| id.to_string()), name: own.to_string(), role: *role }
-        }).collect()))
+        Ok(folders(&answer))
     }
 
     fn folders_of(&mut self, message: &str) -> Result<Vec<String>, Problem> {
@@ -877,6 +918,8 @@ pub(crate) mod tests {
             "/g/messages" if search.contains("is:unread") => list(named("k", 2)),
             "/g/messages" if search.contains("is:starred") => list(vec!["k3".into()]),
             "/g/messages" if search.contains("has:userlabels") => list(vec!["k4".into()]),
+            "/g/messages" if q("labelIds") == "Label_2" => list(vec!["k4".into(), "k9".into()]),
+            "/g/messages" if !q("labelIds").is_empty() => list(Vec::new()),
             "/g/messages" => list(named("k", 620)),
             _ => {
                 let id = path.rsplit('/').next().unwrap();
@@ -937,6 +980,9 @@ pub(crate) mod tests {
         let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
         assert_eq!((count(|m| !m.trashed && !m.spam), count(|m| m.trashed), count(|m| m.spam)), (619, 40, 3)); // k9 vanished
         assert_eq!((count(|m| m.unread), count(|m| m.pinned), count(|m| m.filed)), (2, 1, 1));
+        let paths: Vec<&str> = mb.folders.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["Bills", "Home/Garden"], "a label for a year counts as the one it is in");
+        assert!(mb.messages.iter().all(|m| m.folders == if m.id == "k4" { vec!["Label_1".to_string()] } else { vec![] }));
         assert!(mb.people.contacts.contains("nora@family.example"));
         assert!(mb.people.written_to.contains("friend@x.example") && mb.people.written_to.contains("me@gmail.example"));
         assert!(!mb.people.written_to.contains("news@shop.example"));

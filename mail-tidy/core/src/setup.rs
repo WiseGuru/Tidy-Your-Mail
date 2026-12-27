@@ -9,6 +9,7 @@
 use crate::accounts::{Account, Store};
 use crate::ai::client::server_address;
 use crate::ai::settings::{Choice, Service};
+use crate::custom_rules::Rules;
 use crate::filing::Filing;
 use crate::flags::Flags;
 use crate::marks::Mark;
@@ -49,6 +50,9 @@ pub struct Setup {
     /// Missing from files made before the app had flags.
     #[serde(default)]
     flags: Flags,
+    /// None in files made before the app had rules.
+    #[serde(default)]
+    rules: Option<Rules>,
     /// Missing from files made before the app could move iCloud mail.
     #[serde(default)]
     moved: Moved,
@@ -114,6 +118,7 @@ pub struct Summary {
     pub not_spam: usize,
     pub cleared: usize,
     pub flagged: usize,
+    pub rules: usize,
     pub folders: usize,
     pub urlscan_key: bool,
     /// Where the AI service in the file would send mail.
@@ -141,6 +146,7 @@ impl Setup {
             not_spam: count(Mark::NotSpam),
             cleared: self.set_aside.len(),
             flagged: self.flags.len(),
+            rules: self.rules.as_ref().map_or(0, |r| r.0.len()),
             folders: self.filing.values().map(|f| f.topics.len()).sum(),
             urlscan_key: secrets.is_some_and(|s| s.urlscan.is_some()),
             ai_place: secrets.and_then(|s| s.ai.as_ref()?.place().map(str::to_string)),
@@ -157,6 +163,7 @@ impl Setup {
         }
         self.set_aside.retain(|key, _| names_a_message(key));
         self.flags = self.flags.checked(names_a_message);
+        self.rules = self.rules.map(Rules::checked);
         self.moved.retain(|key, now| names_a_message(key) && plain(now).is_some());
         for state in self.set_aside.values_mut() {
             if let SetAside::Filed { path, .. } = state {
@@ -247,7 +254,7 @@ impl Store {
         for account in &accounts {
             filing.insert(account.id(), self.filing(account)?);
         }
-        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, flags: self.flags()?, moved: self.all_moved()?, filing, window, secrets })
+        Ok(Setup { made_at: now, accounts, marks, set_aside: self.all_set_aside()?, flags: self.flags()?, rules: Some(self.all_rules()?), moved: self.all_moved()?, filing, window, secrets })
     }
 
     /// Adds the setup to what is here. Sign-ins and the AI are left to the app,
@@ -264,6 +271,9 @@ impl Store {
         }
         self.add_moved(setup.moved.clone())?;
         self.add_flags(setup.flags.clone())?;
+        if let Some(rules) = &setup.rules {
+            self.add_rules(rules.clone())?;
+        }
         self.add_set_aside(setup.set_aside.clone())
     }
 }
@@ -272,6 +282,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::accounts::tests::TempStore;
+    use crate::custom_rules::CustomRule;
     use crate::filing::Layout;
     use crate::flags::Flag;
     use crate::review;
@@ -299,10 +310,12 @@ mod tests {
         store.mark_not_scam(&a.id(), "M1", Some("shop@x.example")).unwrap();
         store.set_aside(&a.id(), "M2", Some(SetAside::Done)).unwrap();
         store.flag_scam(&a.id(), "M3", Some("trick@x.example"), &["trick.example".into()]).unwrap();
+        store.save_rule(CustomRule { name: "Garden".into(), words: vec!["seed swap".into()], from: Vec::new(), ..Default::default() }, None).unwrap();
         store.add_moved([(format!("{} M2", a.id()), "M7".to_string())].into()).unwrap();
         let filing = json!({ "allowed": true, "topics": [topic("F1", Layout::Year)], "last": { "bank@x.example": "F1" } });
         store.add_filing(&a, &serde_json::from_value(filing).unwrap()).unwrap();
         store.allow_changes(&a, true).unwrap();
+        store.allow_contact_changes(&a, true).unwrap();
         (store, a)
     }
     fn moved(setup: &Setup) -> Setup {
@@ -316,7 +329,7 @@ mod tests {
         let window = WindowSettings { theme: "dark".into(), text_size: 120, limits: [(a.id(), 2_000)].into(), choices: [(a.address.clone(), [("x@y.example".into(), "go".into())].into())].into() };
         let setup = moved(&from.collect_setup(window.clone(), None, now()).unwrap());
         let s = setup.summary();
-        assert_eq!((s.made_at, s.known, s.not_scam, s.not_spam, s.cleared, s.flagged, s.folders), (now(), 1, 1, 1, 1, 1, 1));
+        assert_eq!((s.made_at, s.known, s.not_scam, s.not_spam, s.cleared, s.flagged, s.rules, s.folders), (now(), 1, 1, 1, 1, 1, 2, 1));
         assert_eq!(s.accounts, [Listed { address: "a@one.example".into(), sign_in: false, changes: false }]);
         assert_eq!(setup.window, window);
 
@@ -328,10 +341,11 @@ mod tests {
         }
         assert_eq!(to.state(&a.id(), "M2").unwrap(), Some(SetAside::Done));
         assert_eq!(to.flags().unwrap(), from.flags().unwrap());
+        assert_eq!(to.custom_rules().unwrap(), from.custom_rules().unwrap());
         assert_eq!(to.all_moved().unwrap(), from.all_moved().unwrap());
         let filing = to.filing(&a).unwrap();
         assert_eq!((filing.topics, filing.last), (from.filing(&a).unwrap().topics, from.filing(&a).unwrap().last));
-        assert!(!filing.allowed, "changing mail needs its own sign-in on this computer");
+        assert!(!filing.allowed && !filing.contacts_allowed, "changing anything has to be allowed on this computer");
     }
 
     #[test]

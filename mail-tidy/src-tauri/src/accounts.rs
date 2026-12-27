@@ -1,8 +1,8 @@
 //! Saved sign-ins, in the Mac's Keychain, the Linux desktop keyring or Windows
 //! Credential Manager. Each account has its own entry, and a second one if the
 //! person allowed the app to change its mail and the service has separate sign-ins
-//! for that. The dashboard can save or
-//! remove them but has no way to read them back. The URLScan key and the keys
+//! for that. A third is only for taking secrets out of contacts. The dashboard
+//! can save or remove them but has no way to read them back. The URLScan key and the keys
 //! for AI services are kept the same way.
 
 use keyring::{Entry, Error};
@@ -91,6 +91,10 @@ fn changing_entry_name(account: &Account) -> String {
     format!("change-mail-{}", account.id())
 }
 
+fn contacts_entry_name(account: &Account) -> String {
+    format!("change-contacts-{}", account.id())
+}
+
 pub fn save(account: &Account, sign_in: &SignIn) -> Result<(), String> {
     save_as(&entry_name(account), sign_in)
 }
@@ -107,6 +111,14 @@ pub fn save_changing(account: &Account, sign_in: &SignIn) -> Result<(), String> 
         return Ok(());
     }
     save_as(&changing_entry_name(account), sign_in)
+}
+
+/// The sign-in that can change contacts. A setup file never holds it.
+pub fn save_changing_contacts(account: &Account, sign_in: &SignIn) -> Result<(), String> {
+    if !has_second_sign_in(account) {
+        return Ok(());
+    }
+    save_as(&contacts_entry_name(account), sign_in)
 }
 
 fn save_as(name: &str, sign_in: &SignIn) -> Result<(), String> {
@@ -133,12 +145,27 @@ pub fn load_changing(account: &Account) -> Result<SignIn, String> {
     SignIn::read(account.provider, secret)
 }
 
+/// Whether the person allowed it is up to the caller: see `Store::filing`.
+pub fn load_changing_contacts(account: &Account) -> Result<SignIn, String> {
+    if !has_second_sign_in(account) {
+        return load(account);
+    }
+    let missing = "The app isn't allowed to change this account's contacts. Allow it in Settings.";
+    let secret = read(&contacts_entry_name(account))?.ok_or(missing)?;
+    SignIn::read(account.provider, secret)
+}
+
 pub fn forget(account: &Account) -> Result<(), String> {
     forget_changing(account)?;
+    forget_changing_contacts(account)?;
     remove(&entry_name(account))
 }
 pub fn forget_changing(account: &Account) -> Result<(), String> {
     remove(&changing_entry_name(account))
+}
+
+pub fn forget_changing_contacts(account: &Account) -> Result<(), String> {
+    remove(&contacts_entry_name(account))
 }
 
 /// None for a service that came later.
@@ -210,6 +237,9 @@ mod tests {
         forget_changing(&fastmail).unwrap();
         assert!(is_token("fmu1-second") && load_changing(&fastmail).is_err());
         save_changing(&fastmail, &SignIn::Fastmail("fmu1-changes".into())).unwrap();
+        save_changing_contacts(&fastmail, &SignIn::Fastmail("fmu1-contacts".into())).unwrap();
+        assert!(matches!(load_changing_contacts(&fastmail), Ok(SignIn::Fastmail(t)) if t == "fmu1-contacts"));
+        assert_eq!(secrets(&fastmail).unwrap(), (Some("fmu1-second".into()), Some("fmu1-changes".into())), "not for a setup file");
         forget(&gmail).unwrap();
         assert!(load(&gmail).err().unwrap().contains("missing") && is_token("fmu1-second"));
         let icloud = Account::new(Provider::ICloud, "a@icloud.com");
@@ -219,10 +249,11 @@ mod tests {
         assert!(secrets(&icloud).unwrap().1.is_none(), "the password isn't saved twice");
         forget_changing(&icloud).unwrap();
         assert!(matches!(load_changing(&icloud), Ok(SignIn::ICloud(s)) if s.password == "abcd-efgh"));
+        assert!(matches!(load_changing_contacts(&icloud), Ok(SignIn::ICloud(s)) if s.password == "abcd-efgh"));
         forget(&icloud).unwrap();
         assert!(load(&icloud).is_err() && is_token("fmu1-second"));
         forget(&fastmail).unwrap();
-        assert!(load(&fastmail).is_err() && load_changing(&fastmail).is_err());
+        assert!(load(&fastmail).is_err() && load_changing(&fastmail).is_err() && load_changing_contacts(&fastmail).is_err());
 
         write(OLD_GOOGLE, GOOGLE).unwrap();
         assert!(load_old(Provider::Fastmail).unwrap().is_none());

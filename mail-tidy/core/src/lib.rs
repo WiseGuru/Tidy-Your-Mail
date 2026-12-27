@@ -1,15 +1,20 @@
 //! Mail logic with no UI. `jmap` reads Fastmail, `gmail` reads Gmail and `icloud`
 //! reads iCloud Mail; each produces a `Mailbox`, and everything after is shared.
 //! The only changes to mail are those in `filing`, once the person allowed them.
+//! The only changes to contacts are those in `contacts`, in the desktop app.
 //! `ai` is off unless the person turned it on.
 
 pub mod accounts;
 pub mod ai;
+mod always;
 pub mod analyze;
 mod automated;
 pub mod bad_sites;
 mod carddav;
 mod companies;
+#[cfg(feature = "contact-secrets")]
+pub mod contacts;
+pub mod custom_rules;
 mod download;
 pub mod filing;
 pub mod flags;
@@ -37,6 +42,7 @@ mod web;
 
 use ai::reading::Note;
 pub use chrono::{DateTime, Utc};
+use custom_rules::CustomRule;
 use filing::Destination;
 use flags::Flag;
 use phishing::{Auth, Body, ListedSite};
@@ -73,6 +79,9 @@ pub struct Message {
     pub trashed: bool,
     /// In a folder other than Inbox or Archive, so it was put away on purpose.
     pub filed: bool,
+    /// Which of the person's own folders it is in, as `Mailbox.folders` names them.
+    #[serde(default)]
+    pub folders: Vec<String>,
     /// In Spam now. Kept out of everything except the search for real mail there.
     pub spam: bool,
     pub auth: Auth,
@@ -132,6 +141,9 @@ pub struct People {
     /// Where scams she flagged led, as registered domains.
     #[serde(skip)]
     pub flagged_sites: BTreeSet<String>,
+    /// Her own rules for mail she always wants to see.
+    #[serde(skip)]
+    pub rules: BTreeSet<CustomRule>,
 }
 
 impl People {
@@ -144,6 +156,7 @@ impl People {
         self.not_spam.extend(others.not_spam.iter().cloned());
         self.flagged.extend(others.flagged.iter().map(|(email, flag)| (email.clone(), flag.clone())));
         self.flagged_sites.extend(others.flagged_sites.iter().cloned());
+        self.rules.extend(others.rules.iter().cloned());
     }
     pub(crate) fn with(&self, others: &People) -> People {
         let mut all = self.clone();
@@ -191,6 +204,16 @@ pub struct Mailbox {
     pub total: usize,
     /// Things the person should know about how complete this scan was.
     pub notices: Vec<String>,
+    /// The person's own folders. Empty if the last check was before the app looked at them.
+    #[serde(default)]
+    pub folders: Vec<KnownFolder>,
+}
+
+/// One of the person's own folders. Those for a year or a month count as the folder they are in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownFolder {
+    pub id: String,
+    pub path: String,
 }
 
 /// The suggestions for one account. `overview` combines them for the window.
@@ -216,6 +239,8 @@ pub struct Report {
     pub delete_groups: Vec<DeleteGroup>,
     /// Unwanted bulk mail that isn't a likely scam.
     pub likely_spam: Vec<ReadItem>,
+    /// Unread mail that her own rules list under Ads. Never what is in `likely_spam`.
+    pub ads_by_rule: Vec<ReadItem>,
     pub rules: Vec<RuleIdea>,
 }
 
@@ -277,6 +302,11 @@ pub struct ReadItem {
     /// May be from a person, so it goes above automated mail.
     #[serde(skip)]
     pub personal: bool,
+    /// About something she asked to always see, so the window lists it with the mail to
+    /// read. It says nothing about whether the message is genuine.
+    pub always: bool,
+    /// The name of her rule that says so, if it is one of hers.
+    pub rule: Option<String>,
     /// Other messages from this sender that this entry stands for.
     pub more: Vec<Sample>,
     /// Sites the person may have URLScan check.
@@ -372,6 +402,17 @@ pub struct RuleIdea {
     pub recent_count: usize,
     pub basis: Basis,
     pub reason: String,
+    /// Where to file the mail. Only with `RuleAction::Folder`.
+    pub folder: Option<FolderIdea>,
+}
+
+/// One of the person's own folders, and why it is the one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FolderIdea {
+    pub path: String,
+    pub reason: String,
+    /// An AI model chose it, not the app's own rules.
+    pub by_ai: bool,
 }
 
 /// The address if it is a plain one, otherwise empty. Senders write their own

@@ -6,13 +6,17 @@ use crate::accounts::{self, SignIn};
 use crate::{background, store, Listed, NOT_LISTED};
 use chrono::{DateTime, Utc};
 use mail_tidy_core::accounts::{Account, Store};
-use mail_tidy_core::ai::client::{is_nearby, server_address};
+use mail_tidy_core::ai::client::server_address;
 use mail_tidy_core::ai::engine;
+use mail_tidy_core::ai::history::{FolderHistory, History};
 use mail_tidy_core::ai::models::{offers, readable_name, Offer};
 use mail_tidy_core::ai::prices::Prices;
+use mail_tidy_core::ai::rules::{Drafts, RuleQuestion};
 use mail_tidy_core::ai::run::{Model, Waiting, Watch};
 use mail_tidy_core::ai::settings::{is_gguf, Choice, Service, Settings};
 use mail_tidy_core::ai::usage::Summary;
+use mail_tidy_core::custom_rules::CustomRule;
+use mail_tidy_core::overview::{rule_matches, RuleMatches};
 use mail_tidy_core::setup::RemoteAi;
 use mail_tidy_core::moved::FollowedSources;
 use mail_tidy_core::source::{Header, Sources};
@@ -112,15 +116,6 @@ impl Wanted {
             (None, None) => Ok(None),
         }
     }
-
-    /// Mail stays on the person's own network, so there is nothing to agree to.
-    fn stays_home(&self) -> bool {
-        match &self.choice {
-            Choice::Remote { .. } => false,
-            Choice::Server { address, .. } => address.parse().is_ok_and(|url| is_nearby(&url)),
-            Choice::Off | Choice::File { .. } => true,
-        }
-    }
 }
 
 fn program(app: &AppHandle) -> Result<PathBuf, String> {
@@ -137,6 +132,8 @@ pub struct AiState {
     keys: Vec<String>,
     /// The place of the choice, as in `agreed` and `keys`.
     place: Option<String>,
+    /// The model may be told who writes and how often, as rules and folders need.
+    may_send_history: bool,
     can_run_files: bool,
 }
 
@@ -147,8 +144,9 @@ pub async fn ai_state(app: AppHandle) -> Result<AiState, String> {
         let settings = store(&app)?.ai_settings()?;
         let file = if matches!(settings.choice, Choice::File { .. }) { settings.choice.label() } else { String::new() };
         let place = settings.choice.place().map(str::to_string);
+        let may_send_history = settings.may_send_history();
         let choice = if file.is_empty() { settings.choice } else { Choice::File { path: PathBuf::new() } };
-        Ok(AiState { choice, file, agreed: settings.agreed.into_iter().collect(), keys: settings.keys.into_iter().collect(), place, can_run_files: program(&app)?.is_file() })
+        Ok(AiState { choice, file, agreed: settings.agreed.into_iter().collect(), keys: settings.keys.into_iter().collect(), place, may_send_history, can_run_files: program(&app)?.is_file() })
     })
     .await
 }
@@ -236,7 +234,8 @@ pub async fn save_ai(app: AppHandle, draft: Draft) -> Result<Tried, String> {
         if matches!(&wanted.choice, Choice::Server { model, .. } | Choice::Remote { model, .. } if model.is_empty()) {
             return Err("Choose a model first.".into());
         }
-        if !wanted.agreed && !wanted.stays_home() {
+        // Mail that stays on the person's own network needs no yes.
+        if !wanted.agreed && !wanted.choice.stays_home() {
             return Err("Tick the box first, so that it's clear where your mail goes.".into());
         }
         let model = Model::open(&wanted.choice, wanted.key()?.as_deref(), &program(&app)?, &|| reader.stopped())?;
@@ -251,7 +250,7 @@ pub async fn save_ai(app: AppHandle, draft: Draft) -> Result<Tried, String> {
                 accounts::save_ai_key(&place, key)?;
                 settings.keys.insert(place.clone());
             }
-            if !wanted.stays_home() {
+            if !wanted.choice.stays_home() {
                 settings.agreed.insert(place);
             }
         }
@@ -288,8 +287,7 @@ pub async fn remove_ai_key(app: AppHandle, place: String) -> Result<(), String> 
             return Err("There is no key for that.".into());
         }
         accounts::remove_ai_key(&place)?;
-        settings.keys.remove(&place);
-        settings.agreed.remove(&place);
+        settings.forget_place(&place);
         if settings.choice.place() == Some(&place) {
             settings.choice = Choice::Off;
         }
@@ -339,6 +337,82 @@ struct Progress {
     of: usize,
 }
 
+/// The chosen model, ready to answer. None if the person pressed Stop in the meantime.
+fn open(app: &AppHandle, store: &Store, settings: &Settings, reader: &Reader, now: DateTime<Utc>) -> Result<Option<Model>, String> {
+    store.refresh_prices(&settings.choice, now);
+    let key = settings.choice.place().map(accounts::ai_key).transpose()?.flatten();
+    match Model::open(&settings.choice, key.as_deref(), &program(app)?, &|| reader.stopped()) {
+        Err(_) if reader.stopped() => Ok(None),
+        model => model.map(Some),
+    }
+}
+
+/// The person's yes to telling this service who writes to them and how often.
+#[tauri::command]
+pub async fn agree_to_history(app: AppHandle, place: String) -> Result<(), String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.start()?;
+        let store = store(&app)?;
+        let mut settings = store.ai_settings()?;
+        settings.agree_to_history(&place)?;
+        store.save_ai_settings(&settings)
+    })
+    .await
+}
+
+/// Has the model write rules from a description. None if the person pressed Stop.
+#[tauri::command]
+pub async fn draft_rules(app: AppHandle, description: String) -> Result<Option<Drafts>, String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.start()?;
+        let (store, now) = (store(&app)?, Utc::now());
+        let settings = store.ai_settings()?;
+        // Fails without the person's yes, so before anything is opened.
+        let history = History::gather(&store, &description, now)?;
+        let question = RuleQuestion::new(&description, &history)?;
+        let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(None) };
+        let drafts = model.draft_rules(&question, &store.custom_rules()?);
+        // An answer that couldn't be used is charged for too.
+        model.save_usage(&store, None, now)?;
+        if reader.stopped() { Ok(None) } else { drafts.map(Some) }
+    })
+    .await
+}
+
+/// Which earlier messages a rule would have listed. The app finds out, not the model.
+#[tauri::command]
+pub async fn try_rule(app: AppHandle, rule: CustomRule) -> Result<RuleMatches, String> {
+    background(move || rule_matches(&store(&app)?, rule, None, Utc::now())).await
+}
+
+/// Has the model choose folders for these senders of one account. Returns how many it
+/// found one for.
+#[tauri::command]
+pub async fn suggest_folders(app: AppHandle, account: String, senders: Vec<String>) -> Result<usize, String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.start()?;
+        let (store, now) = (store(&app)?, Utc::now());
+        let settings = store.ai_settings()?;
+        let account = store.find(&account)?;
+        let history = FolderHistory::gather(&store, &account, &senders, now)?;
+        if history.is_empty() {
+            return Ok(0);
+        }
+        let progress = |done, of| {
+            let _ = app.emit("folder-progress", Progress { done, of });
+        };
+        progress(0, 0);
+        let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(0) };
+        let found = model.choose_folders(&store, &account, &history, &Watch { progress: &progress, cancelled: &|| reader.stopped() });
+        model.save_usage(&store, None, now)?;
+        found
+    })
+    .await
+}
+
 /// Has the chosen model read the listed messages it hasn't read yet, in every
 /// account. Does nothing if AI reading is off or nothing is new.
 #[tauri::command]
@@ -366,13 +440,8 @@ pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("ai-progress", Progress { done, of });
         };
         progress(0, 0);
-        store.refresh_prices(&settings.choice, now);
-        let key = settings.choice.place().map(accounts::ai_key).transpose()?.flatten();
+        let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(()) };
         let stopped = || reader.stopped();
-        let model = match Model::open(&settings.choice, key.as_deref(), &program(&app)?, &stopped) {
-            Err(_) if reader.stopped() => return Ok(()),
-            model => model?,
-        };
         // Only earlier scans are looked up. A new one needs the person's yes, in `check_site`.
         let scans = accounts::urlscan_key()?.map(|key| urlscan::Client::new(&key)).transpose()?;
         let look_up = scans.as_ref().map(|s| s as &dyn LookUp);

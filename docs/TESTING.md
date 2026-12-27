@@ -6,15 +6,16 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, against fake servers | No |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
 | Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
 | Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
 | Phone tests, `android/` | Names of attachments, numbers of links, code style, Android's own checks, and what the manifest may ask for | No |
-| Keyring test | Both sign-ins of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
+| Keyring test | Every sign-in of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
 | Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window. With `saved`, how the rules sort everything the app last read | Yes, prints counts only |
+| [Contact check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | Contacts can be read from the real service, and how many secrets the rules find | Yes, prints counts only |
 | By hand, below | The app works as a person would use it | Yes |
 
 The keyring test needs a working password store, so it only runs when asked. It uses a name of its own there, and leaves real sign-ins alone:
@@ -39,10 +40,15 @@ podman stop mail-tidy-dovecot
 
 ### The app without a real account
 
-To run the built app without touching the saved sign-ins, give it a session of its own. On Linux, start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. On a Mac, start the program inside the app with `HOME` and `CFFIXED_USER_HOME` pointing to an empty folder:
+To run the built app without touching the saved sign-ins, give it a session of its own. On Linux, start it under `dbus-run-session` with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` pointing to empty folders. On a Mac, start the program inside the app with `HOME` and `CFFIXED_USER_HOME` pointing to a folder that holds only an empty Keychain. Without one, the app says that the password store isn't available. The parentheses keep your own Keychain out of it:
 
 ```bash
-T=$(mktemp -d); HOME=$T CFFIXED_USER_HOME=$T "src-tauri/target/release/bundle/macos/Mail Tidy.app/Contents/MacOS/mail-tidy"
+(
+  export HOME=$(mktemp -d); export CFFIXED_USER_HOME=$HOME; K=$HOME/Library/Keychains/login.keychain-db
+  mkdir -p "$HOME/Library/Preferences" "$HOME/Library/Keychains"
+  security create-keychain -p test "$K" && security list-keychains -s "$K" && security default-keychain -s "$K" &&
+    "src-tauri/target/release/bundle/macos/Mail Tidy.app/Contents/MacOS/mail-tidy"
+)
 ```
 
 It opens the practice mailbox. Done, Later, Mark as read and File work there, but only until it closes, and nothing is moved.
@@ -77,20 +83,24 @@ Use a built app (`npm run build -- --debug --no-bundle`, then `src-tauri/target/
 For each service:
 
 - The app connects, shows progress and finishes a scan with the right account name.
-- One "Could go" sender, one person under "Read these" and one copied search all look right in the mail service.
+- One Ads sender, one person under Client emails and one copied search all look right in the mail service.
 - The unread count in the mail service hasn't changed, allowing for new mail.
 - Open works for a message in the inbox, one in a folder and one in Spam: the right message, in the right account.
-- Under "Could go", tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
-- "Possible scams" and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
+- Under Ads, tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
+- Scams and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
-- Under "Read these", press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
+- Under Client emails, press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
 - Where changes aren't allowed, the button says Done, and there is no File button.
 - With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
-- Mark a person as known under "Not sure": they move up to Others you know at once. Remove the mark, and they move back. A company moves to Services you use instead.
-- Under "Read these", no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
+- Mark a person as known under Review: they move to Others you know, under Client emails, at once. Remove the mark, and they move back. A company moves to Services you use instead.
+- Under Client emails, no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
+- The USPS daily digest, medical mail and mail that matches a custom rule are under Client emails, and none of it is under Ads or Review. Advertising isn't there. Fake USPS mail is under Scams or Review.
+- Under Custom rules, add a rule with a word from the subject of a message under Review: it moves to Client emails, under Your rules, at once. Edit the rule so that it no longer matches, and the message moves back. Remove the Porsche Club rule, reopen the app, and it stays gone.
+- Edit the rule to list under Ads: its messages move to Ads, under Your rules, and Open and Flag… work there. A message from a contact, an alert and a possible scam that match it stay where they are.
+- Press Done under Review, go to Client emails and press Undo: Review comes back with the message chosen.
 - Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
-- Under "Read these", press Mark as scam: the message moves to "Possible scams" with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under "Could go".
-- After marking a scam with a link, its site is at the bottom of "Possible scams", and other mail that leads there is a possible scam too. No newsletter service or real company is in that list. Remove takes the site back.
+- Under Client emails, press Mark as scam: the message moves to Scams with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under Ads.
+- After marking a scam with a link, its site is at the bottom of Scams, and other mail that leads there is a possible scam too. No newsletter service or real company is in that list. Remove takes the site back.
 - Flag a contact's message as a scam: only that message moves. Real isn't offered for one the app doesn't doubt.
 - With an AI model on, save a note on a message: the AI reads that one again, and only that one.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
@@ -107,10 +117,22 @@ Filing and marking, for Fastmail and Gmail. Use messages that don't matter:
 - Turn off the network and file a message: it comes back with the reason.
 - After Stop changes, Done is back and File is gone. Disconnect removes the second sign-in too.
 
+Secrets in contacts, for each service. Make a contact for it, with a photo, two phone numbers and a long note that has `PIN: 4821` on a line of its own. In Fastmail, also try a custom field:
+
+- Without `op`, Check contacts lists it with dots in place of the PIN, and says what to install.
+- With `op`, 1Password asks for approval, and the vaults are listed. Declining gives a reason, and nothing is saved.
+- After Save to 1Password, the item named there exists in that vault and holds `4821`. Pressing Save again after a failed check doesn't make a second one.
+- The box starts unticked, and Remove from contact does nothing until it is ticked.
+- Delete the item in 1Password, then press Remove from contact: the app refuses. The contact is unchanged.
+- Change the note in the mail service, then press Remove from contact: the app refuses and says to check again.
+- Under Edit contacts, a read-only token and a sign-in for another account are refused.
+- After a removal, only the PIN is gone. The photo, both phone numbers and the rest of the note are as before, also on a phone that syncs.
+- After Stop changes, Remove from contact asks for permission again. Disconnect takes that account's finds off the page.
+
 With several accounts connected:
 
 - Each message names the right account, and Open goes to that account.
-- "Could go" and "Keep it tidy" have a part for each account.
+- Ads and "Suggested filters" have a part for each account.
 - With one sign-in revoked in the mail service, the other account still updates. Sign in again fixes the first, without reading all of its mail again.
 - Disconnect removes only that account. After the last one, the practice mailbox shows, and reopening stays there.
 
@@ -141,20 +163,28 @@ In the live check's output:
 
 - Most "Sender checks" passed, and few are unclear, untrusted or missing. Many unclear ones mean the result isn't in a header `read_auth` looks at. Many untrusted ones mean the service uses a name `read_auth` doesn't expect.
 - "Act soon" lists few messages. Many mean that a phrase in `CRITICAL_PHRASES` or `CRITICAL_PAIRS` is too common.
-- "Reasons in" shows how often each reason was given in each list. If one reason accounts for real mail in "Possible scams", lower its weight in `phishing.rs`. The counts are safe to share.
+- "Reasons in" shows how often each reason was given in each list. If one reason accounts for real mail in Scams, lower its weight in `phishing.rs`. The counts are safe to share.
 - "Notice" lines say how many pictures were looked at for QR codes, and don't say that a list of scam sites is missing. If no picture from Fastmail is ever read, compare `downloadUrl` in its session with `trusted_for_downloads`.
 - "Web address shape" matches the address bar when a message is open in the browser. Compare the lengths. Gmail's own page shows a longer id, so for Gmail only the Open test counts.
 
 AI reading, once with each of the three choices:
 
 - "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
-- After saving, messages under "Read these" get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
+- After saving, messages under Client emails get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
 - With a model file, close the app while it reads, and once end it from the system monitor (Activity Monitor on a Mac): no `llama-server` is left running. The monitor shows the app twice then, because a second copy watches the model. On Linux, end each of them once.
 - With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
 - After a run, Settings shows its messages and cost. The next day, the cost for the day before is close to what the service's own page says.
 - No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone. The AI use in Settings stays.
-- Show headers works on a message under "Read these" and on a possible scam, with AI reading off.
+- Show headers works on a message under Client emails and on a possible scam, with AI reading off.
+
+Rules and folders from AI, with a remote service and with a model on the computer:
+
+- With a remote service, the first press of Write rules or Suggest folders with AI asks for a yes with a box to tick. Cancel sends nothing. After the yes, neither asks again. Remove key and add it again: it asks again. A model on the computer never asks.
+- Under Custom rules, ask for mail from a club that writes to you, for a shop's mail under Ads, and for something rules can't do, such as deleting old mail. The rules and the examples fit, and the last one is explained. Save, Edit and Dismiss work. Nothing is in the list of rules before Save.
+- Under Suggested filters, after a new check, senders whose mail is mostly in one folder have that folder, with folders for years and months counted as the one they are in. Suggest folders with AI fills in others, Stop works, and the choices are still there after reopening.
+- No AI and disconnecting the account remove the folders that the AI chose.
+- `folder_check` shows how often the model chooses the folder that a sender's mail is already in. Its counts are safe to share: `cargo run --manifest-path core/Cargo.toml --example folder_check -- <app data folder>`, with the service's key on standard input.
 
 URLScan, once:
 
@@ -166,7 +196,7 @@ Gmail only:
 
 - Cancelling a sign-in works, and connecting afterwards succeeds.
 - A second scan is much faster than the first, and "Checking who you write to" is gone or brief.
-- After writing to a sender listed under "Could go", the next scan no longer lists them there.
+- After writing to a sender listed under Ads, the next scan no longer lists them there.
 - The `.json` files in `~/.local/share/app.mailtidy.desktop/` (on a Mac, `~/Library/Application Support/app.mailtidy.desktop/`) have mode 600. The account's own are gone after Disconnect, and all of them after the last one.
 
 iCloud only:
@@ -177,7 +207,7 @@ iCloud only:
 - File and mark mail in Settings asks for no second sign-in. After allowing it, the filing checks pass here too, a new folder shows on icloud.com, and a filed message is in its folder once and no longer in the inbox.
 - File a message, check mail again, and then press Put back: it returns to the inbox. A message said not to be a scam stays that way after it was filed.
 - After an hour without use, File still works at the first try.
-- "Keep it tidy" gives an address to copy, and its steps lead to a rule on icloud.com that does what is shown.
+- "Suggested filters" gives an address to copy, and its steps lead to a rule on icloud.com that does what is shown.
 - In the live check, the sender checks are in the order `bimi`, `arc`, `dmarc`, `dkim-verifier`, `spf`, with `Received` after them, Folders names Inbox, Sent, Trash and Spam, and "Can file mail" says yes. Anything else means that `role` in `icloud.rs` or `read_icloud_auth` has to follow.
 
 The phone app, on a phone with real accounts. Use messages that don't matter:
@@ -222,7 +252,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Disconnect | Passed | Passed |
 | Sign-in carried over from a version with one account | Passed | Passed |
 | Two accounts together | Passed | Passed |
-| Open a message | Not run | Passed for "Read these"; Spam not tried |
+| Open a message | Not run | Passed for Client emails; Spam not tried |
 | Automated mail under "Not sure" is about something important, not advertising | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Counted; nobody has judged the messages | Counted; nobody has judged the messages |
 | Done, Later, Undo and Put back | Passed | Passed |
@@ -252,7 +282,7 @@ Tested on macOS 26.6 on Apple Silicon, without a real account. Nothing in the by
 | --- | --- |
 | Core, script and keyring tests, and the two that download lists | Passed |
 | `npm run build` makes an app and a disk image with a valid ad-hoc signature | Passed |
-| The app opens from the disk image with an empty home folder | Passed; its contents were not looked at |
+| The app opens with an empty home folder and Keychain, and shows the practice mailbox | Passed |
 | The page in the Mac's WebKit with practice mail: light, dark and the smallest window | Passed |
 | The built-in engine reads invented mail on the graphics card | Passed with a small model, through the AI benchmark and not the app |
 | No `llama-server` is left after a normal end or a forced one | Passed, also through the benchmark |

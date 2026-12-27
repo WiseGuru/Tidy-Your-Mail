@@ -10,12 +10,25 @@
 <body>
 <div class="desk">
   <div class="side">
+    <div class="logo"><img src="logo.png" alt=""><h1>Mail Tidy</h1></div>
     <nav aria-label="Sections">
-      <button data-view="read"><span>Read these</span><b id="n-read"></b></button>
-      <button data-view="scams"><span>Possible scams</span><b id="n-scams"></b></button>
-      <button data-view="go"><span>Could go</span><b id="n-go"></b></button>
-      <button data-view="rules"><span>Keep it tidy</span><b id="n-rules"></b></button>
-      <button data-view="alerts"><span>Alerts</span><b id="n-alerts"></b></button>
+      <div role="group" aria-labelledby="nav-read">
+        <p id="nav-read">Read</p>
+        <button data-view="read"><span>Client emails</span><b id="n-read"></b></button>
+      </div>
+      <div role="group" aria-labelledby="nav-delete">
+        <p id="nav-delete">Delete</p>
+        <button data-view="go"><span>Ads</span><b id="n-go"></b></button>
+        <button data-view="scams"><span>Scams</span><b id="n-scams"></b></button>
+      </div>
+      <button data-view="review"><span>Review</span><b id="n-review"></b></button>
+      <div role="group" aria-labelledby="nav-tools">
+        <p id="nav-tools">Tools</p>
+        <button data-view="rules"><span>Suggested filters</span><b id="n-rules"></b></button>
+        <button data-view="custom"><span>Custom rules</span><b id="n-custom"></b></button>
+        <button data-view="contacts"><span>Contacts</span><b id="n-contacts"></b></button>
+        <button data-view="alerts"><span>Alerts</span><b id="n-alerts"></b></button>
+      </div>
     </nav>
     <div class="status">
       <p id="account">Opening…</p>
@@ -26,7 +39,6 @@
     </div>
   </div>
   <main id="main" tabindex="-1">
-    <div class="logo"><img src="logo.png" alt=""><h1>Mail Tidy</h1></div>
     <div id="view"></div>
   </main>
 </div>
@@ -138,6 +150,52 @@
   <p>Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
   <div class="row"><button type="button" id="flag-cancel" class="quiet">Cancel</button></div>
 </dialog>
+<dialog id="rule-dialog" aria-labelledby="rule-title">
+  <form id="rule-form" method="dialog">
+    <h2 id="rule-title">Add a rule</h2>
+    <fieldset class="pick">
+      <legend>List it under</legend>
+      <label><input type="radio" name="rule-list" value="read" checked> Client emails</label>
+      <label><input type="radio" name="rule-list" value="ads"> Ads</label>
+    </fieldset>
+    <p id="rule-about"></p>
+    <label class="field" for="rule-name">Name</label>
+    <input id="rule-name" maxlength="40" autocomplete="off" required placeholder="Garden club">
+    <label class="field" for="rule-words">Words to look for, one per line</label>
+    <textarea id="rule-words" rows="4" aria-describedby="rule-words-hint" placeholder="garden club"></textarea>
+    <p id="rule-words-hint" class="hint">They count in the sender's name and the subject. A line with several words has to match as a whole.</p>
+    <label class="field" for="rule-from">Addresses or websites it comes from, one per line</label>
+    <textarea id="rule-from" rows="3" spellcheck="false" autocapitalize="off" aria-describedby="rule-from-hint" placeholder="gardenclub.org"></textarea>
+    <p id="rule-from-hint" class="hint">Only add a website you trust. A website covers every address there.</p>
+    <p id="rule-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="rule-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="rule-go" class="main">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="history-dialog" aria-labelledby="history-title">
+  <form id="history-form" method="dialog">
+    <h2 id="history-title">Tell the AI about your mail?</h2>
+    <p>To write rules or suggest folders, the AI needs to know what mail you get. It would be sent:</p>
+    <ul>
+      <li>The names and addresses of people and companies that write to you</li>
+      <li>How many messages each sent, and how many you deleted</li>
+      <li>A few of their subjects</li>
+      <li>The names of your folders</li>
+      <li>What you ask for, if you have it write rules</li>
+    </ul>
+    <p>The text of your messages isn't sent. Mail in Spam and possible scams that the app found are left out.</p>
+    <label class="agree"><input id="history-agree" type="checkbox"> <span id="history-text"></span></label>
+    <p id="history-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="history-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="history-go" class="main">Continue</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="changes-dialog" aria-labelledby="changes-title">
   <h2 id="changes-title">File and mark mail</h2>
   <p id="changes-account" class="addr"></p>
@@ -195,6 +253,63 @@
     <button type="button" id="changes-close" class="main">Done</button>
   </div>
 </dialog>
+<dialog id="contacts-dialog" aria-labelledby="contacts-title">
+  <h2 id="contacts-title">Edit contacts</h2>
+  <p id="contacts-account" class="addr"></p>
+
+  <form id="contacts-form">
+    <p>When you press Remove from contact, Mail Tidy can take a password or number out of that contact. It changes nothing else, and never deletes a contact. <span id="contacts-second">It needs a sign-in of its own for that.</span></p>
+    <div id="contacts-fastmail">
+      <ol>
+        <li>In Fastmail, open Settings, then Privacy &amp; Security.</li>
+        <li>Under Connected apps &amp; API tokens, click Manage API tokens, then New API token.</li>
+        <li>For the type, choose JMAP. Include Contacts only, and don't choose read-only access.</li>
+        <li>Copy the token and paste it here.</li>
+      </ol>
+      <p>Fastmail lets this token delete contacts too. Mail Tidy never does.</p>
+      <label class="field" for="contacts-token">Fastmail token for contacts</label>
+      <input id="contacts-token" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="contacts-gmail">
+      <ol>
+        <li>In Google Cloud, open Google Auth Platform, then Data Access, and add the contacts permission that ends in auth/contacts.</li>
+        <li>Click Allow here, and sign in on the page that opens with the address above.</li>
+      </ol>
+      <p>Google's permission also covers adding and deleting contacts. Mail Tidy never does either.</p>
+    </div>
+    <div id="contacts-icloud">
+      <p>For iCloud this uses the password you already gave, because Apple has none that can only read. That password could also add and delete contacts. Mail Tidy never does either.</p>
+    </div>
+    <div id="contacts-waiting" class="notice" role="status" hidden>
+      <p>Finish signing in with Google in your browser.</p>
+      <button type="button" id="contacts-copy-link" class="quiet"></button>
+    </div>
+    <div class="row">
+      <button type="button" id="contacts-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="contacts-go" class="main">Allow</button>
+    </div>
+  </form>
+
+  <div id="contacts-stop"></div>
+  <div class="settings-foot">
+    <p id="contacts-status" role="status"></p>
+    <button type="button" id="contacts-close" class="main">Done</button>
+  </div>
+</dialog>
+<dialog id="vault-dialog" aria-labelledby="vault-title">
+  <form id="vault-form" method="dialog">
+    <h2 id="vault-title">Save to 1Password</h2>
+    <p id="vault-about" class="subject"></p>
+    <p>1Password may ask you to unlock it, and to let Mail Tidy in.</p>
+    <label class="field" for="vault-pick">Vault</label>
+    <select id="vault-pick" required></select>
+    <p id="vault-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="vault-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="vault-go" class="main">Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
   <section>
@@ -218,7 +333,7 @@
   </section>
   <section>
     <h3>AI reading</h3>
-    <p>An AI model can sum up the mail under Read these, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
+    <p>An AI model can sum up the mail under Client emails and Review, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
     <div class="choose"><button type="button" id="open-ai">Set up AI reading</button></div>
     <div id="ai-usage"></div>
     <div id="ai-keys"></div>
@@ -243,7 +358,7 @@
   </section>
   <section>
     <h3>Trash and Keep marks</h3>
-    <p>These are the marks you made under Could go. Clearing them doesn't change any mail.</p>
+    <p>These are the marks you made under Ads. Clearing them doesn't change any mail.</p>
     <div id="clear-marks"></div>
   </section>
   <div class="settings-foot">
@@ -254,7 +369,7 @@
 <dialog id="ai-dialog" aria-labelledby="ai-title">
   <h2 id="ai-title">AI reading</h2>
   <form id="ai-form">
-    <p>The AI reads the full text and headers of the messages under Read these. Possible scams and likely spam are never sent to it. It can make mistakes, so open a message before you act on it.</p>
+    <p>The AI reads the full text and headers of the messages under Client emails and Review. Possible scams and likely spam are never sent to it. It can make mistakes, so open a message before you act on it.</p>
     <fieldset class="pick">
       <legend>Who reads your mail</legend>
       <label><input type="radio" name="ai" value="off"> No AI</label>

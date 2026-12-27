@@ -2,7 +2,7 @@
   "rules": [
     {
       "name": "AI prompt, cases and recommended models -> AI_BENCHMARK.md",
-      "when": ["mail-tidy/bench/", "mail-tidy/core/src/ai/prompt.txt", "mail-tidy/core/src/ai/sites.txt", "mail-tidy/core/src/ai/models.rs", "mail-tidy/core/examples/ai_bench.rs"],
+      "when": ["mail-tidy/bench/", "mail-tidy/core/src/ai/prompt.txt", "mail-tidy/core/src/ai/sites.txt", "mail-tidy/core/src/ai/rules.txt", "mail-tidy/core/src/ai/folders.txt", "mail-tidy/core/src/ai/models.rs", "mail-tidy/core/examples/ai_bench.rs"],
       "require": ["docs/AI_BENCHMARK.md"],
       "note": "The results there hold only for the prompt and cases they were measured with, and the marks in the list of models come from them. Say what changed, or run the benchmark again."
     },
@@ -10,6 +10,7 @@
       "name": "Code that touches mail, sign-ins or downloads -> SECURITY.md",
       "when": [
         "mail-tidy/core/src/jmap.rs", "mail-tidy/core/src/gmail.rs", "mail-tidy/core/src/google.rs", "mail-tidy/core/src/filing.rs",
+        "mail-tidy/core/src/carddav.rs", "mail-tidy/core/src/carddav/", "mail-tidy/core/src/contacts/", "mail-tidy/core/src/gmail/", "mail-tidy/core/src/jmap/contacts.rs",
         "mail-tidy/core/src/accounts.rs", "mail-tidy/core/src/setup.rs", "mail-tidy/core/src/marks.rs", "mail-tidy/core/src/bad_sites.rs",
         "mail-tidy/core/src/download.rs", "mail-tidy/core/src/qr.rs", "mail-tidy/core/src/source.rs", "mail-tidy/core/src/urlscan.rs", "mail-tidy/core/src/web.rs"
       ],
@@ -21,6 +22,7 @@
       "when": [
         "mail-tidy/core/src/ai/client.rs", "mail-tidy/core/src/ai/engine.rs", "mail-tidy/core/src/ai/run.rs", "mail-tidy/core/src/ai/question.rs", "mail-tidy/core/src/ai/reading.rs",
         "mail-tidy/core/src/ai/settings.rs", "mail-tidy/core/src/ai/sites.rs", "mail-tidy/core/src/ai/prices.rs",
+        "mail-tidy/core/src/ai/history.rs", "mail-tidy/core/src/ai/rules.rs", "mail-tidy/core/src/ai/folders.rs", "mail-tidy/core/examples/folder_check.rs",
         "mail-tidy/src-tauri/src/", "mail-tidy/src-tauri/capabilities/", "mail-tidy/src-tauri/tauri.conf.json"
       ],
       "require": ["docs/SECURITY.md"],
@@ -49,7 +51,7 @@
     },
     {
       "name": "Live check and scripts -> TESTING.md",
-      "when": ["mail-tidy/core/examples/live_check.rs", "mail-tidy/scripts/"],
+      "when": ["mail-tidy/core/examples/live_check.rs", "mail-tidy/core/examples/contact_check.rs", "mail-tidy/scripts/"],
       "require": ["docs/TESTING.md"],
       "note": "The test layers and how to read the live check's output are described there."
     }

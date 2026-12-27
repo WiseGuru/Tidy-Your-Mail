@@ -407,6 +407,11 @@ pub(crate) fn folder_key(name: &str) -> String {
     Sha256::digest(name).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+/// The key of the folder that the message with this id is in.
+pub(crate) fn folder_of(id: &str) -> Option<&str> {
+    id.split('-').next()
+}
+
 /// Where the message with this id is.
 pub(crate) fn place<'a>(folders: &'a [Folder], id: &str) -> Option<(&'a Folder, u32, u32)> {
     let mut pieces = id.split('-');

@@ -1,6 +1,7 @@
 //! Invented mail, so the app can be tried without anyone's account.
 
 use crate::ai::question::{Category, Caution, Importance, Reading};
+use crate::custom_rules::Rules;
 use crate::filing::{Filing, Layout, MonthStyle, Topic};
 use crate::*;
 use chrono::Duration;
@@ -52,6 +53,9 @@ const SINGLES: &[One] = &[
     ("June Abernathy", "june.abernathy@neighbors.example", "Can you help me?", "I need some gift cards for my niece today. I'm in a meeting, so please don't call.", 1, true, false),
     ("Joint Comfort Offers", "news@joint-comfort.example", "You have been selected", "Try our new cream free for 30 days.", 4, true, true),
     ("Grand Prize Center", "winner@grand-prize.example", "You have won", "Claim your reward today.", 1, true, false),
+    ("USPS Informed Delivery", "digest@email.informeddelivery.usps.com", "Your Daily Digest is ready to view", "You have 3 mailpieces and 1 package arriving soon.", 0, true, true),
+    ("Lakeside Region, Porsche Club", "news@lakeside-region.example", "January drive and lunch", "Meet at the library parking lot at 9 am. Lunch is at noon.", 2, true, true),
+    ("Birchwood Clinic", "no-reply@birchwoodclinic.example", "New message from your care team", "Sign in to the patient portal to read it.", 1, true, true),
     ("Martin Oduya", "martin.oduya@example.net", "Question about the piano", "Hello, I saw your notice at the library. Is the piano still available?", 5, true, false),
     ("Cedar Valley Credit Union", "alerts@cedarvalleycu.example", "New sign-in to your account", "Someone signed in from a device we haven't seen before. If it wasn't you, call us.", 1, true, false),
     ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your November statement is available.", 36, false, true),
@@ -60,6 +64,8 @@ const SINGLES: &[One] = &[
 ];
 /// Senders whose address failed the mail service's check.
 const FORGED: &[&str] = &["alert@cedar-valley-verify.example", "winner@grand-prize.example"];
+/// A folder that one sender's mail last went to.
+const PETS: (&str, &str) = ("practice-pets", "Pets");
 /// Subjects of the messages above that landed in Spam.
 const IN_SPAM: &[&str] = &["New phone number", "You have won"];
 /// Senders of list mail that gives no standard way to unsubscribe.
@@ -113,9 +119,11 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
         people: People {
             contacts: set(&["nora@whitfield.example", "theo@whitfield.example"]),
             written_to: set(&["june.abernathy@neighbors.example", "nora@whitfield.example"]),
+            rules: Rules::default().0,
             ..Default::default()
         },
         notices: Vec::new(),
+        folders: vec![KnownFolder { id: PETS.0.into(), path: PETS.1.into() }],
     }
 }
 
@@ -147,14 +155,16 @@ pub(crate) fn filing() -> Filing {
         topic("practice-bills", "Bills", Layout::Month(MonthStyle::Name)),
         topic("practice-health", "Health", Layout::Year),
         topic("practice-family", "Family", Layout::Straight),
+        topic(PETS.0, PETS.1, Layout::Straight),
     ];
-    let last = [("frontdesk@larkspurdental.example".to_string(), "practice-health".to_string())].into();
-    Filing { allowed: true, topics, last }
+    let last = [("frontdesk@larkspurdental.example", "practice-health"), ("news@pawprintpantry.example", PETS.0)].map(|(sender, topic)| (sender.to_string(), topic.to_string())).into();
+    Filing { allowed: true, contacts_allowed: true, topics, last }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn sample_shows_every_kind_of_suggestion() {
@@ -167,8 +177,10 @@ mod tests {
         assert_eq!(from(&r.likely_spam), ["news"]);
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
         assert_eq!(from(&r.read_urgent), ["alerts"], "the real credit union, not the forged one");
-        assert_eq!(from(&r.read_services), ["statements"]);
-        assert_eq!(r.read_check.len(), 3);
+        assert_eq!(from(&r.read_services), ["digest", "statements"]);
+        assert_eq!(r.read_check.len(), 5);
+        let always = r.read_check.iter().filter(|i| i.always);
+        assert_eq!(always.map(|i| i.from_name.as_str()).collect::<BTreeSet<_>>(), ["Birchwood Clinic", "Lakeside Region, Porsche Club", "Larkspur Dental"].into());
         let basis = |e: &str| r.delete_groups.iter().find(|g| g.from_email.starts_with(e)).map(|g| g.basis);
         assert_eq!(basis("deals@"), Some(Basis::Usually));
         assert_eq!(basis("offers@"), Some(Basis::Sometimes));

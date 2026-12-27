@@ -30,7 +30,7 @@ pub struct Sorted {
     pub id: String,
     pub group: Group,
     pub item: ReadItem,
-    /// The desktop would list it under "Read these": unread, recent and not put aside.
+    /// The desktop would list it under Client emails or Review: unread, recent and not put aside.
     pub is_new: bool,
 }
 
@@ -80,6 +80,7 @@ pub fn sort(mailbox: &Mailbox, inbox: &HashSet<String>, now: DateTime<Utc>) -> V
 mod tests {
     use super::*;
     use crate::analyze::{analyze, tests::{every_case, now, FRIEND}};
+    use crate::custom_rules::{CustomRule, RuleList};
     use crate::phishing::{Auth, Body};
     use chrono::Duration;
 
@@ -115,6 +116,29 @@ mod tests {
             }
             let suspected = group == Group::PossibleScams;
             assert_eq!((item.can_clear, item.can_file, item.can_set_aside), (suspected, !suspected, !suspected), "{name}");
+        });
+    }
+
+    #[test]
+    fn an_ads_rule_moves_only_mail_that_nothing_speaks_for() {
+        let words = ["dinner", "invoice", "unexpected login", "shipped", "selected"].map(String::from);
+        let ads = CustomRule { name: "Ads".into(), words: words.into(), list: RuleList::Ads, ..Default::default() };
+        every_case(|name, mut mailbox| {
+            let (before, _) = group_of_last(&mailbox);
+            mailbox.people.rules.insert(ads.clone());
+            let (after, item) = group_of_last(&mailbox);
+            let last = mailbox.messages.last().unwrap();
+            let matters = mailbox.people.know(&last.from_email) || last.cleared || last.pinned || last.auth == Auth::Fail;
+            assert!(after == before || after == Group::Rest, "{name}");
+            if matters || matches!(before, Group::PossibleScams | Group::ActSoon | Group::LikelySpam) {
+                assert_eq!(after, before, "{name}");
+            }
+            // Never on the desktop, and slow to look through.
+            if !last.unread || last.auth == Auth::Fail {
+                return;
+            }
+            let listed = analyze(&mailbox, now(), false).ads_by_rule;
+            assert!(listed.is_empty() || after == Group::Rest && item.rule == listed[0].rule, "{name}");
         });
     }
 

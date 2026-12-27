@@ -1,13 +1,17 @@
-//! Has the chosen model read the mail that is listed under "Read these".
+//! Has the chosen model read the mail that is listed under Client emails and Review.
 
 use super::client::{Client, Found, Problem, Said};
 use super::engine::Engine;
+use super::folders::{self, FolderChoices, FolderQuestion};
+use super::history::FolderHistory;
 use super::question::{Question, Reading, PROMPT};
 use super::reading::Read;
+use super::rules::{self, Drafts, RuleQuestion};
 use super::settings::{Choice, Service};
 use super::sites::{self, SiteQuestion};
 use super::usage::Tally;
 use crate::accounts::{Account, Store};
+use crate::custom_rules::CustomRule;
 use crate::overview::{self, Overview};
 use crate::site_checks::{any_malicious, SiteCheck};
 use crate::source::{Source, Sources};
@@ -16,7 +20,7 @@ use crate::{DateTime, ReadItem, Utc};
 use reqwest::Url;
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -108,7 +112,7 @@ impl Model {
     }
 
     /// Saves what it was asked since the last time. `run` is when the run started,
-    /// or None for a practice message.
+    /// or None for anything but reading mail.
     pub fn save_usage(&self, store: &Store, run: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Result<(), String> {
         store.add_ai_usage(&self.choice, self.asked.take(), run, now)
     }
@@ -147,6 +151,72 @@ impl Model {
     }
 
     /// Reads one invented message, to show that the model works and how fast it is.
+    /// Refuses what was put together for another model, which she may not have agreed to.
+    fn check_made_for(&self, choice: &Choice) -> Result<(), String> {
+        if *choice != self.choice {
+            return Err("Another AI model was chosen in the meantime. Try again.".into());
+        }
+        Ok(())
+    }
+
+    /// Rules from the person's own words, for them to look at. `taken` are their own rules.
+    pub fn draft_rules(&self, question: &RuleQuestion, taken: &BTreeSet<CustomRule>) -> Result<Drafts, String> {
+        self.check_made_for(&question.history.made_for)?;
+        let said = self.ask(rules::PROMPT, &question.as_data(), &question.schema()).map_err(Problem::text)?;
+        question.check(&said.text, taken)
+    }
+
+    /// Chooses folders for these senders and saves the choices as it goes. Returns how
+    /// many it found one for. An answer it can't use doesn't stop the rest.
+    pub fn choose_folders(&self, store: &Store, account: &Account, history: &FolderHistory, watch: &Watch) -> Result<usize, String> {
+        self.check_made_for(&history.made_for)?;
+        let senders = &history.senders[..history.senders.len().min(folders::MAX_SENDERS)];
+        let (mut found, mut problem) = (0, None);
+        (watch.progress)(0, senders.len());
+        for (n, some) in senders.chunks(folders::SENDERS_AT_ONCE).enumerate() {
+            if (watch.cancelled)() {
+                break;
+            }
+            match self.folders_for(&FolderQuestion { history, senders: some }) {
+                Ok(chosen) => {
+                    found += chosen.len();
+                    store.add_folder_choices(account, chosen)?;
+                }
+                Err(Problem::Service(why)) => return Err(why),
+                Err(why) => problem = Some(why.text()),
+            }
+            (watch.progress)(senders.len().min((n + 1) * folders::SENDERS_AT_ONCE), senders.len());
+        }
+        problem.filter(|_| found == 0).map_or(Ok(found), Err)
+    }
+
+    /// How often it chooses the folder that a sender's mail is already in. Saves nothing.
+    pub fn check_folders(&self, history: &FolderHistory, known: &FolderChoices, watch: &Watch) -> Result<Agreement, String> {
+        self.check_made_for(&history.made_for)?;
+        let mut all = Agreement::default();
+        for (n, some) in history.senders.chunks(folders::SENDERS_AT_ONCE).enumerate() {
+            (watch.progress)(n * folders::SENDERS_AT_ONCE, history.senders.len());
+            let hidden = history.hiding(some);
+            match self.folders_for(&FolderQuestion { history: &hidden, senders: some }) {
+                Ok(chosen) => for sender in some {
+                    match chosen.get(&sender.email) {
+                        Some(folder) if known.get(&sender.email) == Some(folder) => all.same += 1,
+                        Some(_) => all.different += 1,
+                        None => all.none += 1,
+                    }
+                },
+                Err(Problem::Service(why)) => return Err(why),
+                Err(_) => all.unusable += some.len(),
+            }
+        }
+        Ok(all)
+    }
+
+    fn folders_for(&self, question: &FolderQuestion) -> Result<FolderChoices, Problem> {
+        let said = self.ask(folders::PROMPT, &question.as_data(), &question.schema())?;
+        question.check(&said.text).map_err(Problem::Message)
+    }
+
     pub fn try_out(&self, now: DateTime<Utc>) -> Result<(Reading, Duration), String> {
         let all = overview::practice(now);
         let item = all.read_check.iter().find(|i| !i.destinations.is_empty()).ok_or("The practice mail is missing.")?;
@@ -155,6 +225,17 @@ impl Model {
         let reading = self.read(&Question { item, source: &source, now }).map_err(Problem::text)?;
         Ok((reading, started.elapsed()))
     }
+}
+
+/// Senders by whether the model chose the folder that their mail is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Agreement {
+    pub same: usize,
+    pub different: usize,
+    /// It chose no folder.
+    pub none: usize,
+    /// They were in a question with an answer that couldn't be used.
+    pub unusable: usize,
 }
 
 /// How the window follows along.
@@ -263,6 +344,7 @@ mod tests {
     use super::*;
     use crate::accounts::tests::TempStore;
     use crate::ai::client::tests::{chat_answer, service, Log};
+    use crate::ai::history::{self, tests::mail, History};
     use crate::ai::question::tests::{answer, now};
     use crate::ai::settings::Settings;
     use crate::flags::Flag;
@@ -591,5 +673,100 @@ mod tests {
         read(&store, &account, &model, &|| false).0.unwrap();
         store.remove(&account).unwrap();
         assert!(!store.readings_file(&account).exists() && store.ai_settings().unwrap() == Settings::default());
+    }
+
+    /// Two senders she deletes some mail from, and another whose mail is in Garden.
+    fn with_folders(name: &str) -> (TempStore, Account) {
+        let from = |email: &str, folder: Option<&str>| (0..20).map(|n| Message {
+            bulk: true, trashed: n % 2 == 0, folders: folder.filter(|_| n % 2 == 1).map(String::from).into_iter().collect(), ..mail(&format!("{email}{n}"), email, "Weekly news", n)
+        }).collect::<Vec<_>>();
+        history::tests::store(name, [from("a@a.example", None), from("b@b.example", None), from("c@c.example", Some("g"))].concat(), &[("g", "Garden"), ("o", "Other")])
+    }
+    fn folder_of(store: &Store, sender: &str) -> Option<(String, bool)> {
+        let all = overview(store, now()).unwrap().unwrap();
+        let rule = all.accounts[0].rules.iter().find(|r| r.from_email == sender).unwrap_or_else(|| panic!("no filter for {sender}"));
+        rule.folder.clone().map(|f| (f.path, f.by_ai))
+    }
+    fn unwatched() -> Watch<'static> {
+        Watch { progress: &|_, _| (), cancelled: &|| false }
+    }
+
+    #[test]
+    fn the_ai_chooses_folders_only_where_the_apps_own_rules_found_none() {
+        let (store, account) = with_folders("ai-folders");
+        assert_eq!((folder_of(&store, "a@a.example"), folder_of(&store, "c@c.example")), (None, Some(("Garden".into(), false))));
+        let wanted = ["a@a.example", "b@b.example", "c@c.example", "x@x.example"].map(String::from);
+        assert!(FolderHistory::gather(&store, &account, &wanted, now()).is_err(), "she didn't agree yet");
+        history::tests::agree(&store);
+        let history = FolderHistory::gather(&store, &account, &wanted, now()).unwrap();
+
+        let (mut model, log) = model(vec![(200, chat_answer(&json!({ "answers": [{ "sender": 1, "folder": "1" }, { "sender": 2, "folder": "none" }] }).to_string()))]);
+        assert!(model.choose_folders(&store, &account, &history, &unwatched()).is_err() && log.lock().unwrap().is_empty(), "put together for another model");
+        model.choice = history.made_for.clone();
+        assert_eq!(model.choose_folders(&store, &account, &history, &unwatched()).unwrap(), 1);
+        let sent = format!("{:?}", log.lock().unwrap());
+        assert!(sent.contains("a@a.example") && sent.contains("Garden") && !sent.contains("x@x.example"));
+        assert_eq!((folder_of(&store, "a@a.example"), folder_of(&store, "b@b.example")), (Some(("Garden".into(), true)), None));
+        assert_eq!(folder_of(&store, "c@c.example"), Some(("Garden".into(), false)));
+
+        // Gone with the folder, with AI reading and with the account.
+        let mut saved = store.saved_mailbox(&account).unwrap().mailbox;
+        saved.folders.clear();
+        store.save_mailbox(&account, saved, now()).unwrap();
+        assert_eq!(folder_of(&store, "a@a.example"), None);
+        let file = store.folder_choices_file(&account);
+        assert!(file.exists());
+        let on = store.ai_settings().unwrap();
+        store.save_ai_settings(&Settings { choice: Choice::Off, ..on.clone() }).unwrap();
+        assert!(!file.exists());
+        store.save_ai_settings(&on).unwrap();
+        store.add_folder_choices(&account, [("a@a.example".to_string(), "g".to_string())].into()).unwrap();
+        store.remove(&account).unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_check_hides_the_answer_and_counts_how_often_the_model_agrees() {
+        let (store, account) = with_folders("ai-folder-check");
+        assert!(FolderHistory::with_known_folders(&store, &account, now()).is_err());
+        history::tests::agree(&store);
+        let (history, known) = FolderHistory::with_known_folders(&store, &account, now()).unwrap();
+        assert_eq!(known, [("c@c.example".to_string(), "g".to_string())].into());
+        let (mut model, log) = model(vec![(200, chat_answer(&json!({ "answers": [{ "sender": 1, "folder": "1" }] }).to_string()))]);
+        model.choice = history.made_for.clone();
+        assert_eq!(model.check_folders(&history, &known, &unwatched()).unwrap(), Agreement { same: 1, ..Default::default() });
+        let sent = format!("{:?}", log.lock().unwrap());
+        assert_eq!(sent.matches("c@c.example").count(), 1, "not beside its folder");
+        assert!(!store.folder_choices_file(&account).exists());
+    }
+
+    #[test]
+    fn choosing_folders_can_be_stopped_and_an_unusable_answer_is_reported() {
+        let (store, account) = with_folders("ai-folders-stop");
+        history::tests::agree(&store);
+        let history = FolderHistory::gather(&store, &account, &["a@a.example".to_string()], now()).unwrap();
+        let (mut model, log) = model(vec![(200, chat_answer(&json!({ "answers": [{ "sender": 1, "folder": "9" }] }).to_string()))]);
+        model.choice = history.made_for.clone();
+        let stopped = Watch { progress: &|_, _| (), cancelled: &|| true };
+        assert_eq!(model.choose_folders(&store, &account, &history, &stopped).unwrap(), 0);
+        assert!(log.lock().unwrap().is_empty());
+        assert!(model.choose_folders(&store, &account, &history, &unwatched()).is_err());
+        assert!(!store.folder_choices_file(&account).exists());
+        assert_eq!(model.asked.get().requests, 1, "it was still paid for");
+    }
+
+    #[test]
+    fn rules_are_drafted_only_by_the_model_she_agreed_to() {
+        let (store, _) = with_folders("ai-rules");
+        history::tests::agree(&store);
+        let history = History::gather(&store, "All from a@a.example", now()).unwrap();
+        let question = RuleQuestion::new("All from a@a.example", &history).unwrap();
+        let written = json!({ "possible": "yes", "rules": [{ "name": "Weekly", "list": "ads", "words": [], "addresses": [1], "websites": [] }] });
+        let (mut model, log) = model(vec![(200, chat_answer(&written.to_string()))]);
+        assert!(model.draft_rules(&question, &BTreeSet::new()).is_err() && log.lock().unwrap().is_empty());
+        model.choice = history.made_for.clone();
+        let drafts = model.draft_rules(&question, &BTreeSet::new()).unwrap();
+        assert_eq!(drafts.rules[0].from, ["a@a.example"]);
+        assert!(!store.custom_rules().unwrap().contains(&drafts.rules[0]), "only a draft");
     }
 }

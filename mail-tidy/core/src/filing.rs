@@ -9,10 +9,10 @@ use crate::accounts::{delete, Account, Store};
 use crate::problem::Problem;
 use crate::review::SetAside;
 use crate::web::plain;
-use crate::{clean_address, clean_text, MAX_NAME};
+use crate::{clean_address, clean_text, KnownFolder, MAX_NAME};
 use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const FILE: &str = "filing.json";
 const WHAT: &str = "folders you file into";
@@ -67,6 +67,40 @@ impl Folders {
         }
         names.reverse();
         names
+    }
+
+    fn own(&self, id: &str) -> Option<&Folder> {
+        self.get(id).filter(|f| f.role == Role::Folder)
+    }
+
+    /// The folder that mail in this one counts for: "Bills" for "Bills > 2026 > 12".
+    /// None if it isn't one of the person's own.
+    fn topic(&self, id: &str) -> Option<&Folder> {
+        let outer = |f: &Folder| f.parent.as_deref().and_then(|p| self.own(p));
+        let mut folder = self.own(id)?;
+        if let Some(year) = outer(folder) {
+            if as_year(&year.name).is_some_and(|y| is_month_of(y, &folder.name)) {
+                folder = year;
+            }
+        }
+        if as_year(&folder.name).is_some() {
+            folder = outer(folder)?;
+        }
+        Some(folder).filter(|f| as_year(&f.name).is_none())
+    }
+
+    /// The topics that a message in these folders belongs to, as `Message.folders` has them.
+    pub(crate) fn topics<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let found: BTreeSet<&str> = ids.into_iter().filter_map(|id| Some(self.topic(id)?.id.as_str())).collect();
+        found.into_iter().map(String::from).collect()
+    }
+
+    /// Every folder that can be a topic, in alphabetical order.
+    pub(crate) fn known(&self) -> Vec<KnownFolder> {
+        let mut all: Vec<KnownFolder> =
+            self.0.iter().filter(|f| self.topic(&f.id).is_some_and(|t| t.id == f.id)).map(|f| KnownFolder { id: f.id.clone(), path: self.path(&f.id) }).collect();
+        all.sort_by_key(|f| f.path.to_lowercase());
+        all
     }
 
     fn path(&self, id: &str) -> String {
@@ -126,6 +160,11 @@ impl Folders {
 
 fn as_year(name: &str) -> Option<i32> {
     name.trim().parse().ok().filter(|year| name.trim().len() == 4 && YEARS.contains(year))
+}
+
+/// However she writes it, such as "3", "03" or "March".
+fn is_month_of(year: i32, name: &str) -> bool {
+    name.trim().parse().is_ok_and(|n: u32| (1..=12).contains(&n)) || MonthStyle::ALL.iter().any(|style| style.names_a_month_of(year, name))
 }
 
 /// Folder names can come from anyone who shares a folder, and are only ever text.
@@ -244,6 +283,10 @@ pub struct Topic {
 pub struct Filing {
     /// She let the app change this account's mail.
     pub allowed: bool,
+    /// She let the app take secrets out of this account's contacts, which is a
+    /// permission of its own.
+    #[serde(default)]
+    pub contacts_allowed: bool,
     pub topics: Vec<Topic>,
     /// The topic each sender's mail last went to, by address.
     pub(crate) last: BTreeMap<String, String>,
@@ -280,7 +323,7 @@ impl Store {
     }
 
     /// Adds what was set up for the account on another computer. What was chosen
-    /// here stays as it is, and being allowed to change mail isn't carried over.
+    /// here stays as it is, and being allowed to change mail or contacts isn't carried over.
     pub(crate) fn add_filing(&self, account: &Account, other: &Filing) -> Result<(), String> {
         self.change_filing(account, |here| {
             for topic in &other.topics {
@@ -304,6 +347,10 @@ impl Store {
     /// Topics are kept when it is turned off, for if it is turned on again.
     pub fn allow_changes(&self, account: &Account, allowed: bool) -> Result<(), String> {
         self.change_filing(account, |f| f.allowed = allowed)
+    }
+
+    pub fn allow_contact_changes(&self, account: &Account, allowed: bool) -> Result<(), String> {
+        self.change_filing(account, |f| f.contacts_allowed = allowed)
     }
 
     /// Adds a topic, or changes the layout of one that is there.
@@ -466,6 +513,26 @@ mod tests {
     }
     fn plain_folder(id: &str, parent: Option<&str>, name: &str) -> Folder {
         folder(id, parent, name, Role::Folder)
+    }
+
+    #[test]
+    fn folders_for_years_and_months_count_as_the_one_they_are_in() {
+        let mut all = Fake::with_message_in(&[]).folders;
+        all.extend([
+            plain_folder("b26-3", Some("b26"), "3"), plain_folder("b26-x", Some("b26"), "Car"), plain_folder("sh-m", Some("sh"), "May"),
+            plain_folder("y", None, "2024"), plain_folder("ar24", Some("ar"), "2024"),
+        ]);
+        let folders = Folders(all);
+        let topic = |id: &str| folders.topics([id]).pop();
+        for (id, is) in [("b", "b"), ("b25", "b"), ("b25d", "b"), ("b26-11", "b"), ("b26-3", "b"), ("b26-x", "b26-x"), ("sh-m", "sh-m")] {
+            assert_eq!(topic(id).as_deref(), Some(is), "{id}");
+        }
+        for none in ["in", "ar", "tr", "se", "y", "ar24", "gone"] {
+            assert_eq!(topic(none), None, "{none}");
+        }
+        assert_eq!(folders.topics(["b25d", "in", "b26", "sh"]), ["b", "sh"], "each once");
+        let known: Vec<String> = folders.known().into_iter().map(|f| f.path).collect();
+        assert_eq!(known, ["Bills", "Bills > 2026 > Car", "Shopping", "Shopping > May"]);
     }
 
     /// Bills has 2025, by name, and 2026, by number. One message, wherever `here` says.

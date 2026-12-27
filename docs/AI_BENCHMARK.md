@@ -20,6 +20,8 @@ How well different models read mail with the app's own prompt, client and checks
 
 **Real mail:** 200 of the owner's own messages, read only by local models and Fireworks. There is no right answer for these, so they show cost, speed and how often a model raises a caution. Only counts leave that folder.
 
+The benchmark doesn't measure the two other prompts, `rules.txt` for writing custom rules and `folders.txt` for choosing folders. For folders, `folder_check` compares a model with folders that mail is already in: see [TESTING.md](TESTING.md#by-hand).
+
 ## Results
 
 Prompt version 7, llama.cpp b13368, 2026-12-24. All numbers but time, size and cost are percentages. Each message was read three times, and once by Opus and Sonnet.

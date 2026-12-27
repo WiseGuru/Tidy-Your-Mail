@@ -32,6 +32,7 @@ mod service;
 pub(crate) use change::{Changer, Copied, Spot};
 #[cfg(feature = "phone")]
 pub(crate) use change::Label;
+pub(crate) use filer::for_filing;
 pub use filer::Filer;
 pub(crate) use service::{Login, Words};
 

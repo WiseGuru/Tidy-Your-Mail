@@ -31,7 +31,7 @@ const SERVICES = {
     stop: STOP_SECOND_SIGN_IN,
     stopped: "To end the sign-in itself, remove it in Fastmail too.",
     makeRule: "Click Create rule beside the search bar and choose the action shown here.",
-    actions: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters" },
+    actions: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters", known: "Move to, then pick the folder below" },
   },
   gmail: {
     name: "Gmail", open: "Open in Gmail",
@@ -41,16 +41,16 @@ const SERVICES = {
     stop: STOP_SECOND_SIGN_IN,
     stopped: "To end the sign-in itself, remove it in your Google Account too.",
     makeRule: "Open the search options in the search bar, click Create filter and choose the action shown here.",
-    actions: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters" },
+    actions: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters", known: "Skip the Inbox, and Apply the label below" },
   },
   icloud: {
     name: "iCloud Mail", open: "Open iCloud Mail",
-    access: "Mail Tidy only reads your mail and contacts, unless you let it file messages later in Settings. Apple has no read-only sign-in, so this password would also let an app delete and send mail, and change your contacts. Mail Tidy never does any of that.",
+    access: "Mail Tidy only reads your mail and contacts, unless you let it file messages or edit contacts later in Settings. Apple has no read-only sign-in, so this password would also let an app delete and send mail, and delete contacts. Mail Tidy never does any of that.",
     rescue: "To rescue it, open iCloud Mail, look in Junk and move it to your inbox.",
     noRules: "This version can't add rules to iCloud Mail, so you add the ones you like yourself.",
     stop: "Mail Tidy will only read this mail again. Your folder choices are kept.",
     stopped: "It still reads it.",
-    actions: { trash: "Move it to Trash", folder: "Move it to a folder, such as Newsletters" },
+    actions: { trash: "Move it to Trash", folder: "Move it to a folder, such as Newsletters", known: "Move it to the folder below" },
   },
 };
 const serviceOf = (account) => SERVICES[account.provider];
@@ -161,7 +161,7 @@ async function changeFlag(command, args, done) {
 function sayReal(item) {
   lastSetAside = null;
   return changeFlag("mark_real", { account: item.account, id: item.id },
-    () => (item.can_say_not_spam ? `${item.from_email} won't be listed as spam` : item.can_clear ? "Moved out of Possible scams" : "You said it's real"));
+    () => (item.can_say_not_spam ? `${item.from_email} won't be listed as spam` : item.can_clear ? "Moved out of Scams" : "You said it's real"));
 }
 function removeFlag(item) {
   lastSetAside = null;
@@ -170,7 +170,7 @@ function removeFlag(item) {
 const FLAGGED = { scam: "Flagged as a scam", spam: "Flagged as spam", other: "Your note is saved" };
 function flag(item, chosen) {
   // Only these two take it out of the list that Undo is above.
-  lastSetAside = chosen.kind === "other" ? null : { item, flagged: true };
+  lastSetAside = chosen.kind === "other" ? null : { item, flagged: true, from: view };
   return changeFlag("flag_message", { account: item.account, id: item.id, flag: chosen },
     ({ sender: withSender, sites }) => {
       const covers = [withSender ? item.from_email : null, sites.length ? `mail that leads to ${sites[0]}${sites.length > 1 ? ` or ${plural(sites.length - 1, "other site")}` : ""}` : null].filter(Boolean);
@@ -185,8 +185,8 @@ function openFlag(item) {
   $("flag-subject").textContent = item.subject || "(no subject)";
   $("flag-choices").replaceChildren(...[
     item.can_say_real || item.can_say_not_spam ? choice("Real", "You're sure it's genuine. The app stops doubting it.", () => sayReal(item)) : null,
-    choice("Scam", "Someone is trying to trick you. It goes to Possible scams.", () => flag(item, { kind: "scam" })),
-    choice("Spam", "Unwanted, but not dangerous. It goes to Looks like spam, under Could go.", () => flag(item, { kind: "spam" })),
+    choice("Scam", "Someone is trying to trick you. It goes to Scams.", () => flag(item, { kind: "scam" })),
+    choice("Spam", "Unwanted, but not dangerous. It goes to Ads.", () => flag(item, { kind: "spam" })),
   ].filter(Boolean));
   $("flag-note").value = item.flag?.kind === "other" ? item.flag.note : "";
   $("flag-dialog").showModal();
@@ -281,6 +281,7 @@ const TONES = {
   later: { tone: "aside", label: "Later: back tomorrow" },
   scam: { tone: "trash", label: "Possible scam" },
   spam: { tone: "unsure", label: "Looks like spam" },
+  ads: { tone: "aside", label: "Your rule" },
 };
 const GROUP_TONES = {
   usually: { tone: "trash", label: "Likely trash" },
@@ -378,7 +379,7 @@ function whatChanges(item) {
     : `Done and Later only change this list. The message stays as it is in ${service}.`;
 }
 
-/* The dashboard: every message that may be real, one line each, with the chosen one beside them. */
+/* The two pages with a list: every message that may be real, one line each, with the chosen one beside them. */
 const REVIEW = [
   { kind: "contact", list: "read_known", only: (item) => item.contact, title: "Your contacts",
     advice: () => "" },
@@ -399,11 +400,23 @@ const keyOf = (item) => `${item.account} ${item.id || `${item.from_email} ${item
    place changes: `kind` still decides its color, badge and advice, because a scammer can write
    something that seems to need an answer. If there is any doubt about it, it stays where it was. */
 const NEEDS_YOU = "needs";
+/* What the person asked to always see is with the mail to read, whoever sent it. Here too,
+   only its place changes: one from a stranger still says that the app isn't sure about it. */
+const ALWAYS = "always";
+/* The same for mail that matches a rule of the person's own. */
+const BY_RULE = "rule";
 const inDoubt = (item) => item.ai?.cautions.length > 0 || item.site_checks.some((c) => c.finding === "malicious");
-const groupOf = (item, kind) => (kind !== "contact" && item.ai?.importance === "act" && !inDoubt(item) ? NEEDS_YOU : kind);
-const GROUPS = REVIEW.flatMap(({ kind, title }) => [{ id: kind, title }, ...(kind === "contact" ? [{ id: NEEDS_YOU, title: "Needs you" }] : [])]);
-function toReview() {
-  const all = REVIEW.flatMap(({ kind, list, only = () => true }) => report[list].filter(only).map((item) => ({ item, kind, group: groupOf(item, kind) })));
+const groupOf = (item, kind) => {
+  if (kind !== "contact" && item.ai?.importance === "act" && !inDoubt(item)) return NEEDS_YOU;
+  return item.always && ["check", "service"].includes(kind) ? (item.rule ? BY_RULE : ALWAYS) : kind;
+};
+/* The page that lists it: "read" or "review". */
+const folderOf = (item, kind) => (kind === "check" && !item.always ? "review" : "read");
+const GROUPS = REVIEW.flatMap(({ kind, title }) => [{ id: kind, title },
+  ...(kind === "contact" ? [{ id: NEEDS_YOU, title: "Needs you" }] : []),
+  ...(kind === "urgent" ? [{ id: ALWAYS, title: "Medical and USPS" }, { id: BY_RULE, title: "Your rules" }] : [])]);
+function mailIn(folder) {
+  const all = REVIEW.flatMap(({ kind, list, only = () => true }) => report[list].filter((item) => only(item) && folderOf(item, kind) === folder).map((item) => ({ item, kind, group: groupOf(item, kind) })));
   return GROUPS.flatMap(({ id }) => all.filter((m) => m.group === id));
 }
 const setAsideMail = () => report[ASIDE].map((item) => ({ item, kind: item.set_aside.state }));
@@ -454,7 +467,7 @@ function setAside(item, choice, { place, path } = {}) {
   const change = { choice, state };
   applyChange(key, change);
   failures.delete(key);
-  lastSetAside = choice === "put-back" ? null : { item };
+  lastSetAside = choice === "put-back" ? null : { item, from: view };
   render();
   focusOn(`row ${selected.key}`);
   // Practice mail is only in memory.
@@ -486,7 +499,8 @@ function setAside(item, choice, { place, path } = {}) {
 }
 
 function undoSetAside() {
-  const { item, flagged } = lastSetAside;
+  const { item, flagged, from } = lastSetAside;
+  view = from;
   filter = "all";
   selected = { key: keyOf(item), at: 0 };
   if (flagged) return removeFlag(item);
@@ -561,6 +575,10 @@ $("file-dialog").addEventListener("close", () => { filing = null; });
 
 const ago = (iso) => ["today", "yesterday"][days(iso)] || `${days(iso)} days ago`;
 
+const FOLDERS = {
+  read: { title: "Client emails", empty: "Nothing left to read" },
+  review: { title: "Review", empty: "Nothing left to review" },
+};
 function summary(all) {
   const undo = lastSetAside && accountOf(lastSetAside.item)
     ? el("button", { class: "quiet", "aria-label": `Undo: ${lastSetAside.item.subject || "(no subject)"}`, onclick: undoSetAside }, "Undo") : null;
@@ -568,14 +586,14 @@ function summary(all) {
     el("p", {}, `"${item.subject || "(no subject)"}" ${text}`),
     el("button", { "aria-label": `Dismiss: ${item.subject || "(no subject)"}`, onclick: () => { failures.delete(key); render(); $("main").focus(); } }, "OK")));
   const heading = (text) => el("div", {}, el("div", { class: "heading" }, el("h2", {}, text), undo), ...failed);
-  if (!all.length) return [heading("Nothing left to review")];
+  if (!all.length) return [heading(FOLDERS[view].empty)];
   const oldest = all.map(({ item }) => item.received_at).reduce((a, b) => (new Date(a) < new Date(b) ? a : b));
   const topics = new Map();
   for (const { item } of all) if (item.topic) topics.set(item.topic, (topics.get(item.topic) || 0) + 1);
   const listed = [...topics].sort((a, b) => b[1] - a[1]).map(([topic, n]) => `${topic} (${n})`).join("; ");
   return [
-    heading(`${plural(all.length, "message")} to review`),
-    el("p", { class: "about" }, `The oldest came ${ago(oldest)}.${listed && ` May be about: ${listed}.`}`),
+    heading(FOLDERS[view].title),
+    el("p", { class: "about" }, `${plural(all.length, "message")}. The oldest came ${ago(oldest)}.${listed && ` May be about: ${listed}.`}`),
   ];
 }
 
@@ -618,8 +636,8 @@ function reviewDetail({ item, kind }) {
     el("p", { class: "about" }, whatChanges(item)));
 }
 
-function readView() {
-  const all = toReview();
+function listView() {
+  const all = mailIn(view);
   const choicesOfMail = filters(all);
   if (!choicesOfMail.some((f) => f.id === filter)) filter = "all";
   const { mail } = choicesOfMail.find((f) => f.id === filter);
@@ -647,7 +665,7 @@ function scamView() {
   return [
     el("h2", {}, suspicious.length ? plural(suspicious.length, "possible scam") : "No possible scams found"),
     el("p", { class: "lede" }, suspicious.length
-      ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam."
+      ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam. This app can't delete mail: open the others in your mail service and delete them there, without clicking anything inside them."
       : "That doesn't prove every message is safe. If one asks for money, a password or a quick decision, check with the company or person first."),
     cards(suspicious.map((i) => readItem(i, "scam"))),
     ...markedSenders("Senders you marked as known", "Their mail is listed under Others you know, or under Services you use if a company sent it. It is never suggested for deletion.", report.marked_known, "known"),
@@ -668,7 +686,7 @@ function strip(arrived, deleted) {
   return box;
 }
 
-/* Senders ticked under "Could go", kept while the page is drawn again. */
+/* Senders ticked under "Ads", kept while the page is drawn again. */
 let tickedSenders = new Set();
 const senderKey = ({ account, group }) => `${account.id} ${group.from_email}`;
 
@@ -755,7 +773,7 @@ function copyChoices() {
 }
 
 function goView() {
-  return [...groupsView(), ...spamView(report.likely_spam),
+  return [...groupsView(), ...spamView(report.likely_spam), ...adsView(report.ads_by_rule),
     ...markedSenders("Senders you said aren't spam", "Their mail is never listed as spam. The app still checks it for scams.", report.marked_not_spam, "not-spam"),
     ...flaggedSenders("Senders you flagged as spam", "Their new mail is listed under Looks like spam, unless it may be a scam.", "spam")];
 }
@@ -766,6 +784,15 @@ function spamView(items) {
     el("h3", { class: "sub" }, "Looks like spam"),
     el("p", { class: "lede" }, `You flagged these, or have no history with the sender. If you don't want one, open it in ${mailNames()} and report it as spam. Don't use its unsubscribe link, because that can tell a spammer someone reads this address.`),
     cards(items.map((i) => readItem(i, "spam"))),
+  ];
+}
+
+function adsView(items) {
+  if (!items.length) return [];
+  return [
+    el("h3", { class: "sub" }, "Your rules"),
+    el("p", { class: "lede" }, "Unread mail that one of your custom rules lists here."),
+    cards(items.map((i) => readItem(i, "ads"))),
   ];
 }
 
@@ -818,12 +845,14 @@ function wantedRules(account) {
   return account.rules.filter((r) => c[r.from_email] !== "keep" && (r.basis !== "volume" || c[r.from_email] === "go"));
 }
 
+const needsFolder = (r) => r.action === "folder" && !r.folder;
 function rulesView() {
   const count = report.accounts.reduce((n, a) => n + wantedRules(a).length, 0);
-  if (!count) return [el("h2", {}, "No rules to suggest"),
-    el("p", { class: "empty" }, "Rules show up here for senders you often delete, and for ones you mark Trash.")];
+  if (!count) return [el("h2", {}, "No filters to suggest"),
+    el("p", { class: "empty" }, "Filters show up here for senders you often delete, and for ones you mark Trash.")];
   return [
-    el("h2", {}, `${plural(count, "rule")} would keep new mail tidy`),
+    el("h2", {}, `${plural(count, "filter")} would keep new mail tidy`),
+    ...folderHelp(),
     ...report.accounts.flatMap((a) => accountRules(a, wantedRules(a))),
   ];
 }
@@ -845,18 +874,264 @@ function accountRules(account, rules) {
     el("ol", { class: "steps" }, ...steps.map((step) => el("li", {}, step))),
     cards(rules.map((r) => el("article", { class: "item" },
       ...sender(r.from_name, r.from_email),
-      el("p", { class: "subject" }, `Action to choose: ${service.actions[r.action]}`),
+      el("p", { class: "subject" }, `Action to choose: ${service.actions[r.folder ? "known" : r.action]}`),
+      r.folder ? el("p", { class: "rule-line" }, "Folder: ", el("span", { class: "search" }, r.folder.path), ` ${r.folder.reason}`) : null,
       el("p", {}, `${r.reason} ${plural(r.recent_count, "email")} came in the last 90 days.`),
       el("div", { class: "choose" }, el("span", { class: "search" }, bySender ? r.from_email : r.search),
         el("button", { "aria-label": `Copy ${what} for ${r.from_name}`, onclick: () => copy(bySender ? r.from_email : r.search, bySender ? "Address copied" : "Search copied") }, `Copy ${what}`))))),
   ];
 }
 
+/* Her own rules for where mail is listed. */
+const RULE_LISTS = {
+  read: { name: "Client emails", about: "Mail that matches any line below is always listed under Client emails, unless it may be a scam." },
+  ads: { name: "Ads", about: "Mail that matches any line below is listed under Ads. Possible scams, alerts, medical mail and mail from people you know stay where they are." },
+};
+async function changeRule(command, args, done) {
+  await invoke(command, args);
+  await refresh();
+  toast(done);
+}
+function customRule(rule) {
+  const listed = [...REVIEW.flatMap(({ list }) => report[list]), ...report.ads_by_rule].filter((item) => item.rule === rule.name)
+    .reduce((n, item) => n + 1 + item.more.length, 0);
+  const line = (label, entries) => (entries.length ? el("p", { class: "rule-line" }, `${label} `, ...entries.map((text) => el("span", { class: "search" }, text))) : null);
+  const { box, first } = askFirst("Remove", "Remove this rule?", "Remove", async () => {
+    try { await changeRule("remove_rule", { name: rule.name }, `The rule ${rule.name} was removed`); } catch (e) { toast(String(e)); }
+    $("main").focus({ preventScroll: true });
+  });
+  first.setAttribute("aria-label", `Remove: ${rule.name}`);
+  const edit = el("button", { type: "button", "aria-label": `Edit: ${rule.name}`, "data-focus": `edit ${rule.name}`, onclick: () => openRule(rule) }, "Edit");
+  edit.disabled = first.disabled = !isConnected();
+  return el("article", { class: "item" }, el("h3", {}, rule.name),
+    el("p", { class: "about" }, `Listed under ${RULE_LISTS[rule.list].name}`),
+    line("Has the words", rule.words), line("Comes from", rule.from),
+    el("p", { class: "about" }, listed ? `${plural(listed, "message")} listed now` : "Nothing listed now"),
+    el("div", { class: "choose" }, edit, box));
+}
+function customView() {
+  const add = el("button", { class: "main", "data-focus": "add rule", onclick: () => openRule(null) }, "Add a rule");
+  add.disabled = !isConnected();
+  const rules = report.custom_rules;
+  return [
+    el("h2", {}, "Custom rules"),
+    el("p", { class: "lede" }, "A rule lists mail under Client emails or under Ads while it's unread and recent. Mail that a rule lists under Client emails is never suggested for deletion. Possible scams still go to Scams."),
+    isConnected() ? null : el("p", { class: "notice" }, "This is practice mail. Connect your mail to change the rules."),
+    rules.length ? cards(rules.map(customRule)) : el("p", { class: "empty" }, "You have no rules yet."),
+    add,
+    ...describeRules(),
+    el("h3", { class: "sub" }, "Always on"),
+    el("p", { class: "lede" }, "The USPS daily digest and medical mail are always listed under Client emails too. You don't need a rule for them."),
+  ];
+}
+
+const chosenList = () => document.querySelector('input[name="rule-list"]:checked').value;
+const showRuleList = () => { $("rule-about").textContent = RULE_LISTS[chosenList()].about; };
+document.querySelectorAll('input[name="rule-list"]').forEach((box) => box.addEventListener("change", showRuleList));
+
+let editingRule = null;
+/* What the AI wrote, if that is what's in the form. */
+let editingDraft = null;
+function openRule(rule, draft = null) {
+  editingRule = draft ? null : rule;
+  editingDraft = draft;
+  $("rule-title").textContent = editingRule ? "Edit rule" : "Add a rule";
+  $("rule-name").value = rule?.name ?? "";
+  $("rule-words").value = (rule?.words ?? []).join("\n");
+  $("rule-from").value = (rule?.from ?? []).join("\n");
+  document.querySelector(`input[name="rule-list"][value="${rule?.list ?? "read"}"]`).checked = true;
+  showRuleList();
+  $("rule-error").textContent = "";
+  $("rule-dialog").showModal();
+}
+$("rule-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const lines = (id) => $(id).value.split("\n").map((l) => l.trim()).filter(Boolean);
+  const rule = { name: $("rule-name").value.trim(), words: lines("rule-words"), from: lines("rule-from"), list: chosenList() };
+  $("rule-error").textContent = "";
+  $("rule-go").disabled = true;
+  try {
+    await changeRule("save_rule", { rule, was: editingRule?.name ?? null }, `The rule ${rule.name} was saved`);
+    if (editingDraft) dropDraft(editingDraft);
+    $("rule-dialog").close();
+  } catch (e) { $("rule-error").textContent = String(e); }
+  finally { $("rule-go").disabled = false; }
+});
+$("rule-cancel").addEventListener("click", () => $("rule-dialog").close());
+$("rule-dialog").addEventListener("close", () => { editingRule = editingDraft = null; });
+
+/* What the AI does besides reading mail, one thing at a time: { kind, status, stopping }, or null. */
+let aiTask = null;
+/* Why the last one failed, or what came of it, beside the button that started it. */
+let aiTaskSaid = { kind: "", text: "", bad: false };
+async function runAiTask(kind, status, work) {
+  if (aiTask) return;
+  if (aiReading || settingUpAi) return toast("The AI is busy. Try again when it's done.");
+  if (!await mayUseHistory()) return;
+  // It may have started meanwhile.
+  if (aiReading || settingUpAi || aiTask) return toast("The AI is busy. Try again when it's done.");
+  settingUpAi = true;
+  aiTask = { kind, status, stopping: false };
+  aiTaskSaid = { kind, text: "", bad: false };
+  render();
+  try { aiTaskSaid.text = await work() || ""; }
+  catch (e) { Object.assign(aiTaskSaid, { text: String(e), bad: true }); }
+  aiTask = null;
+  settingUpAi = false;
+  await refresh();
+  showAiUsage();
+  if (readAfterSetup) { readAfterSetup = false; readWithAi(); }
+}
+function stopAiTask() {
+  aiTask.stopping = true;
+  render();
+  invoke("stop_ai").catch((e) => toast(String(e)));
+}
+/* The button that starts it, or its progress with Stop. */
+function aiTaskRow(kind, label, start, canStart) {
+  if (aiTask?.kind === kind) {
+    const stop = el("button", { type: "button", class: "quiet", "data-focus": `ai ${kind}`, onclick: stopAiTask }, "Stop");
+    stop.disabled = aiTask.stopping;
+    return el("div", { class: "choose" }, el("span", { id: "ai-task", role: "status" }, aiTask.stopping ? "Stopping…" : aiTask.status), stop);
+  }
+  const button = el("button", { type: "button", "data-focus": `ai ${kind}`, onclick: start }, label);
+  button.disabled = Boolean(aiTask) || !canStart;
+  const said = aiTaskSaid.kind === kind && aiTaskSaid.text;
+  return el("div", { class: "choose" }, button, said ? el("span", aiTaskSaid.bad ? { class: "error", role: "alert" } : { role: "status" }, said) : null);
+}
+const aiIsOn = () => isConnected() && Boolean(ai) && ai.choice.kind !== "off";
+const howToTurnOnAi = (what) => el("p", { class: "notice" }, isConnected()
+  ? `To ${what}, choose an AI model in Settings first.` : `This is practice mail. Connect your mail to ${what}.`);
+
+/* Her yes to telling a remote service who writes to her. The app checks it again itself. */
+let answerHistory = null;
+async function mayUseHistory() {
+  await showAiState();
+  if (!aiIsOn()) return false;
+  if (ai.may_send_history) return true;
+  const { place } = ai;
+  $("history-text").textContent = `Send this to ${placeName(place)}. It may keep it for as long as its own rules allow.`;
+  $("history-agree").checked = false;
+  $("history-go").disabled = true;
+  $("history-error").textContent = "";
+  $("history-dialog").showModal();
+  return new Promise((resolve) => { answerHistory = { place, resolve }; });
+}
+$("history-agree").addEventListener("change", () => { $("history-go").disabled = !$("history-agree").checked; });
+$("history-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!$("history-agree").checked || !answerHistory) return;
+  const { place, resolve } = answerHistory;
+  $("history-go").disabled = true;
+  try {
+    await invoke("agree_to_history", { place });
+    answerHistory = null;
+    $("history-dialog").close();
+    await showAiState();
+    resolve(true);
+  } catch (e) {
+    $("history-error").textContent = String(e);
+    $("history-go").disabled = false;
+  }
+});
+$("history-cancel").addEventListener("click", () => $("history-dialog").close());
+$("history-dialog").addEventListener("close", () => { answerHistory?.resolve(false); answerHistory = null; });
+
+/* Rules that the AI writes from a description. They are only drafts until she saves one. */
+let description = "";
+let drafts = { possible: "", rules: [] };
+const WHAT_RULES_DO = "A rule can only list mail under Client emails or Ads, by its words and by who sent it.";
+const POSSIBLE = { partly: `These rules do only part of what you asked. ${WHAT_RULES_DO}`, no: `Rules can't do that. ${WHAT_RULES_DO}` };
+function dropDraft(draft) {
+  drafts.rules = drafts.rules.filter((d) => d !== draft);
+  render();
+}
+function writeRules() {
+  runAiTask("rules", "Writing rules…", async () => {
+    drafts = { possible: "", rules: [] };
+    const written = await invoke("draft_rules", { description });
+    if (!written) return "Stopped.";
+    const rules = await Promise.all(written.rules.map(async (rule) => {
+      try { return { rule, matches: await invoke("try_rule", { rule }) }; } catch (e) { return { rule, problem: String(e) }; }
+    }));
+    drafts = { possible: written.possible, rules };
+    return rules.length ? `The AI wrote ${plural(rules.length, "rule")}. Nothing is saved yet.` : "";
+  });
+}
+function draftCard(draft) {
+  const { rule, matches, problem } = draft;
+  const line = (label, entries) => (entries.length ? el("p", { class: "rule-line" }, `${label} `, ...entries.map((text) => el("span", { class: "search" }, text))) : null);
+  const save = async () => {
+    try {
+      await changeRule("save_rule", { rule, was: null }, `The rule ${rule.name} was saved`);
+      dropDraft(draft);
+    } catch (e) { toast(String(e)); }
+    $("main").focus({ preventScroll: true });
+  };
+  const button = (label, act, main) => el("button", { type: "button", class: main ? "main" : "", "aria-label": `${label}: ${rule.name}`, "data-focus": `${label} draft ${rule.name}`, onclick: act }, label);
+  return el("article", { class: "item" },
+    el("div", { class: "head" }, el("span", { class: "badge" }, "Written by AI, not saved")),
+    el("h3", {}, rule.name),
+    el("p", { class: "about" }, `Would list mail under ${RULE_LISTS[rule.list].name}`),
+    line("Has the words", rule.words), line("Comes from", rule.from),
+    rule.from.some((from) => !from.includes("@")) ? el("p", { class: "about" }, "Only add a website you trust. A website covers every address there.") : null,
+    problem ? el("p", { class: "error" }, problem) : el("p", {}, matches.count ? `It would have matched ${plural(matches.count, "earlier message")}${matches.count > matches.examples.length ? ", such as:" : ":"}` : "It would have matched none of your earlier mail."),
+    matches?.count ? el("ul", { class: "matches" }, ...matches.examples.map((m) => el("li", {}, `${m.from_name || m.from_email}: ${m.subject || "(no subject)"} `, el("span", { class: "about" }, day(m.received_at))))) : null,
+    el("div", { class: "choose" }, button("Save", save, true), button("Edit", () => openRule(rule, draft)), button("Dismiss", () => { dropDraft(draft); $("main").focus({ preventScroll: true }); })));
+}
+function describeRules() {
+  const text = el("textarea", { id: "describe", rows: "3", maxlength: "500", "data-focus": "describe", "aria-describedby": "describe-hint", placeholder: "Show me everything from the garden club" });
+  text.value = description;
+  const canWrite = () => aiIsOn() && Boolean(description.trim());
+  const row = aiTaskRow("rules", "Write rules", writeRules, canWrite());
+  text.addEventListener("input", () => {
+    description = text.value;
+    if (!aiTask) row.querySelector("button").disabled = !canWrite();
+  });
+  text.disabled = !aiIsOn() || Boolean(aiTask);
+  return [
+    el("h3", { class: "sub" }, "Have AI write a rule"),
+    aiIsOn() ? null : howToTurnOnAi("have AI write rules"),
+    el("label", { class: "describe", for: "describe" }, "Describe the mail, and whether you want it under Client emails or Ads"),
+    text,
+    el("p", { id: "describe-hint", class: "about" }, "You see each rule first, and nothing changes until you save it."),
+    row,
+    drafts.possible in POSSIBLE ? el("p", { class: "notice" }, POSSIBLE[drafts.possible]) : null,
+    drafts.rules.length ? cards(drafts.rules.map(draftCard)) : null,
+  ];
+}
+
+/* Folders for the filters that the app's own rules found none for. */
+function suggestFolders() {
+  const wanted = report.accounts.map((a) => ({ account: a.id, senders: wantedRules(a).filter(needsFolder).map((r) => r.from_email) })).filter((w) => w.senders.length);
+  runAiTask("folders", "Choosing folders…", async () => {
+    let found = 0;
+    for (const one of wanted) {
+      if (aiTask.stopping) break;
+      found += await invoke("suggest_folders", one);
+    }
+    const said = found ? `The AI suggested a folder for ${plural(found, "sender")}.` : "The AI found no folder that fits.";
+    return aiTask.stopping ? `Stopped. ${found ? said : ""}` : said;
+  });
+}
+function folderHelp() {
+  const waiting = report.accounts.flatMap(wantedRules).filter(needsFolder).length;
+  if (!waiting && aiTask?.kind !== "folders" && aiTaskSaid.kind !== "folders") return [];
+  return [
+    waiting ? el("p", { class: "lede" }, `${plural(waiting, "filter")} below ${waiting === 1 ? "has" : "have"} no folder to suggest yet. AI can look for one among your folders.`) : null,
+    aiIsOn() ? null : howToTurnOnAi("have AI suggest folders"),
+    aiTaskRow("folders", "Suggest folders with AI", suggestFolders, aiIsOn() && waiting > 0),
+  ];
+}
+
 function showCounts() {
   const count = (list) => (hasResults() ? list().length : "");
-  $("n-read").textContent = count(toReview);
+  $("n-read").textContent = count(() => mailIn("read"));
+  $("n-review").textContent = count(() => mailIn("review"));
   $("n-scams").textContent = count(() => report.read_suspicious);
-  $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam]);
+  $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam, ...report.ads_by_rule]);
+  $("n-contacts").textContent = isConnected() && !secrets.checked ? "" : contactFinds().length;
+  $("n-custom").textContent = count(() => report.custom_rules);
   $("n-rules").textContent = count(() => report.accounts.flatMap(wantedRules));
   const alerts = hasResults() ? notices() : [];
   $("n-alerts").textContent = alerts.length || "";
@@ -923,13 +1198,18 @@ function drawView(nodes) {
 }
 function render() {
   renderFrame();
-  // The dashboard's lists scroll by themselves, so the page doesn't.
-  $("main").classList.toggle("fit", view === "read" && hasResults());
-  if (hasResults()) drawView({ read: readView, scams: scamView, go: goView, rules: rulesView, alerts: alertsView }[view]());
+  // These lists scroll by themselves, so the page doesn't.
+  $("main").classList.toggle("fit", view in FOLDERS && hasResults());
+  if (hasResults()) drawView({ read: listView, review: listView, scams: scamView, go: goView, rules: rulesView, custom: customView, contacts: contactsView, alerts: alertsView }[view]());
   else if (!checking && (failure || report)) $("view").replaceChildren(...failureView());
   if ($("settings-dialog").open) showSettings();
 }
-function show(next) { view = next; render(); $("main").scrollTop = 0; }
+function show(next) {
+  if (next !== view) [filter, selected] = ["all", { key: "", at: 0 }];
+  view = next;
+  render();
+  $("main").scrollTop = 0;
+}
 
 /* For when there is nothing to show at all. */
 function failureView() {
@@ -1026,6 +1306,7 @@ async function start() {
   await refresh();
   if (isConnected()) {
     if (problem) toast(problem);
+    await showAiState();
     return check(report.accounts);
   }
   if (problem) {
@@ -1137,7 +1418,7 @@ $("connect-dialog").addEventListener("close", () => {
   $("connect-error").textContent = "";
 });
 document.querySelectorAll("input[name=service]").forEach((r) => r.addEventListener("change", showService));
-for (const id of ["copy-link", "changes-copy-link"]) $(id).addEventListener("click", async () => {
+for (const id of ["copy-link", "changes-copy-link", "contacts-copy-link"]) $(id).addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(signInLink); $(id).textContent = "Link copied"; }
   catch { $(id).textContent = "Couldn't copy the link"; }
 });
@@ -1174,6 +1455,7 @@ function accountSettings(account) {
   const last = report.accounts.length === 1 ? " The URLScan key and everything you marked as known, not a scam or not spam, and your flags and notes, go too." : "";
   const disconnect = askFirst("Disconnect", `Its sign-ins, saved mail details and your marks will be deleted from this computer.${last}`, "Yes, disconnect", () => disconnectAccount(account));
   const changes = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openChanges(account.id); } }, "File and mark mail");
+  const contacts = el("button", { type: "button", onclick: () => { $("settings-dialog").close(); openContactChanges(account.id); } }, "Edit contacts");
   signIn.disabled = disconnect.first.disabled = Boolean(checking);
   return el("div", { class: "setting", role: "group", "aria-label": account.address },
     el("p", { class: "subject" }, account.address),
@@ -1182,7 +1464,8 @@ function accountSettings(account) {
     el("label", { class: "field", for: limit.id }, "How much mail to read"), limit,
     el("p", {}, account.changes ? `The app may file mail and mark it as read. ${plural(account.topics.length, "folder")} chosen for filing.`
       : "The app can't change this mail."),
-    el("div", { class: "choose" }, signIn, changes), disconnect.box);
+    el("p", {}, account.contact_changes ? "The app may take passwords and numbers out of its contacts." : "The app can't change its contacts."),
+    el("div", { class: "choose" }, signIn, changes, contacts), disconnect.box);
 }
 
 async function disconnectAccount(account) {
@@ -1192,6 +1475,7 @@ async function disconnectAccount(account) {
   forgetSaved((key) => key === choicesKey(account) || key === `limit:${account.id}` || (wasLast && (key === "limit" || key.startsWith("choices:"))));
   problems.delete(account.id);
   canChangeMail.delete(account.id);
+  secrets.finds = secrets.finds.filter((f) => f.account !== account.id);
   await refresh();
   say(`${account.address} is disconnected. What was saved from it is gone from this computer.`);
   $("add-account").focus();
@@ -1313,6 +1597,200 @@ $("changes-dialog").addEventListener("close", () => {
   $("changes-token").value = "";
 });
 
+/* Passwords and numbers that are kept in contacts. The app never gives the window
+   the secret itself, only where it is. */
+const secrets = { checked: false, contacts: 0, finds: [], problems: [], hasOp: true, working: "", failures: new Map(), confirmed: new Set(), vault: "", removed: 0 };
+/* For the practice mailbox, where nothing is saved or removed. */
+const PRACTICE_FINDS = [
+  { id: 1, contact: "Bank PIN", kind: "PIN", place: "phone", label: "mobile", removable: true, saved: null },
+  { id: 2, contact: "Nora Whitfield", kind: "Social Security number", place: "note", label: "", removable: true, saved: { title: "Social Security number from Nora Whitfield", vault: "Private" } },
+  { id: 3, contact: "Home wifi", kind: "Password", place: "custom", label: "password", removable: false, saved: { title: "Password from Home wifi", vault: "Private" } },
+];
+const contactFinds = () => (isConnected() ? secrets.finds : PRACTICE_FINDS);
+const PLACES = { name: "In the name", note: "In the note", phone: "Saved as a phone number", custom: "In a custom field" };
+
+async function checkContacts() {
+  secrets.working = "check";
+  render();
+  try {
+    const { finds, contacts, problems: missed, has_op: hasOp } = await invoke("check_contacts");
+    Object.assign(secrets, { checked: true, finds, contacts, problems: missed, hasOp, removed: 0 });
+    secrets.failures.clear();
+    secrets.confirmed.clear();
+  } catch (e) { secrets.problems = [String(e)]; }
+  secrets.working = "";
+  render();
+}
+
+/* Does one thing with a find, then draws the list again. Returns whether it worked. */
+async function workOnFind(find, command, args) {
+  if (secrets.working) return false;
+  secrets.working = command;
+  secrets.failures.delete(find.id);
+  render();
+  let done = true;
+  try { await invoke(command, { id: find.id, ...args }); } catch (e) { secrets.failures.set(find.id, String(e)); done = false; }
+  // Also after a failure, because it can mean that the item is gone from 1Password.
+  try { secrets.finds = await invoke("contact_finds"); } catch (e) { secrets.failures.set(find.id, String(e)); }
+  if (!secrets.finds.some((f) => f.id === find.id && f.saved)) secrets.confirmed.delete(find.id);
+  secrets.working = "";
+  render();
+  return done;
+}
+
+async function removeSecret(find) {
+  if (!accountOf(find).contact_changes) return openContactChanges(find.account);
+  if (!await workOnFind(find, "remove_secret", { confirmed: secrets.confirmed.has(find.id) })) return;
+  secrets.removed += 1;
+  render();
+  toast(`Removed from ${find.contact}`);
+  $("main").focus({ preventScroll: true });
+}
+
+function contactItem(find) {
+  const practice = !isConnected();
+  const busy = practice || secrets.working ? { disabled: "" } : {};
+  const failure = secrets.failures.get(find.id);
+  const actions = [];
+  if (!find.saved) {
+    actions.push(el("div", { class: "choose" },
+      el("button", { class: "go-ahead", "data-focus": `save ${find.id}`, "aria-label": `Save to 1Password: ${find.kind} from ${find.contact}`, onclick: () => openVaults(find), ...busy }, "Save to 1Password"),
+      el("button", { "aria-label": `Not a secret: ${find.kind} from ${find.contact}`, onclick: () => workOnFind(find, "hide_find", {}), ...busy }, "Not a secret")));
+  } else {
+    actions.push(el("p", {}, `Saved and checked. In 1Password it is “${find.saved.title}”, in the vault ${find.saved.vault}.`));
+    if (find.removable) {
+      const remove = el("button", { class: "mark-trash", "data-focus": `remove ${find.id}`, "aria-label": `Remove from contact: ${find.kind} from ${find.contact}`, onclick: () => removeSecret(find), ...busy }, "Remove from contact");
+      const box = el("input", { type: "checkbox", "data-focus": `confirm ${find.id}`, ...busy });
+      box.checked = secrets.confirmed.has(find.id);
+      const update = () => { remove.disabled = Boolean(busy.disabled === "" || !box.checked); };
+      box.addEventListener("change", () => { if (box.checked) secrets.confirmed.add(find.id); else secrets.confirmed.delete(find.id); update(); });
+      update();
+      actions.push(el("label", { class: "agree" }, box, el("span", {}, "I opened 1Password and saw it there")), el("div", { class: "choose" }, remove));
+    } else {
+      actions.push(el("p", {}, "The app can't take this one out by itself. Look at it in 1Password, then remove it in your contacts."));
+    }
+  }
+  return el("div", { class: "item tone-unsure" },
+    el("p", { class: "subject" }, find.contact),
+    el("p", {}, `${find.kind}: `, el("span", { "aria-label": "hidden" }, "••••••••")),
+    el("p", { class: "addr" }, [PLACES[find.place] + (find.label ? ` (${find.label})` : ""), !practice && hasSeveral() ? accountOf(find).address : ""].filter(Boolean).join(", ")),
+    ...actions, failure ? el("p", { class: "error", role: "alert" }, failure) : null);
+}
+
+function contactsView() {
+  const practice = !isConnected();
+  const finds = contactFinds();
+  const working = { check: "Checking contacts…", save_secret: "Waiting for 1Password…", remove_secret: "Checking 1Password, then the contact…" }[secrets.working];
+  const again = practice ? null : el("div", { class: "choose" }, el("button", { class: "go-ahead", "data-focus": "check contacts", onclick: checkContacts, ...(secrets.working ? { disabled: "" } : {}) }, secrets.checked ? "Check contacts again" : "Check contacts"));
+  const title = practice || secrets.checked ? (finds.length ? `${plural(finds.length, "secret")} in your contacts` : "No secrets found in your contacts") : "Secrets in your contacts";
+  return [
+    el("h2", {}, title),
+    el("p", { class: "lede" }, "Passwords, PINs and numbers such as a Social Security number aren't safe in contacts, which are copied to every device and many apps. Mail Tidy looks for them, saves them in 1Password and then takes them out of the contact. It can miss some, and what it finds is forgotten when the app closes."),
+    practice ? el("p", { class: "notice" }, "These are made-up contacts. Connect your mail to check your own.") : null,
+    again,
+    working ? el("p", { class: "contacts-checked", role: "status" }, working) : null,
+    ...(practice ? [] : secrets.problems.map((text) => el("p", { class: "notice warn" }, text))),
+    !practice && secrets.checked ? el("p", { class: "contacts-checked" }, `${plural(secrets.contacts, "contact")} checked.`) : null,
+    !practice && secrets.checked && finds.length && !secrets.hasOp ? el("p", { class: "notice" }, "To save these to 1Password from here, install 1Password's command-line tool from 1password.com/downloads/command-line. Then open 1Password, Settings, Developer, and turn on Integrate with 1Password CLI. Until then, you can move them yourself.") : null,
+    secrets.removed ? el("p", { class: "notice" }, "Copies of what was removed may still be on phones that haven't synced and in backups. Change any password or PIN that was in a contact.") : null,
+    cards(finds.map(contactItem)),
+  ];
+}
+
+/* Choosing where in 1Password a find goes. */
+let savingFind = null;
+let vaults = [];
+async function openVaults(find) {
+  savingFind = find;
+  vaults = [];
+  $("vault-about").textContent = `${find.kind} from ${find.contact}`;
+  $("vault-error").textContent = "";
+  $("vault-go").disabled = true;
+  $("vault-pick").replaceChildren(el("option", { value: "" }, "Waiting for 1Password…"));
+  $("vault-dialog").showModal();
+  try {
+    const found = await invoke("password_vaults");
+    if (savingFind !== find) return;
+    vaults = found;
+    const several = new Set(vaults.map((v) => v.account)).size > 1;
+    $("vault-pick").replaceChildren(...vaults.map((v, i) => el("option", { value: String(i) }, several ? `${v.name}, ${v.account_name}` : v.name)));
+    const last = vaults.findIndex((v) => `${v.account} ${v.id}` === secrets.vault);
+    if (last >= 0) $("vault-pick").value = String(last);
+    $("vault-go").disabled = false;
+    $("vault-pick").focus();
+  } catch (e) {
+    if (savingFind !== find) return;
+    $("vault-pick").replaceChildren();
+    $("vault-error").textContent = String(e);
+  }
+}
+$("vault-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const [find, vault] = [savingFind, vaults[Number($("vault-pick").value)]];
+  if (!find || !vault) return;
+  secrets.vault = `${vault.account} ${vault.id}`;
+  $("vault-dialog").close();
+  workOnFind(find, "save_secret", { account: vault.account, vault: vault.id });
+});
+$("vault-cancel").addEventListener("click", () => $("vault-dialog").close());
+$("vault-dialog").addEventListener("close", () => { savingFind = null; });
+
+/* Letting the app take secrets out of one account's contacts. */
+let contactsFor = "";
+let allowingContacts = false;
+const sayContacts = (text, isError) => {
+  $("contacts-status").textContent = text;
+  $("contacts-status").className = isError ? "error" : "";
+};
+function openContactChanges(id) {
+  contactsFor = id;
+  sayContacts("");
+  showContactChanges();
+  $("contacts-dialog").showModal();
+}
+function showContactChanges() {
+  const account = report?.accounts.find((a) => a.id === contactsFor);
+  if (!account) return $("contacts-dialog").close();
+  $("contacts-account").textContent = `${mailName(account)}: ${account.address}`;
+  $("contacts-form").hidden = account.contact_changes;
+  $("contacts-stop").hidden = $("contacts-close").hidden = !account.contact_changes;
+  for (const provider of Object.keys(SERVICES)) $(`contacts-${provider}`).hidden = account.provider !== provider;
+  $("contacts-second").hidden = account.provider === "icloud";
+  const what = account.provider === "icloud" ? "Mail Tidy will only read these contacts again." : "The sign-in for contacts will be deleted from this computer.";
+  $("contacts-stop").replaceChildren(el("p", {}, "Mail Tidy may take passwords and numbers out of these contacts, one at a time, when you press Remove from contact."),
+    askFirst("Stop changes", what, "Yes, stop", async () => {
+      if (await contactSetup("stop_contact_changes", {})) sayContacts(`Mail Tidy can't change these contacts any more. ${serviceOf(account).stopped}`);
+    }).box);
+}
+async function contactSetup(command, args) {
+  try { await invoke(command, { account: contactsFor, ...args }); } catch (e) { sayContacts(String(e), true); return false; }
+  await refresh();
+  if ($("contacts-dialog").open) showContactChanges();
+  return true;
+}
+function setAllowingContacts(on) {
+  allowingContacts = on;
+  $("contacts-go").disabled = $("contacts-token").disabled = on;
+  $("contacts-go").textContent = on ? "Checking…" : "Allow";
+  if (!on) $("contacts-waiting").hidden = true;
+}
+$("contacts-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (allowingContacts) return;
+  sayContacts("");
+  setAllowingContacts(true);
+  const allowed = await contactSetup("allow_contact_changes", { token: $("contacts-token").value });
+  setAllowingContacts(false);
+  $("contacts-token").value = "";
+  if (allowed && $("contacts-dialog").open) { sayContacts("Allowed. Nothing changes until you press Remove from contact."); $("contacts-close").focus(); }
+});
+$("contacts-cancel").addEventListener("click", () => $("contacts-dialog").close());
+$("contacts-close").addEventListener("click", () => $("contacts-dialog").close());
+$("contacts-dialog").addEventListener("close", () => {
+  if (allowingContacts) invoke("cancel_sign_in");
+  $("contacts-token").value = "";
+});
+
 function showSettings() {
   const accounts = isConnected() ? report.accounts : [];
   $("settings-accounts").replaceChildren(...(accounts.length ? accounts.map(accountSettings) : [el("p", {}, "No account is connected.")]));
@@ -1365,7 +1843,7 @@ const AI_SERVICES = {
   fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "accounts/fireworks/models/glm-5p3-flash" },
   claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
 };
-const sendsMailTo = (service) => `Send the full text and headers of the mail under Read these, and what you said about it, to ${service}. It may keep them for as long as its own rules allow.`;
+const sendsMailTo = (service) => `Send the full text and headers of the mail under Client emails and Review, and what you said about it, to ${service}. It may keep them for as long as its own rules allow.`;
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
 
 const dollars = (amount) => (amount < .01 ? "less than $0.01" : `about $${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -1410,6 +1888,8 @@ async function showAiState() {
       $("open-ai").focus();
     }).box));
 }
+/* These pages say whether AI can help there, and Settings may just have changed that. */
+$("settings-dialog").addEventListener("close", () => { if (["rules", "custom"].includes(view)) render(); });
 
 const aiKind = () => document.querySelector("input[name=ai]:checked").value;
 function showAiForm() {
@@ -1427,7 +1907,7 @@ function showAiForm() {
   // Whether a typed address is on the home network is for the app to say, so a server always gets the question.
   $("ai-agree-box").hidden = !["server", "remote"].includes(kind);
   $("ai-agree-text").textContent = kind === "server"
-    ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Read these."
+    ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Client emails and Review."
     : sendsMailTo(known ? known.name : "this service");
   $("ai-save").textContent = kind === "off" ? "Save" : "Try it and save";
 }
@@ -1604,11 +2084,11 @@ function showSetup() {
   $("use-setup-found").hidden = !setupFound;
   $("use-setup-go").textContent = setupFound ? "Add to this computer" : "Open";
   if (!setupFound) return;
-  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, flagged, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
+  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, flagged, rules, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
   const signIns = ({ sign_in: reads, changes }) => (reads ? changes ? "with sign-ins for reading and changing mail" : "with its sign-in" : "you'll need to sign in");
   const counts = [[known, "sender marked as known", "senders marked as known"], [notScam, "sender marked as not a scam", "senders marked as not a scam"],
     [notSpam, "sender marked as not spam", "senders marked as not spam"], [cleared, "message you cleared", "messages you cleared"],
-    [flagged, "message you flagged", "messages you flagged"], [topics, "folder to file into", "folders to file into"]];
+    [flagged, "message you flagged", "messages you flagged"], [rules, "custom rule", "custom rules"], [topics, "folder to file into", "folders to file into"]];
   $("setup-made").textContent = `Saved on ${moment(made)}. It holds:`;
   $("setup-list").replaceChildren(...accounts.map((a) => el("li", {}, `${a.address}, ${signIns(a)}`)),
     ...counts.filter(([n]) => n).map(([n, one, many]) => el("li", {}, plural(n, one, many))), key ? el("li", {}, "Your URLScan key") : "");
@@ -1714,9 +2194,14 @@ window.addEventListener("focus", () => {
     showProgress();
     if (isTime && !checking) refresh();
   });
+  await tauri.event.listen("folder-progress", ({ payload }) => {
+    if (aiTask?.kind !== "folders" || !payload.of) return;
+    aiTask.status = `Choosing folders: ${payload.done} of ${payload.of} senders…`;
+    if ($("ai-task") && !aiTask.stopping) $("ai-task").textContent = aiTask.status;
+  });
   await tauri.event.listen("sign-in-link", ({ payload }) => {
     signInLink = payload;
-    const [waiting, link, cancel] = allowing ? ["changes-waiting", "changes-copy-link", "changes-cancel"] : ["waiting", "copy-link", "connect-cancel"];
+    const [waiting, link, cancel] = allowingContacts ? ["contacts-waiting", "contacts-copy-link", "contacts-cancel"] : allowing ? ["changes-waiting", "changes-copy-link", "changes-cancel"] : ["waiting", "copy-link", "connect-cancel"];
     $(link).textContent = "Copy the link if no page opened";
     $(waiting).hidden = false;
     $(cancel).scrollIntoView({ block: "end" });

@@ -7,6 +7,7 @@
 
 use crate::ai::{prices, settings, usage};
 use crate::bad_sites;
+use crate::custom_rules;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
 use crate::flags;
@@ -102,12 +103,13 @@ impl Store {
         delete(&self.mailbox_file(account))?;
         delete(&self.gmail_cache(account))?;
         delete(&self.readings_file(account))?;
+        delete(&self.folder_choices_file(account))?;
         delete(&self.site_checks_file(account))?;
         if left.is_empty() {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());
@@ -166,11 +168,11 @@ impl Store {
         (saved.findings_version == FINDINGS_VERSION).then_some(saved)
     }
 
-    /// People known from everywhere but this account: her marks, and her other
-    /// accounts. Marks that can't be read are left out here; `overview` says so.
+    /// People known from everywhere but this account: her marks and rules, and her
+    /// other accounts. Marks that can't be read are left out here; `overview` says so.
     pub fn people_elsewhere(&self, account: &Account) -> Result<People, String> {
         let marks = |mark| self.marks(mark).unwrap_or_default();
-        let mut people = People { marked: marks(Mark::Known), not_scam: marks(Mark::NotScam), ..Default::default() };
+        let mut people = People { marked: marks(Mark::Known), not_scam: marks(Mark::NotScam), rules: self.custom_rules().unwrap_or_default(), ..Default::default() };
         for other in self.list()?.iter().filter(|a| *a != account) {
             if let Some(saved) = self.saved_mailbox(other) {
                 people.add(&saved.mailbox.people);
@@ -308,10 +310,11 @@ pub(crate) mod tests {
         store.set_aside(&gmail.id(), "k1", Some(review::SetAside::Done)).unwrap();
         store.flag(&gmail.id(), "k1", flags::Flag::Scam, Some("trick@x.example")).unwrap();
         store.allow_changes(&gmail, true).unwrap();
+        store.remove_rule("Porsche Club").unwrap();
         store.remove(&gmail).unwrap();
         assert!(!store.filing(&gmail).unwrap().allowed);
         let id = fastmail.id();
-        assert_eq!(store.files(), ["accounts.json", "filing.json", "flagged-mail.json", "known-senders.json", &format!("mailbox-{id}.json"),
+        assert_eq!(store.files(), ["accounts.json", "custom-rules.json", "filing.json", "flagged-mail.json", "known-senders.json", &format!("mailbox-{id}.json"),
             "not-scam-messages.json", "not-scam-senders.json", "not-spam-senders.json", "reviewed-messages.json"]);
         assert!(store.marks(Mark::MessageNotScam).unwrap().is_empty());
         assert!(store.messages_set_aside(&gmail, Utc::now()).unwrap().is_empty());

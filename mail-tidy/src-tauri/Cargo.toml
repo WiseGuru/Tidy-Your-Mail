@@ -7,7 +7,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-mail-tidy-core = { path = "../core" }
+mail-tidy-core = { path = "../core", features = ["contact-secrets"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 open = "5"
 serde = { version = "1", features = ["derive"] }

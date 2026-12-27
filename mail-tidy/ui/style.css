@@ -1,12 +1,12 @@
 :root {
-  --desk: #dfe8ee;
+  --desk: #f1f5f8;
   --sheet: #ffffff;
   --ink: #15293b;
   --soft: #4c6273;
-  --line: #c3d1db;
+  --line: #dbe4ea;
   --post: #17517e;
   --post-tint: #e4eff7;
-  --nav-hover: #cfdde6;
+  --nav-hover: #e3ebf1;
   --input-line: #6d8799;
   --stamp: #a3321f;
   --stamp-tint: #fbebe6;
@@ -38,11 +38,11 @@
 }
 /* Set by theme.js. */
 :root[data-theme="dark"] {
-  --desk: #0e1820;
+  --desk: #101a22;
   --sheet: #17242f;
   --ink: #e6eef4;
   --soft: #a9bccb;
-  --line: #3d5163;
+  --line: #2f4151;
   --post: #8cc4f0;
   --post-tint: #20374a;
   --nav-hover: #1c2d3a;
@@ -75,10 +75,10 @@ body {
 }
 h1, h2, h3, p, ol, ul { margin: 0; }
 h1 { font-weight: 800; line-height: 1.2; }
-h2 { font-size: 1.9rem; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
+h2 { font-size: 1.6rem; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
 h3 { font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; border-radius: 10px; padding: 10px 22px; border: 1px solid var(--post); font-weight: 600; }
+button { cursor: pointer; border-radius: 8px; padding: 9px 18px; border: 1px solid var(--post); font-weight: 600; }
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 main:focus { outline: none; }
@@ -88,61 +88,61 @@ main:focus { outline: none; }
 .quiet:hover:enabled { background: var(--post-tint); }
 
 .desk { flex: 1; min-height: 0; display: grid; grid-template-columns: 11.75rem minmax(0, 1fr); }
-.side { display: flex; flex-direction: column; gap: .7rem; padding: .7rem 0 0 .6rem; overflow-y: auto; }
+.side { display: flex; flex-direction: column; gap: .8rem; padding: .8rem .6rem 0; overflow-y: auto; border-right: 1px solid var(--line); }
 .side :focus-visible { outline-offset: -3px; }
-nav { display: flex; flex-direction: column; gap: .2rem; }
+nav { display: flex; flex-direction: column; gap: .7rem; }
+nav p { padding: 0 .6rem .15rem; color: var(--soft); font-size: .8rem; font-weight: 600; }
 nav button, #open-settings {
+  width: 100%;
   display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left;
-  padding: .45rem .6rem; border: 0; border-radius: 10px 0 0 10px; background: transparent; font-weight: 500;
+  padding: .3rem .6rem; border: 0; border-radius: 8px; background: transparent; font-weight: 500;
 }
 /* In reach even if the window is too low for everything above it. */
 #open-settings { position: sticky; bottom: 0; background: var(--desk); }
 nav button:hover, #open-settings:hover { background: var(--nav-hover); }
-nav button[aria-current="true"] { background: var(--sheet); font-weight: 700; }
+nav button[aria-current="true"] { background: var(--post-tint); color: var(--post); font-weight: 700; }
 .status { margin-top: auto; padding-bottom: .5rem; display: flex; flex-direction: column; gap: .4rem; }
-.status > :not(#open-settings) { margin-right: .6rem; }
 .status .quiet, .status .main { padding: .35rem .5rem; }
 #account, #progress { padding-left: .6rem; font-size: .9rem; overflow-wrap: anywhere; }
 #account { color: var(--soft); }
 #progress:empty { display: none; }
 #progress progress { margin-top: 6px; }
-nav b { font-variant-numeric: tabular-nums; font-size: .9rem; min-width: 1.8rem; padding: 2px 10px; border-radius: 99px; text-align: center; background: var(--post-fill); color: var(--on-fill); }
+/* Plain numbers, except the ones that warn. */
+nav b { font-variant-numeric: tabular-nums; font-size: .85rem; font-weight: 600; min-width: 1.6rem; padding: 1px 7px; border-radius: 99px; text-align: center; color: var(--soft); }
 nav b:empty { display: none; }
-#n-read { background: var(--keep); }
-#n-scams, #n-go, #n-alerts.warn { background: var(--trash); }
+#n-scams, #n-alerts.warn { background: var(--trash); color: var(--on-fill); }
 
 /* No top padding: it would push the sticky bar down. Scroll padding keeps focused items clear of it. */
-main { position: relative; container-type: inline-size; background: var(--sheet); overflow-y: auto; padding: 0 24px 48px; scroll-padding-top: 110px; }
-#view { padding-top: 14px; }
-/* Beside the page's heading, and scrolls away with it. */
-.logo { position: absolute; top: 14px; right: 24px; height: 2.1rem; display: flex; align-items: center; gap: 8px; }
-.logo img { width: 1.8rem; height: 1.8rem; }
-.logo h1 { font-size: 1.1rem; }
-#view > h2:first-child, #view > :first-child > .heading { margin-right: 8rem; }
+main { position: relative; container-type: inline-size; background: var(--sheet); overflow-y: auto; padding: 0 28px 48px; scroll-padding-top: 110px; }
+#view { padding-top: 18px; }
+.logo { display: flex; align-items: center; gap: 8px; padding: 0 .6rem; }
+.logo img { width: 1.5rem; height: 1.5rem; }
+.logo h1 { font-size: 1rem; font-weight: 700; }
 /* As many columns as fit. */
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); align-items: start; gap: 18px; margin-bottom: 18px; }
-.cards > * { margin-bottom: 0; }
+.cards > .item { margin-bottom: 0; }
 .lede { margin: 8px 0 26px; color: var(--soft); max-width: 62ch; }
 .sub { margin: 44px 0 4px; font-size: 1.45rem; }
-.account { margin: 44px 0 14px; padding-bottom: 6px; border-bottom: 2px solid var(--line); }
+.account { margin: 44px 0 14px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .notice { background: var(--post-tint); border-radius: 8px; padding: 12px 16px; margin-bottom: 14px; font-size: .95rem; }
+.choose + .notice, .choose + .cards { margin-top: 14px; }
 .notice.warn { background: var(--stamp-tint); }
 .alerts { max-width: 75ch; margin-top: 18px; }
 .empty { padding: 26px 0; color: var(--soft); }
 
 /* Red is trash, green is mail to keep, yellow is not sure. */
-.item { --tone: var(--line); --tone-ink: var(--post); border: 2px solid var(--tone); border-radius: 16px; padding: 18px 22px 22px; margin-bottom: 18px; }
-.tone-trash { --tone: var(--trash); --tone-ink: var(--trash-ink); background: var(--trash-tint); }
-.tone-keep { --tone: var(--keep); --tone-ink: var(--keep-ink); background: var(--keep-tint); }
-.tone-unsure { --tone: var(--unsure); --tone-ink: var(--unsure-ink); background: var(--unsure-tint); }
-.tone-aside { --tone: var(--post-fill); --tone-ink: var(--post); background: var(--sheet); }
+.item { --tone: var(--line); --tone-ink: var(--post); --tone-tint: var(--post-tint); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px 20px; margin-bottom: 18px; }
+.tone-trash { --tone: var(--trash); --tone-ink: var(--trash-ink); --tone-tint: var(--trash-tint); }
+.tone-keep { --tone: var(--keep); --tone-ink: var(--keep-ink); --tone-tint: var(--keep-tint); }
+.tone-unsure { --tone: var(--unsure); --tone-ink: var(--unsure-ink); --tone-tint: var(--unsure-tint); }
+.tone-aside { --tone: var(--post-fill); --tone-ink: var(--post); --tone-tint: var(--post-tint); }
 .head { display: flex; justify-content: space-between; gap: 18px; align-items: center; margin-bottom: 10px; }
-.badge { background: var(--tone); color: var(--on-fill); font-size: .9rem; font-weight: 700; padding: 3px 14px; border-radius: 99px; }
-.tone-unsure .badge { color: var(--on-unsure); }
+.badge { display: inline-flex; align-items: center; gap: 8px; background: var(--tone-tint); color: var(--tone-ink); font-size: .85rem; font-weight: 700; padding: 3px 12px; border-radius: 99px; }
+.badge::before, .mail-row .name::before { content: ""; display: inline-block; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--tone); }
 .tick { display: inline-flex; align-items: center; gap: 14px; font-weight: 700; cursor: pointer; }
 .tick input { width: 1.4rem; height: 1.4rem; margin: 0; accent-color: var(--post); cursor: pointer; }
 
-.bulk { position: sticky; top: 12px; z-index: 1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--sheet); border: 2px solid var(--post); border-radius: 16px; padding: 12px 20px; margin-bottom: 24px; box-shadow: 0 6px 20px var(--shadow); }
+.bulk { position: sticky; top: 12px; z-index: 1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 10px 18px; margin-bottom: 24px; box-shadow: 0 4px 14px var(--shadow); }
 .count { flex: 1; color: var(--soft); }
 .when { color: var(--soft); font-size: .9rem; white-space: nowrap; }
 .addr { color: var(--soft); font-size: .9rem; overflow-wrap: anywhere; }
@@ -152,49 +152,48 @@ main { position: relative; container-type: inline-size; background: var(--sheet)
 .why + .why { margin-top: 2px; }
 .site p { margin-top: 6px; font-size: .9rem; }
 .site p:empty { display: none; }
-.ai { margin-top: 12px; padding: 8px 14px; border-left: 4px solid var(--post); border-radius: 6px; background: var(--sheet); }
+.ai { margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: var(--post-tint); }
 .ai .addr { margin-top: 2px; }
 .more { margin-top: 10px; padding: 4px 14px; font-size: .9rem; }
-.headers { max-height: 20rem; overflow: auto; margin-top: 8px; padding: 10px 14px; border-radius: 8px; background: var(--sheet); font-size: .85rem; user-select: text; -webkit-user-select: text; }
+.headers { max-height: 20rem; overflow: auto; margin-top: 8px; padding: 10px 14px; border-radius: 8px; background: var(--desk); font-size: .85rem; user-select: text; -webkit-user-select: text; }
 .headers p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .held { font-size: .9rem; color: var(--soft); margin-top: 4px; }
 
 /* The dashboard fills the window, so that only its list and the chosen message
    scroll. In a small window the page scrolls too, to leave them a usable height. */
-main.fit { display: flex; flex-direction: column; padding: 0 24px 18px; }
+main.fit { display: flex; flex-direction: column; padding: 0 28px 18px; }
 main.fit #view { flex: 1 0 auto; display: flex; flex-direction: column; }
-.fit h2 { font-size: 1.5rem; }
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 2.1rem; }
 .heading button { padding: 4px 18px; }
 .about { font-size: .9rem; color: var(--soft); }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 14px; }
-.filters button { padding: 5px 14px; font-size: .9rem; border-color: var(--line); background: var(--sheet); color: var(--post); overflow-wrap: anywhere; }
+.filters button { padding: 3px 12px; font-size: .85rem; font-weight: 500; border-radius: 99px; border-color: var(--line); background: var(--sheet); color: var(--soft); overflow-wrap: anywhere; }
 .filters button:hover { background: var(--post-tint); }
 .filters button[aria-pressed="true"] { background: var(--post-fill); border-color: var(--post-fill); color: var(--on-fill); }
 .panes { flex: 1 0 auto; height: 300px; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
 .mail-list, .mail-detail { overflow-y: auto; min-height: 0; padding: 4px; }
-.mail-list h3 { position: sticky; top: -4px; padding: 6px 4px; font-size: .95rem; background: var(--sheet); }
+.mail-list h3 { position: sticky; top: -4px; z-index: 1; padding: 6px 12px; font-size: .85rem; font-weight: 600; color: var(--soft); background: var(--sheet); }
 .mail-list ul { list-style: none; padding: 0; margin-bottom: 10px; }
-.mail-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; text-align: left; margin-bottom: 5px; padding: 4px 12px; border: 2px solid transparent; border-left: 8px solid var(--tone); background: var(--row, var(--post-tint)); font-weight: 400; }
-.mail-row.tone-keep { --row: var(--keep-tint); }
-.mail-row.tone-unsure { --row: var(--unsure-tint); }
-.mail-row[aria-current="true"] { border-color: var(--post); border-left-color: var(--tone); }
-.mail-row .name { font-weight: 700; }
+.mail-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; text-align: left; margin-bottom: 2px; padding: 6px 12px; border: 0; background: transparent; font-weight: 400; }
+.mail-row:hover { background: var(--desk); }
+.mail-row[aria-current="true"] { background: var(--post-tint); }
+.mail-row .name { font-weight: 600; }
+.mail-row .name::before { margin-right: 9px; }
 .mail-row .needs { font-weight: 700; color: var(--post); }
 .mail-row .name, .mail-row .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mail-row .about { grid-column: 1 / -1; }
+.mail-row .about { grid-column: 1 / -1; padding-left: calc(.55rem + 9px); }
 .mail-row[aria-current="true"] .about { color: var(--ink); }
 .mail-detail .item { margin-bottom: 12px; }
 /* Within reach however long the message is. */
-.mail-detail .item > .choose { position: sticky; bottom: -4px; padding: 8px 0; margin-top: 6px; background: inherit; }
-.mail-detail .item > .choose button { padding: 7px 16px; }
+.mail-detail .item > .choose { position: sticky; bottom: -4px; padding: 10px 0; margin-top: 6px; background: var(--sheet); }
+.mail-detail .item > .choose button { padding: 6px 14px; font-size: .9rem; }
 .advice { margin-bottom: 12px; font-size: .9rem; }
 .choose .go-ahead { background: var(--post-fill); border-color: var(--post-fill); color: var(--on-fill); }
 .choose .go-ahead:hover { background: var(--post-fill-hover); }
 
 /* One mark per recent message: filled if she deleted it, hollow if kept. */
 .strip { display: flex; flex-wrap: wrap; gap: 3px; margin: 14px 0 8px; }
-.strip i { width: 13px; height: 13px; border: 2px solid var(--keep); border-radius: 3px; background: var(--sheet); }
+.strip i { width: 13px; height: 13px; border: 1px solid var(--keep); border-radius: 3px; background: var(--sheet); }
 .strip i.deleted { background: var(--trash); border-color: var(--trash); }
 .key { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: .9rem; color: var(--soft); margin-bottom: 20px; }
 .key span { display: inline-flex; align-items: center; gap: 8px; }
@@ -205,10 +204,11 @@ summary { cursor: pointer; color: var(--post); font-weight: 600; width: fit-cont
 .samples { list-style: none; padding: 8px 0 0; font-size: .95rem; }
 .samples li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .choose { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
-.choose button { background: var(--sheet); color: var(--post); }
+.choose .choose { margin-top: 0; }
+.choose button { background: var(--sheet); color: var(--post); border-color: var(--input-line); }
 .choose button:hover { background: var(--post-tint); }
-.mark-trash, .choose .mark-trash { border: 2px solid var(--trash); background: var(--sheet); color: var(--trash-ink); }
-.mark-keep, .choose .mark-keep { border: 2px solid var(--keep); background: var(--sheet); color: var(--keep-ink); }
+.mark-trash, .choose .mark-trash { border: 1px solid var(--trash); background: var(--sheet); color: var(--trash-ink); }
+.mark-keep, .choose .mark-keep { border: 1px solid var(--keep); background: var(--sheet); color: var(--keep-ink); }
 .mark-trash:hover:enabled { background: var(--trash-tint); }
 .mark-keep:hover:enabled { background: var(--keep-tint); }
 .mark-trash[aria-pressed="true"]:enabled, .bulk .mark-trash:enabled { background: var(--trash); color: var(--on-fill); }
@@ -217,6 +217,11 @@ summary { cursor: pointer; color: var(--post); font-weight: 600; width: fit-cont
 .steps { padding-left: 1.3em; margin: 0 0 26px; max-width: 62ch; }
 .steps li { padding: 2px 0; }
 .search { font-weight: 600; background: var(--post-tint); border-radius: 5px; padding: 4px 10px; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+
+.describe { display: block; font-weight: 600; margin-bottom: 6px; max-width: 62ch; }
+#describe { max-width: 62ch; margin-bottom: 6px; }
+.matches { margin: 8px 0 0; padding-left: 1.3em; overflow-wrap: anywhere; }
+.rule-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; margin-top: 10px; }
 
 .working { padding: 60px 0; max-width: 460px; }
 progress { width: 100%; height: 12px; margin-top: 14px; accent-color: var(--post); }
@@ -231,10 +236,12 @@ dialog .field { display: block; font-weight: 600; margin: 16px 0 6px; }
 .pick legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 .pick label { display: inline-flex; align-items: center; gap: 8px; }
 .agree { display: flex; align-items: flex-start; gap: 10px; margin-top: 16px; }
-dialog .agree input { width: 1.2rem; height: 1.2rem; flex: none; margin: 3px 0 0; accent-color: var(--post); }
+.agree input { width: 1.2rem; height: 1.2rem; flex: none; margin: 3px 0 0; accent-color: var(--post); }
 #waiting { margin: 16px 0 0; }
 #waiting p { margin: 0 0 8px; }
 dialog input:not([type="radio"], [type="checkbox"], [type="range"]), dialog select { width: 100%; padding: 10px 12px; border: 1px solid var(--input-line); border-radius: 6px; background: var(--sheet); }
+#describe, dialog textarea { display: block; width: 100%; padding: 10px 12px; border: 1px solid var(--input-line); border-radius: 6px; background: var(--sheet); color: inherit; font: inherit; resize: vertical; }
+dialog .hint { margin: 4px 0 0; font-size: .9rem; color: var(--soft); }
 dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); }
 /* The AI models to choose from. */
 .offers { max-height: 17rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
@@ -260,7 +267,8 @@ dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); 
 .row { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 /* Not in rem, or the text size slider would move under the pointer. */
 #settings-dialog { max-width: 660px; }
-#settings-dialog, #changes-dialog { padding-bottom: 0; }
+#settings-dialog, #changes-dialog, #contacts-dialog { padding-bottom: 0; }
+.contacts-checked { margin: 12px 0; }
 #settings-dialog section { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--line); }
 .setting { border: 1px solid var(--line); border-radius: 12px; padding: 4px 18px 18px; margin: 12px 0; }
 .setting p { margin: 6px 0 0; }
@@ -282,6 +290,4 @@ dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); 
   .mail-list { max-height: 12rem; }
   .mail-detail { overflow: visible; }
   .mail-detail .item > .choose { position: static; } /* Held in view, they would cover the message. */
-  .logo h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #view > h2:first-child, #view > :first-child > .heading { margin-right: 2.4rem; }
 }

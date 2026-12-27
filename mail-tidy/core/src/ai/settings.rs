@@ -1,6 +1,7 @@
 //! Which model reads mail, if any. Keys aren't here: the app keeps those in the
 //! system's password store.
 
+use super::client::{is_nearby, server_address};
 use crate::accounts::{delete, Store};
 use crate::write_private;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,15 @@ impl Choice {
         }
     }
 
+    /// Whether what it reads stays on this computer or in the home network.
+    pub fn stays_home(&self) -> bool {
+        match self {
+            Choice::Off | Choice::File { .. } => true,
+            Choice::Server { address, .. } => server_address(address).is_ok_and(|url| is_nearby(&url)),
+            Choice::Remote { .. } => false,
+        }
+    }
+
     /// The model's own name, without where it runs.
     pub fn model(&self) -> String {
         match self {
@@ -79,9 +89,37 @@ pub struct Settings {
     /// The places the person agreed to send mail to. See `Choice::place`.
     #[serde(default)]
     pub agreed: BTreeSet<String>,
+    /// The places she agreed to send her mail history to, as `history` describes it.
+    /// A yes to reading mail doesn't cover that.
+    #[serde(default)]
+    pub agreed_history: BTreeSet<String>,
     /// The places with a saved key.
     #[serde(default)]
     pub keys: BTreeSet<String>,
+}
+
+impl Settings {
+    /// Whether the chosen model may be told who writes to her and how often.
+    pub fn may_send_history(&self) -> bool {
+        self.choice != Choice::Off && (self.choice.stays_home() || self.choice.place().is_some_and(|place| self.agreed_history.contains(place)))
+    }
+
+    /// Her yes to that, for the service she was asked about. It counts only if that is
+    /// still the chosen one.
+    pub fn agree_to_history(&mut self, place: &str) -> Result<(), String> {
+        if self.choice.place() != Some(place) {
+            return Err("Another AI model was chosen in the meantime. Try again.".into());
+        }
+        self.agreed_history.insert(place.to_string());
+        Ok(())
+    }
+
+    /// Takes back everything she agreed to for this place, with its key.
+    pub fn forget_place(&mut self, place: &str) {
+        self.keys.remove(place);
+        self.agreed.remove(place);
+        self.agreed_history.remove(place);
+    }
 }
 
 /// Whether the file calls itself a GGUF model. The engine finds out the rest.
@@ -106,6 +144,7 @@ impl Store {
         if settings.choice == Choice::Off {
             for account in self.list()? {
                 delete(&self.readings_file(&account))?;
+                delete(&self.folder_choices_file(&account))?;
             }
         }
         Ok(())

@@ -1,7 +1,8 @@
 //! Reads the addresses in the person's iCloud contacts over CardDAV (RFC 6352).
 //!
-//! It can't change them: `Ask` has the only two requests, and both only read. Of
-//! each contact, only the email addresses are kept.
+//! `Client` can't change them: `Ask` has its only requests, and all of them only
+//! read. Of each contact, a check of mail keeps only the email addresses. On the
+//! desktop, `contacts.rs` also looks for secrets in them, when the person asks.
 
 use reqwest::blocking::Client as Http;
 use reqwest::{header, redirect, Method, StatusCode, Url};
@@ -11,6 +12,11 @@ use quick_xml::Reader;
 use std::collections::HashSet;
 use std::io::Read;
 use std::time::Duration;
+
+#[cfg(feature = "contact-secrets")]
+mod contacts;
+#[cfg(feature = "contact-secrets")]
+pub use contacts::{contact_cards, Editor as ContactEditor};
 
 pub(crate) const ICLOUD: &str = "https://contacts.icloud.com/";
 const CARDS_PER_CALL: usize = 100;
@@ -32,20 +38,27 @@ enum Ask<'a> {
     Look { properties: &'a str, inside: bool },
     /// The email addresses of these contacts.
     Cards(&'a [String]),
+    /// What a secret could be in.
+    #[cfg(feature = "contact-secrets")]
+    Details(&'a [String]),
 }
 
 impl Ask<'_> {
     fn request(&self) -> (&'static [u8], &'static str, String) {
         const SPACES: &str = r#"xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav""#;
+        let contacts = |properties: &[&str], cards: &[String]| {
+            let cards: String = cards.iter().map(|c| format!("<d:href>{}</d:href>", escape(c.as_str()))).collect();
+            let properties: String = properties.iter().map(|p| format!(r#"<c:prop name="{p}"/>"#)).collect();
+            let wanted = format!("<d:prop><c:address-data>{properties}</c:address-data></d:prop>");
+            (&b"REPORT"[..], "1", format!("<c:addressbook-multiget {SPACES}>{wanted}{cards}</c:addressbook-multiget>"))
+        };
         match self {
             Ask::Look { properties, inside } => {
                 (b"PROPFIND", if *inside { "1" } else { "0" }, format!("<d:propfind {SPACES}><d:prop>{properties}</d:prop></d:propfind>"))
             }
-            Ask::Cards(cards) => {
-                let cards: String = cards.iter().map(|c| format!("<d:href>{}</d:href>", escape(c.as_str()))).collect();
-                let wanted = r#"<d:prop><c:address-data><c:prop name="EMAIL"/></c:address-data></d:prop>"#;
-                (b"REPORT", "1", format!("<c:addressbook-multiget {SPACES}>{wanted}{cards}</c:addressbook-multiget>"))
-            }
+            Ask::Cards(cards) => contacts(&["EMAIL"], cards),
+            #[cfg(feature = "contact-secrets")]
+            Ask::Details(cards) => contacts(&["FN", "N", "ORG", "NOTE", "TEL", "X-ABLabel"], cards),
         }
     }
 }
@@ -66,17 +79,7 @@ pub(crate) fn http() -> Result<Http, String> {
 impl Client<'_> {
     /// The addresses of everyone in the person's contacts, lowercased.
     pub(crate) fn addresses(&self, start: &str, progress: impl Fn(usize, usize)) -> Result<HashSet<String>, String> {
-        let start = Url::parse(start).map_err(|e| e.to_string())?;
-        let person = self.follow(&start, "current-user-principal")?;
-        let home = self.follow(&person, "addressbook-home-set")?;
-        let books = self.ask(&home, Ask::Look { properties: "<d:resourcetype/>", inside: true })?;
-        let mut cards: Vec<(Url, String)> = Vec::new();
-        for book in books.iter().filter(|entry| entry.is_book) {
-            let book = home.join(&book.address).map_err(|_| UNREADABLE)?;
-            let inside = self.ask(&book, Ask::Look { properties: "<d:resourcetype/>", inside: true })?;
-            cards.extend(inside.into_iter().filter(|entry| !entry.is_folder).map(|entry| (book.clone(), entry.address)));
-        }
-        cards.truncate(MAX_CONTACTS);
+        let (cards, _) = self.cards(start)?;
         let mut found = HashSet::new();
         let mut done = 0;
         for in_one_book in cards.chunk_by(|a, b| a.0 == b.0) {
@@ -90,6 +93,23 @@ impl Client<'_> {
             }
         }
         Ok(found)
+    }
+
+    /// The address book and name of every contact, and whether there are more than the app reads.
+    fn cards(&self, start: &str) -> Result<(Vec<(Url, String)>, bool), String> {
+        let start = Url::parse(start).map_err(|e| e.to_string())?;
+        let person = self.follow(&start, "current-user-principal")?;
+        let home = self.follow(&person, "addressbook-home-set")?;
+        let books = self.ask(&home, Ask::Look { properties: "<d:resourcetype/>", inside: true })?;
+        let mut cards: Vec<(Url, String)> = Vec::new();
+        for book in books.iter().filter(|entry| entry.is_book) {
+            let book = home.join(&book.address).map_err(|_| UNREADABLE)?;
+            let inside = self.ask(&book, Ask::Look { properties: "<d:resourcetype/>", inside: true })?;
+            cards.extend(inside.into_iter().filter(|entry| !entry.is_folder).map(|entry| (book.clone(), entry.address)));
+        }
+        let cut = cards.len() > MAX_CONTACTS;
+        cards.truncate(MAX_CONTACTS);
+        Ok((cards, cut))
     }
 
     /// The address that a property of this one names.

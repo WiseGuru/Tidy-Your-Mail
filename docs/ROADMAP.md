@@ -91,7 +91,8 @@ Current version: **0.3.0**.
 | FR-20 | [Read and answer mail on an Android phone](#fr-20-read-and-answer-mail-on-an-android-phone) | 2026-12-25 | In progress; stages in [android-plan.md](android-plan.md) |
 | FR-21 | [Connect Gmail through its API on the phone](#fr-21-connect-gmail-through-its-api-on-the-phone) | 2026-12-25 | Not started; optional, after FR-20 |
 | FR-22 | [Flag what a message is](#fr-22-flag-what-a-message-is) | 2026-12-26 | Built; waits for a check with real accounts |
-| FR-23 | [Move secrets out of contacts](#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | Not started; ready to build the scan |
+| FR-23 | [Move secrets out of contacts](#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | Built; waits for a check with real accounts |
+| FR-24 | [Let the AI write rules and suggest folders](#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | Built; waits for a check with real accounts |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -136,6 +137,7 @@ Every Request link points into [closed/](closed/), where the section lives now.
 | S-5 | [The phone's sign-in can change, delete and send mail](closed/s-5.md) | Medium | 2026-12-25 | Accepted | 2026-12-25 | n/a |
 | S-6 | [The phone keeps the text of messages](closed/s-6.md) | Low | 2026-12-25 | Accepted | 2026-12-25 | n/a |
 | S-7 | [The iCloud password can change and send mail](closed/s-7.md) | Medium | 2026-12-24 | Accepted | 2026-12-25 | 0.3.0 |
+| S-8 | [The sign-in for contacts can add and delete them](closed/s-8.md) | Medium | 2026-12-26 | Accepted | 2026-12-26 | n/a |
 
 ## FR-1: Separate keys for reading and changing mail
 
@@ -410,32 +412,37 @@ Why it works as it does:
 
 Find contacts that hold passwords, Social Security numbers or other secrets, copy those to 1Password, and then remove them from the contact.
 
-The owner decided on 2026-12-26 that the app may remove a secret from a contact, but only when both are true:
+**Built** in the desktop app, for Fastmail, Gmail and iCloud. [The README](../mail-tidy/README.md#move-secrets-out-of-contacts) says how it works, [SECURITY.md](SECURITY.md#what-is-protected) has the guards, and [S-8](closed/s-8.md) what the sign-in could do.
 
-1. **The app has verified the record in 1Password.** It reads the saved item back and compares it with what the contact holds.
-2. **The person has ticked a box** saying they confirmed that it is there.
+**The owner decided on 2026-12-26:**
 
-**Build it in three steps**, each useful without the next:
+- The app may remove a secret only when it has verified the record in 1Password and the person has ticked a box for that record.
+- It removes only the secret. It never deletes a contact, even one that is left nearly empty.
+- Changing contacts has its own optional sign-in. iCloud has only one password, so there it is a separate yes.
+- Contacts are scanned only when the person presses Check contacts.
 
-1. **Scan.** Request notes, custom fields, names and phone numbers besides email addresses, in `Client` in `jmap.rs` and `contacts` in `gmail.rs`. The sign-ins for reading should already allow this. Then see how many false alarms real contacts give.
-2. **Copy to 1Password**, with its command-line tool `op`. The person reviews each find, picks a vault and presses a button. Its [SDKs](https://developer.1password.com/docs/sdks/desktop-app-integrations) that sign in through the desktop app are for Go, JavaScript and Python, and the core is Rust.
-3. **Remove from the contact**, under the two conditions above.
+**Left to do,** by the lists in [TESTING.md](TESTING.md#by-hand):
 
-**What to look for:** Social Security and card numbers, and values labeled as a password, PIN, passport or account number. That includes a contact made only to hold one, such as "Bank PIN" with the PIN as its phone number. Birthdays, home addresses and ordinary phone numbers aren't flagged. A password without a label will sometimes be missed.
+- **Count the false alarms** on real contacts with `contact_check`, for each service.
+- **Try `op` with an invented secret.** 1Password's documentation doesn't say how it asks for approval when an app that isn't a terminal calls it, and [an older version](https://1password.community/discussion/130246/1password-cli-2-error-creating-with-json) failed to create an item from standard input.
+- **Remove an invented secret** in each service. This also shows whether Fastmail's token page offers Contacts without read-only access, how it stores custom fields, and whether iCloud sends notes.
 
-**Traps:**
+**Known gaps:**
 
-- **The scan must not create a new copy of the secret.** Keep it in memory only: never in `mailbox-<id>.json`, a log, a setup file or an AI request. The window gets the contact's name, the kind of secret and a masked value.
-- **Never pass a secret as a command argument**, where other programs can see it. `op` can [create an item from standard input](https://www.1password.dev/cli/reference/management-commands/item). Test that first, since [an older version failed at it](https://1password.community/discussion/130246/1password-cli-2-error-creating-with-json).
-- **The box starts unticked, and counts for one record**, not for a whole list. If the read-back fails or differs, it can't be ticked.
-- **Read the contact again right before changing it**, and stop if it changed since the scan. Remove only the text that was found, and leave the rest of the contact as it was.
-- **Removing can't be undone from the app**, because it keeps no copy. The one in 1Password is what is left, which is why both conditions matter.
-- **Copies can remain** on synced phones and in backups. Say so, and suggest changing an exposed password.
-- **Without 1Password or `op`, the scan still works** and says what it found.
+- A password without a label is sometimes missed. Labels are recognized in English only.
+- Secrets in a contact's name, and in fields the app can't change exactly, are copied but have to be removed by hand.
+- The phone app doesn't have this.
 
-**To settle before step 3:**
+## FR-24: Let the AI write rules and suggest folders
 
-- **The sign-in.** The app can't change contacts today: `Changer` covers mail only, and Google's sign-in for changes asks only for `gmail.modify`. Check what each service offers, keep it optional and apart from the sign-in for reading, and file what it allows beyond this as a security finding, as [S-3](closed/s-3.md) did for mail.
-- **A contact made only to hold a secret.** Removing the secret leaves a nearly empty contact. Whether the app may delete it is for the owner to decide. Until then it doesn't.
+**Built on 2026-12-27; waits for a check with real accounts and a real model.** What it does is in the README, under [Custom rules](../mail-tidy/README.md#custom-rules), [Suggested filters](../mail-tidy/README.md#suggested-filters) and [Rules and folders from AI](../mail-tidy/README.md#rules-and-folders-from-ai). "Keep it tidy" is now called "Suggested filters".
 
-When step 3 ships, update what the app may change in [SECURITY.md](SECURITY.md#what-is-protected), the [README](../mail-tidy/README.md#things-that-must-stay-true) and `CLAUDE.md`.
+The owner decided on 2026-12-26:
+
+- **What may be sent:** sender names and addresses, how many messages each sent and how many were deleted, a few subjects, and folder names. Never message text. A remote service needs a yes of its own, once per service, checked in Rust as well as in the window. A model on this computer or the home network needs none.
+- **Rules can also list mail under Ads.** Scams come first, and contacts, alerts, medical mail and anything pinned, answered or filed stay where they are.
+- **The AI suggests folders only when a button is pressed.** The fixed rules always run.
+
+**Still to do:** the checks for rules and folders from AI in [TESTING.md](TESTING.md#by-hand). The folder suggestions are an experiment: run `folder_check` on a mailbox with folders, and decide from how often the model agrees whether to keep them.
+
+**For whoever changes it:** the prompts are `rules.txt` and `folders.txt` in `core/src/ai/`, and what a model is told comes from `history.rs` there. The limits keep a question within `CONTEXT` in `engine.rs`. How it is guarded is in [SECURITY.md](SECURITY.md#text-aimed-at-ai-assistants).

@@ -108,6 +108,21 @@ pub struct Question<'a> {
     pub now: DateTime<Utc>,
 }
 
+/// The JSON in an answer. Servers that ignore the schema often wrap it in a fence.
+pub(super) fn json_in(answer: &str) -> Result<&str, String> {
+    answer.find('{').zip(answer.rfind('}')).and_then(|(from, to)| answer.get(from..=to)).ok_or_else(|| "The answer has no JSON in it.".into())
+}
+
+/// Data for a model, with `reminder` after it. Text inside JSON can't end the part it is
+/// in, and without `<` and `[` it can't contain the marks that separate turns.
+pub(super) fn seal(data: &Value, reminder: &str) -> String {
+    format!("{}\n\n{reminder}", escaped(data))
+}
+
+pub(super) fn escaped(data: &Value) -> String {
+    data.to_string().replace('<', "\\u003c").replace("[INST", "\\u005bINST").replace("[/INST", "\\u005b/INST")
+}
+
 impl Question<'_> {
     fn folders(&self) -> &[Destination] {
         &self.item.destinations[..self.item.destinations.len().min(MAX_FOLDERS)]
@@ -132,8 +147,7 @@ impl Question<'_> {
         })
     }
 
-    /// The message as data. Inside JSON its text can't end the part it is in, and
-    /// without `<` and `[` it can't contain the marks that separate turns.
+    /// The message as data. See `seal`.
     pub fn as_data(&self) -> String {
         self.sealed(&[], REMINDER)
     }
@@ -161,14 +175,11 @@ impl Question<'_> {
             "attachments": self.source.attachments,
             "headers": headers_to_read(&self.source.headers),
         });
-        let data = data.to_string().replace('<', "\\u003c").replace("[INST", "\\u005bINST").replace("[/INST", "\\u005b/INST");
-        format!("{data}\n\n{reminder}")
+        seal(&data, reminder)
     }
 
     pub fn check(&self, answer: &str) -> Result<Reading, String> {
-        // Servers that ignore the schema often wrap the JSON in a fence.
-        let json = answer.find('{').zip(answer.rfind('}')).and_then(|(from, to)| answer.get(from..=to)).ok_or("The answer has no JSON in it.")?;
-        let answer: Answer = serde_json::from_str(json).map_err(|e| format!("The answer doesn't have the right form: {e}"))?;
+        let answer: Answer = serde_json::from_str(json_in(answer)?).map_err(|e| format!("The answer doesn't have the right form: {e}"))?;
         let topic = match answer.folder.as_str() {
             NONE => None,
             number => {
@@ -383,7 +394,7 @@ pub(crate) mod tests {
     fn the_schema_offers_only_this_messages_folders() {
         let (item, source) = (item(), source(""));
         let schema = Question { item: &item, source: &source, now: now() }.schema();
-        assert_eq!(schema["properties"]["folder"]["enum"], json!(["none", "1", "2", "3"]));
+        assert_eq!(schema["properties"]["folder"]["enum"], json!(["none", "1", "2", "3", "4"]));
         let none = ReadItem { destinations: Vec::new(), ..item };
         assert_eq!(Question { item: &none, source: &source, now: now() }.schema()["properties"]["folder"]["enum"], json!(["none"]));
     }

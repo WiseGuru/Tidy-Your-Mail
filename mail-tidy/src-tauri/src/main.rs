@@ -2,12 +2,14 @@
 
 mod accounts;
 mod ai;
+mod contacts;
 mod setup;
 
 use accounts::{ICloudSignIn, SignIn};
 use chrono::{DateTime, Local, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::engine;
+use mail_tidy_core::custom_rules::CustomRule;
 use mail_tidy_core::flags::Flag;
 use mail_tidy_core::filing::{self, FolderChoice, Layout, Place, Service};
 use mail_tidy_core::moved::Followed;
@@ -120,7 +122,7 @@ impl Listed {
     }
 
     fn replace(&self, all: Option<&Overview>) {
-        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam]).flatten();
+        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam, &a.ads_by_rule]).flatten();
         let mut listed = self.lock();
         let before = std::mem::take(&mut *listed);
         *listed = items
@@ -536,6 +538,17 @@ async fn unmark_sender(app: AppHandle, mark: Mark, email: String) -> Result<(), 
     background(move || store(&app)?.unmark_sender(mark, &email)).await
 }
 
+/// Saves a rule, in place of the one called `was` if the person changed that one.
+#[tauri::command]
+async fn save_rule(app: AppHandle, rule: CustomRule, was: Option<String>) -> Result<(), String> {
+    background(move || store(&app)?.save_rule(rule, was.as_deref())).await
+}
+
+#[tauri::command]
+async fn remove_rule(app: AppHandle, name: String) -> Result<(), String> {
+    background(move || store(&app)?.remove_rule(&name)).await
+}
+
 fn open_page(address: &str) -> Result<(), String> {
     open::that_detached(address).map_err(|_| "Couldn't open your browser.".to_string())
 }
@@ -616,6 +629,10 @@ async fn disconnect(app: AppHandle, account: String) -> Result<(), String> {
         let _reading = reader.interrupt();
         let store = store(&app)?;
         let account = store.find(&account)?;
+        // Held to the end, so that no check of contacts can add to it meanwhile.
+        let found = app.state::<contacts::Found>();
+        let mut found = found.lock();
+        found.forget(&account);
         accounts::forget(&account)?;
         app.state::<Changers>().lock().remove(&account.id());
         if store.list()?.len() == 1 {
@@ -659,6 +676,7 @@ fn main() {
         .manage(Listed::default())
         .manage(Busy::default())
         .manage(Changers::default())
+        .manage(contacts::Found::default())
         .manage(ai::Reader::default())
         .manage(setup::Opened::default())
         // An empty window is white, which would flash before a dark page.
@@ -683,6 +701,8 @@ fn main() {
             unflag_sender,
             unflag_site,
             unmark_sender,
+            save_rule,
+            remove_rule,
             set_aside,
             file_message,
             allow_changes,
@@ -697,6 +717,14 @@ fn main() {
             open_scan,
             disconnect,
             check_account,
+            contacts::check_contacts,
+            contacts::contact_finds,
+            contacts::password_vaults,
+            contacts::save_secret,
+            contacts::hide_find,
+            contacts::remove_secret,
+            contacts::allow_contact_changes,
+            contacts::stop_contact_changes,
             ai::ai_state,
             ai::choose_ai_file,
             ai::ai_models,
@@ -704,7 +732,7 @@ fn main() {
             ai::save_ai,
             ai::turn_off_ai,
             ai::remove_ai_key,
-            ai::read_with_ai,
+            ai::read_with_ai, ai::agree_to_history, ai::draft_rules, ai::try_rule, ai::suggest_folders,
             ai::stop_ai,
             ai::message_headers,
             setup::save_setup,

@@ -272,11 +272,11 @@ impl Engine {
     pub fn remove_ai_key(&self, place: String) -> Result<(), Failure> {
         let _guard = self.ai.interrupt();
         let mut settings = self.store.ai_settings()?;
-        if !settings.keys.remove(&place) {
+        if !settings.keys.contains(&place) {
             return Err(refused("There is no key for that."));
         }
         self.sign_ins.remove(key_name(&place));
-        settings.agreed.remove(&place);
+        settings.forget_place(&place);
         if settings.choice.place() == Some(&place) {
             settings.choice = Choice::Off;
         }

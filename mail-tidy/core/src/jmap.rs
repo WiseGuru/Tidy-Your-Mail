@@ -1,8 +1,9 @@
 //! Reads mail from Fastmail over JMAP (RFC 8620, 8621, 9610).
 //!
 //! `Client` can't change mail: `call` refuses any method outside `READ_METHODS`,
-//! whatever the token allows, and its only other request downloads a picture. `Changer` uses a token of its own, and can ask only
-//! for what `Change` can describe.
+//! whatever the token allows, and its only other request downloads a picture.
+//! `Changer` uses a token of its own, and can ask only for what `Change` can
+//! describe. So does `ContactEditor`, which only takes text out of a contact.
 
 use crate::filing::{Folder, Folders, Role, Service};
 use crate::phishing;
@@ -19,6 +20,10 @@ use std::time::Duration;
 
 #[cfg(feature = "phone")]
 pub(crate) mod phone;
+#[cfg(feature = "contact-secrets")]
+mod contacts;
+#[cfg(feature = "contact-secrets")]
+pub use contacts::Editor as ContactEditor;
 
 const SESSION_URL: &str = "https://api.fastmail.com/jmap/session";
 const CORE: &str = "urn:ietf:params:jmap:core";
@@ -47,6 +52,8 @@ pub struct Client {
     pub username: String,
     mail_account: String,
     contacts_account: Option<String>,
+    #[cfg(feature = "contact-secrets")]
+    contacts_read_only: Option<bool>,
     /// What Fastmail reports for this token. None if it reports nothing.
     pub read_only: Option<bool>,
     page: usize,
@@ -98,6 +105,12 @@ impl Client {
     }
 
     fn connect_to(session_url: &str, token: &str) -> Result<Self, String> {
+        Self::open(session_url, token, true)
+    }
+
+    /// Without `for_mail`, a token that can't read mail will do. `mail_account` is
+    /// then empty.
+    fn open(session_url: &str, token: &str, for_mail: bool) -> Result<Self, String> {
         let token = token.trim().to_string();
         if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
             return Err("That doesn't look like a Fastmail API token. Copy it again from Fastmail.".into());
@@ -116,12 +129,17 @@ impl Client {
             .filter(trusted)
             .ok_or("Fastmail sent an unexpected address, so the app stopped.")?;
         let primary = |cap: &str| session["primaryAccounts"][cap].as_str().map(str::to_string);
-        let mail_account = primary(MAIL).ok_or("This token can't read mail. Create a new one that includes Email.")?;
+        let mail_account = match primary(MAIL) {
+            None if for_mail => return Err("This token can't read mail. Create a new one that includes Email.".into()),
+            account => account.unwrap_or_default(),
+        };
         let limit = session["capabilities"][CORE]["maxObjectsInGet"].as_u64().unwrap_or(PAGE as u64) as usize;
 
         Ok(Client {
             read_only: session["accounts"][&mail_account]["isReadOnly"].as_bool(),
             username: session["username"].as_str().unwrap_or("Fastmail account").to_string(),
+            #[cfg(feature = "contact-secrets")]
+            contacts_read_only: primary(CONTACTS).and_then(|id| session["accounts"][&id]["isReadOnly"].as_bool()),
             contacts_account: primary(CONTACTS),
             page: PAGE.min(limit.max(1)),
             http,
@@ -143,13 +161,17 @@ impl Client {
         self.send(calls)
     }
 
-    /// Only for `call` and `Changer::change`, which decide what may be sent.
+    /// Only for `call`, `Changer::change` and `take_out` in `contacts.rs`, which
+    /// decide what may be sent.
     fn send(&self, calls: Value) -> Result<Vec<Value>, Problem> {
         let calls_list = calls.as_array().ok_or("Internal error: bad request")?;
         let expected: Vec<String> = calls_list.iter().map(|c| c[0].as_str().unwrap_or("").to_string()).collect();
         // Only claim the contacts capability when needed: a token without it
         // would have the whole request rejected.
-        let mut using = vec![CORE, MAIL];
+        let mut using = vec![CORE];
+        if !self.mail_account.is_empty() {
+            using.push(MAIL);
+        }
         if expected.iter().any(|n| n.starts_with("ContactCard/")) {
             using.push(CONTACTS);
         }
@@ -219,8 +241,9 @@ impl Client {
     pub fn scan(&self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
         progress("Finding your folders", 0, 0);
         let boxes = self.call(json!([["Mailbox/get", {
-            "accountId": self.mail_account, "ids": null, "properties": ["id", "role"]
+            "accountId": self.mail_account, "ids": null, "properties": FOLDER_PROPERTIES
         }, "m"]]))?;
+        let folders = folders(&boxes[0]);
         let role = |wanted: &str| {
             boxes[0]["list"].as_array().into_iter().flatten()
                 .find(|b| b["role"] == wanted)
@@ -330,6 +353,7 @@ impl Client {
             m.filed = v["mailboxIds"].as_object().is_some_and(|ids| {
                 ids.keys().any(|id| !everyday.contains(id) && !skip.contains(id))
             });
+            m.folders = folders.topics(v["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.as_str()));
             messages.push(m);
         }
         if total > limit {
@@ -345,6 +369,7 @@ impl Client {
             provider: Provider::Fastmail,
             account: self.username.clone(),
             web_account: self.mail_account.clone(),
+            folders: folders.known(),
             messages,
             people,
             total,
@@ -538,23 +563,30 @@ impl Changer {
     }
 }
 
+const FOLDER_PROPERTIES: [&str; 4] = ["id", "name", "parentId", "role"];
+
+/// What Fastmail answered about its folders.
+fn folders(answer: &Value) -> Folders {
+    let folder = |b: &Value| {
+        let role = match b["role"].as_str() {
+            None => Role::Folder,
+            Some("inbox") => Role::Inbox,
+            Some("archive") => Role::Archive,
+            Some("trash") => Role::Trash,
+            Some("junk") => Role::Spam,
+            Some(_) => Role::Other,
+        };
+        Some(Folder { id: b["id"].as_str()?.into(), parent: b["parentId"].as_str().map(str::to_string), name: b["name"].as_str()?.into(), role })
+    };
+    Folders(answer["list"].as_array().into_iter().flatten().filter_map(folder).collect())
+}
+
 impl Service for Changer {
     fn folders(&mut self) -> Result<Folders, Problem> {
         let boxes = self.0.call(json!([["Mailbox/get", {
-            "accountId": self.0.mail_account, "ids": null, "properties": ["id", "name", "parentId", "role"]
+            "accountId": self.0.mail_account, "ids": null, "properties": FOLDER_PROPERTIES
         }, "m"]]))?;
-        let folder = |b: &Value| {
-            let role = match b["role"].as_str() {
-                None => Role::Folder,
-                Some("inbox") => Role::Inbox,
-                Some("archive") => Role::Archive,
-                Some("trash") => Role::Trash,
-                Some("junk") => Role::Spam,
-                Some(_) => Role::Other,
-            };
-            Some(Folder { id: b["id"].as_str()?.into(), parent: b["parentId"].as_str().map(str::to_string), name: b["name"].as_str()?.into(), role })
-        };
-        Ok(Folders(boxes[0]["list"].as_array().into_iter().flatten().filter_map(folder).collect()))
+        Ok(folders(&boxes[0]))
     }
 
     fn folders_of(&mut self, message: &str) -> Result<Vec<String>, Problem> {
@@ -625,7 +657,7 @@ pub(crate) mod tests {
         fake_fastmail_that(contacts, status, read_only, "fmu1-test", respond)
     }
 
-    fn fake_fastmail_that(contacts: bool, status: u16, read_only: Value, token: &'static str, respond: impl Fn(&Value) -> Value + Send + 'static) -> (String, Arc<Mutex<Vec<Value>>>) {
+    pub(super) fn fake_fastmail_that(contacts: bool, status: u16, read_only: Value, token: &'static str, respond: impl Fn(&Value) -> Value + Send + 'static) -> (String, Arc<Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -798,6 +830,8 @@ pub(crate) mod tests {
         let count = |f: fn(&&Message) -> bool| mb.messages.iter().filter(f).count();
         assert_eq!((count(|m| !m.trashed && !m.spam), count(|m| m.trashed), count(|m| m.filed), mb.total), (449, 12, 1, 450));
         assert_eq!(count(|m| m.spam), 1);
+        assert_eq!(mb.folders, [KnownFolder { id: "cu".into(), path: "Bills".into() }], "a folder for a year counts as the one it is in");
+        assert!(mb.messages.iter().all(|m| m.folders == if m.filed { vec!["cu".to_string()] } else { vec![] }));
         assert_eq!(mb.web_account, "acc");
         assert!(mb.people.contacts.contains("nora@family.example"));
         assert!(mb.people.written_to.contains("friend@x.example"));

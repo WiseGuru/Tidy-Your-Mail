@@ -2,7 +2,7 @@
 //! It can only pick from the sites the message links to, so mail that fools it
 //! can't choose what else is sent to URLScan.
 
-use super::question::{Question, Reading};
+use super::question::{json_in, Question, Reading};
 use crate::site_checks::any_malicious;
 use crate::ReadItem;
 use serde::Deserialize;
@@ -53,8 +53,7 @@ impl SiteQuestion<'_> {
 
     /// The site it picked, if any.
     pub fn check(&self, answer: &str) -> Result<Option<String>, String> {
-        let json = answer.find('{').zip(answer.rfind('}')).and_then(|(from, to)| answer.get(from..=to)).ok_or("The answer has no JSON in it.")?;
-        let answer: Answer = serde_json::from_str(json).map_err(|e| format!("The answer doesn't have the right form: {e}"))?;
+        let answer: Answer = serde_json::from_str(json_in(answer)?).map_err(|e| format!("The answer doesn't have the right form: {e}"))?;
         if answer.site == NONE {
             return Ok(None);
         }

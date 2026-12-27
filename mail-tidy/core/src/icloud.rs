@@ -8,8 +8,10 @@
 //! docs/ROADMAP.md, and `describe` shows whether it still does.
 
 use crate::carddav;
-use crate::imap::mail::{checks, data, entry, every_folder, is_header, parse, place, recipients, Entry, Folder, Role};
-use crate::imap::{self, Login, Question, Reader, Trouble};
+#[cfg(feature = "contact-secrets")]
+pub use crate::carddav::{contact_cards, ContactEditor};
+use crate::imap::mail::{checks, data, entry, every_folder, folder_of, is_header, parse, place, recipients, Entry, Folder, Role};
+use crate::imap::{self, for_filing, Login, Question, Reader, Trouble};
 use crate::phishing;
 use crate::qr::Allowance;
 use crate::source::{Source, Sources};
@@ -139,7 +141,10 @@ impl Client {
     /// aren't added to the result.
     pub fn scan(&mut self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
         progress("Finding your folders", 0, 0);
-        let folders = self.folders().map_err(explain)?;
+        let mut folders = every_folder(&mut self.reader).map_err(explain)?;
+        // Also those that only hold other folders, which are part of a folder's path.
+        let own = for_filing(&folders);
+        folders.retain(|f| f.opens);
         let with = |role| folders.iter().position(|f| f.role == role);
         let mut notices = Vec::new();
 
@@ -186,6 +191,9 @@ impl Client {
 
         let all: Vec<Entry> = [trash, spam, kept].concat();
         let mut messages = self.summaries(&folders, &all, &progress)?;
+        for m in messages.iter_mut().filter(|m| m.filed) {
+            m.folders = own.topics(folder_of(&m.id));
+        }
         let missing = all.len() - messages.len();
         if missing > 0 {
             notices.push(format!("iCloud didn't send {missing} of your messages, so they weren't checked."));
@@ -197,7 +205,7 @@ impl Client {
             let bodies = self.bodies(&folders, &ids, &phishing::from_strangers(&messages, others_too), &progress);
             phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
         }
-        Ok(Mailbox { provider: Provider::ICloud, account: self.address.clone(), web_account: self.address.clone(), messages, people, total, notices })
+        Ok(Mailbox { provider: Provider::ICloud, account: self.address.clone(), web_account: self.address.clone(), messages, people, total, notices, folders: own.known() })
     }
 
     fn people(&mut self, folders: &[Folder], sent: usize, notices: &mut Vec<String>, progress: &impl Fn(&str, usize, usize)) -> Result<People, String> {
@@ -461,6 +469,7 @@ pub(crate) mod tests {
         assert!(lunch.answered && lunch.body.is_some() && lunch.auth == Auth::Missing);
         assert!(from("gone@list.example").trashed && from("deals@list.example").trashed && from("prize@spam.example").spam);
         assert!(from("club@list.example").filed && !from("club@list.example").trashed);
+        assert!(!found.folders.is_empty() && found.messages.iter().filter(|m| m.filed).all(|m| m.folders.len() == 1 && found.folders.iter().any(|f| f.id == m.folders[0])));
         for known in ["ann@friend.example", "bob@friend.example", "carl@friend.example", "pat@icloud.com"] {
             assert!(found.people.written_to.contains(known), "{known}");
         }

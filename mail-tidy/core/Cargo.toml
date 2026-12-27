@@ -9,6 +9,9 @@ edition = "2021"
 phone = ["dep:tokio-rustls", "dep:webpki-roots"]
 # Lets a test build trust the mail server that docs/TESTING.md starts. Refused in release builds.
 stand-in = ["phone"]
+# Finds secrets in contacts, saves them in 1Password and takes them out of the contact.
+# Only the desktop app turns it on, so the phone's doesn't contain any of it.
+contact-secrets = []
 
 [dependencies]
 base64 = "0.22"
@@ -52,6 +55,10 @@ tokio-native-tls = "0.3"
 # Android has no TLS that Rust can link to, so its app brings one, with Mozilla's list of certificate authorities.
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
+[[example]]
+name = "contact_check"
+required-features = ["contact-secrets"]
 
 # The tests go through every combination of what the rules look at.
 [profile.test]

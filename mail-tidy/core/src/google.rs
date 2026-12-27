@@ -20,6 +20,13 @@ const READ_CONTACTS: &str = "https://www.googleapis.com/auth/contacts.readonly";
 /// Google has no narrower permission that can move a message. This one also covers
 /// writing and sending mail, which `gmail::Changer` has no way to ask for.
 const CHANGE_MAIL: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// Google has no narrower permission that can change a contact. This one also covers
+/// making and deleting them, which `gmail::ContactEditor` has no way to ask for.
+#[cfg(feature = "contact-secrets")]
+const CHANGE_CONTACTS: &str = "https://www.googleapis.com/auth/contacts";
+/// Says whose sign-in it is, which the one for contacts doesn't.
+#[cfg(feature = "contact-secrets")]
+const WHOSE: [&str; 2] = ["openid", "https://www.googleapis.com/auth/userinfo.email"];
 const WAIT: Duration = Duration::from_secs(300);
 
 /// Kept in the system keyring. Never sent to the dashboard.
@@ -77,6 +84,13 @@ pub fn sign_in_to_change(reading: &Credentials, open: impl FnOnce(&str), cancell
     sign_in_with(TOKEN_URL, client, &CHANGING, open, cancelled)
 }
 
+/// One more, which can change contacts and nothing else.
+#[cfg(feature = "contact-secrets")]
+pub fn sign_in_to_change_contacts(reading: &Credentials, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
+    let client = (reading.client_id.clone(), reading.client_secret.clone());
+    sign_in_with(TOKEN_URL, client, &CHANGING_CONTACTS, open, cancelled)
+}
+
 /// What a sign-in asks Google for.
 struct Permission {
     scopes: &'static [&'static str],
@@ -93,6 +107,12 @@ const CHANGING: Permission = Permission {
     scopes: &[CHANGE_MAIL],
     needed: CHANGE_MAIL,
     refused: "Google didn't give permission to change mail. Try again and tick the box for it.",
+};
+#[cfg(feature = "contact-secrets")]
+const CHANGING_CONTACTS: Permission = Permission {
+    scopes: &[CHANGE_CONTACTS, WHOSE[0], WHOSE[1]],
+    needed: CHANGE_CONTACTS,
+    refused: "Google didn't give permission to change contacts. Try again and tick the box for it.",
 };
 
 fn sign_in_with(token_url: &str, client: (String, String), permission: &Permission, open: impl FnOnce(&str), cancelled: impl Fn() -> bool) -> Result<Credentials, String> {
@@ -285,6 +305,17 @@ mod tests {
         assert_eq!(sign_in_with(&url, client(), &CHANGING, browser, || false).unwrap().refresh_token, "r");
         let (url, _) = token_server(READ_MAIL);
         assert!(sign_in_with(&url, client(), &CHANGING, browser, || false).err().unwrap().contains("permission to change mail"));
+    }
+
+    #[test]
+    #[cfg(feature = "contact-secrets")]
+    fn a_sign_in_to_change_contacts_asks_for_no_mail() {
+        let browser = |url: &str| answer_as_browser(url, |scope| scope == "https://www.googleapis.com/auth/contacts openid https://www.googleapis.com/auth/userinfo.email");
+        let client = || parse_client(FILE).unwrap();
+        let (url, _) = token_server(CHANGE_CONTACTS);
+        assert_eq!(sign_in_with(&url, client(), &CHANGING_CONTACTS, browser, || false).unwrap().refresh_token, "r");
+        let (url, _) = token_server(READ_CONTACTS);
+        assert!(sign_in_with(&url, client(), &CHANGING_CONTACTS, browser, || false).err().unwrap().contains("permission to change contacts"));
     }
 
     #[test]

@@ -81,22 +81,27 @@ impl Filer {
     }
 }
 
+/// These folders as `filing` knows them.
+pub(crate) fn for_filing(all: &[Folder]) -> Folders {
+    Folders(all.iter().map(|folder| {
+        let (outer, own) = parent(all, folder);
+        let role = match folder.role {
+            _ if !folder.opens => filing::Role::Other,
+            Role::Inbox => filing::Role::Inbox,
+            Role::Archive => filing::Role::Archive,
+            Role::Trash => filing::Role::Trash,
+            Role::Spam => filing::Role::Spam,
+            Role::Sent | Role::Drafts => filing::Role::Other,
+            Role::Other => filing::Role::Folder,
+        };
+        filing::Folder { id: folder_key(&folder.name), parent: outer.map(|f| folder_key(&f.name)), name: readable(own), role }
+    }).collect())
+}
+
 impl Service for Filer {
     fn folders(&mut self) -> Result<Folders, Problem> {
         self.look_up_folders().map_err(|why| self.problem(why))?;
-        Ok(Folders(self.folders.iter().map(|folder| {
-            let (outer, own) = parent(&self.folders, folder);
-            let role = match folder.role {
-                _ if !folder.opens => filing::Role::Other,
-                Role::Inbox => filing::Role::Inbox,
-                Role::Archive => filing::Role::Archive,
-                Role::Trash => filing::Role::Trash,
-                Role::Spam => filing::Role::Spam,
-                Role::Sent | Role::Drafts => filing::Role::Other,
-                Role::Other => filing::Role::Folder,
-            };
-            filing::Folder { id: folder_key(&folder.name), parent: outer.map(|f| folder_key(&f.name)), name: readable(own), role }
-        }).collect()))
+        Ok(for_filing(&self.folders))
     }
 
     /// Only one: in iCloud a message is never in two folders.

@@ -1,4 +1,4 @@
-//! Reads the messages that the app lists under "Read these", so that models can be
+//! Reads the messages that the app lists under Client emails and Review, so that models can be
 //! compared on real mail. For the owner of the mail only, and never in this repo.
 //!
 //!     real_sample <the app's data folder> <account id> <most messages> <file to write>

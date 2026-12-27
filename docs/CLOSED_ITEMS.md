@@ -81,3 +81,4 @@ Number order within each kind, matching the register.
 | S-5 | [closed/s-5.md](closed/s-5.md) |
 | S-6 | [closed/s-6.md](closed/s-6.md) |
 | S-7 | [closed/s-7.md](closed/s-7.md) |
+| S-8 | [closed/s-8.md](closed/s-8.md) |

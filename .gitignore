@@ -50,6 +50,8 @@
 !/mail-tidy/core/src/**/*.rs
 !/mail-tidy/core/src/ai/prompt.txt
 !/mail-tidy/core/src/ai/sites.txt
+!/mail-tidy/core/src/ai/rules.txt
+!/mail-tidy/core/src/ai/folders.txt
 
 # Phone: sync, saved mail and what its screens can ask for
 !/mail-tidy/mobile/

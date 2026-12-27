@@ -258,6 +258,7 @@ pub fn recall(store: &Store, account: &Account, everyone: &People, mailbox: &mut
         not_spam: store.marks(Mark::NotSpam)?,
         flagged: flags.senders,
         flagged_sites: flags.sites,
+        rules: store.custom_rules()?,
         ..everyone.clone()
     };
     let (cleared, set_aside) = (store.cleared_messages(account)?, store.messages_set_aside(account, now)?);
