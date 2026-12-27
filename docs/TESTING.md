@@ -6,13 +6,13 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and changing contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
+| Core tests (`npm test`) | Paging, that reading only what changed ends where a full check would, waiting for word of new mail, what may be in a notification, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and changing contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
 | Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
 | Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
 | Phone tests, `android/` | Names of attachments, numbers of links, code style, Android's own checks, and what the manifest may ask for | No |
 | Keyring test | Every sign-in of an account, the URLScan key and an AI key can be saved, replaced and removed. On a Mac, also that they share one Keychain entry and that entries from earlier versions are moved into it | No |
-| Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
+| Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, no two functions of the window share a name, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window. With `saved`, how the rules sort everything the app last read | Yes, prints counts only |
 | [Contact check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | Contacts can be read from the real service, and how many secrets the rules find | Yes, prints counts only |
@@ -124,6 +124,20 @@ Filing and marking, for Fastmail and Gmail. Use messages that don't matter:
 - Press Mark as read on several messages quickly. All of them end up read.
 - Turn off the network and file a message: it comes back with the reason.
 - After Stop changes, Done is back, and File, Trash on messages and Move to Inbox are gone. Disconnect removes the second sign-in too.
+
+New mail, for each service:
+
+- After a check, the bottom left says "receiving new mail". Send yourself a message: it shows up without pressing anything, on the right page.
+- Read, move and delete a message in the mail service: the app follows. For iCloud, a change outside the inbox may take 15 minutes.
+- Check mail again takes seconds, and the counts stay the same.
+- Mark a message as read in the app and wait until another arrives: Undo is still there and works.
+- Keep the pointer moving over the list, or a dialog open, while a message arrives: nothing moves until you stop or close it.
+- Close the window: the icon is in the menu bar or system tray, and the first time a notification says that the app is still running. Send a message from one of your contacts: a notification shows its sender and subject. An ad and mail in Spam bring none.
+- Open the window from the icon, and by opening the app again. Quit from the icon and with Cmd+Q: no more notifications come.
+- Let the computer sleep, then wake it: mail arrives again within a few minutes. The same after turning the network off and on.
+- Turn off "Keep running when I close the window": the icon goes, and closing the window ends the app.
+- Close the window with secrets shown on the Contacts page, and open it again: the page asks to check contacts anew.
+- Disconnect an account right after a message arrives: nothing of it comes back after reopening.
 
 Secrets in contacts, for each service. Make a contact for it, with a photo, a first and last name, two phone numbers and a long note that has `user: nora` and `PIN: 4821` on lines of their own. In Fastmail, also try a custom field:
 

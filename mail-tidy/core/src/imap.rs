@@ -18,10 +18,12 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
+
+use crate::waiting::{sliced, Word};
 
 mod change;
 mod filer;
@@ -84,9 +86,14 @@ pub(crate) enum Question<'a> {
     PartHeaders(u32, &'a [String]),
     /// One part, up to this many bytes.
     Part(u32, &'a str, usize),
+    /// To be told when something changes in the open folder, until `ENOUGH`.
+    Wait,
     #[cfg(feature = "phone")]
     More(phone::More<'a>),
 }
+
+/// Ends `Question::Wait`. The one thing sent without a tag.
+const ENOUGH: &str = "DONE";
 
 /// Received shows where the headers of the service end: see `phishing::read_icloud_auth`.
 const SUMMARY_HEADERS: &str =
@@ -111,6 +118,7 @@ impl Question<'_> {
                 let wanted: Result<Vec<_>, _> = parts.iter().map(|p| Ok(format!("BODY.PEEK[{}.MIME]", part_number(p)?))).collect();
                 format!("UID FETCH {uid} (UID {})", wanted?.join(" "))
             }
+            Question::Wait => "IDLE".into(),
             Question::Part(uid, part, most) => format!("UID FETCH {uid} (UID BODY.PEEK[{}]<0.{most}>)", part_number(part)?),
             #[cfg(feature = "phone")]
             Question::More(question) => question.command()?,
@@ -231,6 +239,55 @@ impl Reader {
             }
         })?;
         Ok(abilities)
+    }
+
+    /// Waits until something changes in the open folder, for `most` at the longest. `count`
+    /// is how many messages it held, and is kept up to date. After an error, or anything
+    /// but `Look` and `Quiet`, the connection is of no more use.
+    pub(crate) fn idle(&mut self, count: &mut u32, most: Duration, stop: &dyn Fn() -> bool) -> Result<Word, Trouble> {
+        use async_imap::imap_proto::MailboxDatum::Exists;
+        let mut is_news = |part: &Response| match part {
+            // Some services repeat the number whenever the waiting starts.
+            Response::MailboxData(Exists(now)) => std::mem::replace(count, *now) != *now,
+            Response::Expunge(_) | Response::Fetch(..) => true,
+            _ => false,
+        };
+        let session = &mut self.session;
+        self.runtime.block_on(async {
+            let id = in_time(session.run_command(Question::Wait.command()?)).await?.map_err(|_| Trouble::Lost)?;
+            let mut news = false;
+            loop {
+                let answer = in_time(session.read_response()).await?.map_err(trouble)?.ok_or(Trouble::Lost)?;
+                match answer.parsed() {
+                    Response::Continue { .. } => break,
+                    Response::Done { tag, .. } if *tag == id => return Err(Trouble::Refused),
+                    Response::Data { status: Status::Bye, .. } => return Err(Trouble::Lost),
+                    part => news |= is_news(part),
+                }
+            }
+            let until = Instant::now() + most;
+            while !news {
+                let left = until.saturating_duration_since(Instant::now());
+                match sliced(session.read_response(), left, stop).await {
+                    Ok(answer) => match answer.map_err(trouble)?.ok_or(Trouble::Lost)?.parsed() {
+                        Response::Data { status: Status::Bye, .. } => return Err(Trouble::Lost),
+                        part => news = is_news(part),
+                    },
+                    Err(Word::Quiet) => break,
+                    Err(word) => return Ok(word),
+                }
+            }
+            in_time(session.run_command_untagged(ENOUGH)).await?.map_err(|_| Trouble::Lost)?;
+            loop {
+                let answer = in_time(session.read_response()).await?.map_err(trouble)?.ok_or(Trouble::Lost)?;
+                match answer.parsed() {
+                    Response::Done { tag, status, .. } if *tag == id => {
+                        return if *status == Status::Ok { Ok(if news { Word::Look } else { Word::Quiet }) } else { Err(Trouble::Refused) };
+                    }
+                    part => news |= is_news(part),
+                }
+            }
+        })
     }
 
     /// Whether a message of the open folder is marked as read. None if it is gone,
@@ -512,6 +569,7 @@ pub(crate) mod tests {
         let parts = ["1".to_string(), "2.1".to_string()];
         let all = [
             (Question::Abilities, "CAPABILITY"),
+            (Question::Wait, "IDLE"),
             (Question::Folders, r#"LIST "" "*""#),
             (Question::Open("Sent Messages"), r#"EXAMINE "Sent Messages""#),
             (Question::Everything, "UID FETCH 1:* (UID INTERNALDATE FLAGS)"),
@@ -616,5 +674,55 @@ pub(crate) mod tests {
         assert!(!check(&format!("({{0}}\r\n{many}")), "after an empty literal");
         assert!(check(&format!("{}\r\n{}\r\n", "(".repeat(40), "(".repeat(40))), "each answer starts anew");
         assert!(!check(&format!("{}{{1}}\r\nx{}", "(".repeat(40), "(".repeat(40))), "a literal doesn't end an answer");
+    }
+
+    /// A stand-in that knows IDLE. It says each of `news` in turn, one for each time it is
+    /// waited for, and hangs up after the last.
+    fn idling(news: &'static [&'static str]) -> (Reader, Log) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = Log::default();
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            let mut out = listener.accept().unwrap().0;
+            let mut lines = BufReader::new(out.try_clone().unwrap()).lines().map_while(Result::ok);
+            out.write_all(b"* OK ready\r\n").unwrap();
+            let sign_in = lines.next().unwrap();
+            out.write_all(format!("{} OK in\r\n", sign_in.split(' ').next().unwrap()).as_bytes()).unwrap();
+            for one in news {
+                let Some(idle) = lines.next() else { return };
+                let (tag, command) = idle.split_once(' ').unwrap();
+                seen.lock().unwrap().push(command.into());
+                out.write_all(format!("+ idling\r\n{one}").as_bytes()).unwrap();
+                let Some(done) = lines.next() else { return };
+                seen.lock().unwrap().push(done);
+                out.write_all(format!("{tag} OK done\r\n").as_bytes()).unwrap();
+            }
+        });
+        (Reader::connect("127.0.0.1", port, "pat", "secret").unwrap(), log)
+    }
+
+    #[test]
+    fn waiting_ends_when_something_changes_and_asks_for_nothing_else() {
+        let (mut reader, log) = idling(&["* 4 EXISTS\r\n", "* 5 EXISTS\r\n", "* 2 EXPUNGE\r\n", "* 1 FETCH (FLAGS (\\Seen))\r\n", "* OK Still here\r\n"]);
+        let mut count = 4;
+        let mut wait = |most| reader.idle(&mut count, Duration::from_millis(most), &|| false);
+        assert_eq!(wait(100), Ok(Word::Quiet), "the number is the same as before");
+        assert_eq!([wait(9_000), wait(9_000), wait(9_000)], [Ok(Word::Look); 3]);
+        assert_eq!(wait(100), Ok(Word::Quiet));
+        assert_eq!(wait(9_000), Err(Trouble::Lost), "the service hung up");
+        assert_eq!(log.lock().unwrap()[..], ["IDLE", "DONE"].repeat(5));
+    }
+
+    #[test]
+    fn waiting_can_be_stopped_and_refused() {
+        let (mut reader, _) = idling(&[""]);
+        assert_eq!(reader.idle(&mut 0, Duration::from_secs(60), &|| true), Ok(Word::Stopped));
+        let (mut reader, _) = reader_that_refuses();
+        assert_eq!(reader.idle(&mut 0, Duration::from_secs(60), &|| false), Err(Trouble::Refused));
+    }
+
+    fn reader_that_refuses() -> (Reader, Log) {
+        reader(|command| if command.starts_with("LOGIN") { ok("") } else { (Vec::new(), "BAD unknown".into()) })
     }
 }

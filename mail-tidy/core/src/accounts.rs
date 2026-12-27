@@ -15,7 +15,7 @@ use crate::marks::Mark;
 use crate::moved;
 use crate::review;
 use crate::themes;
-use crate::{write_private, Mailbox, People, Provider};
+use crate::{arrivals, write_private, Mailbox, Message, People, Provider};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,6 +55,26 @@ pub(crate) struct SavedMailbox {
     pub checked_at: DateTime<Utc>,
     findings_version: u32,
     pub mailbox: Mailbox,
+    /// Where the next update starts. None in files from before there were updates.
+    #[serde(default)]
+    pub progress: Option<Progress>,
+    /// Messages that the person marked as read or moved in the app, as they were before.
+    /// See `Store::shown_mailbox`.
+    #[serde(default)]
+    pub held: Vec<Message>,
+}
+
+/// How far an account was read. Kept in one file with the mailbox, so that they always
+/// belong together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Progress {
+    /// Where the changes start that haven't been looked at. Only its service can read it.
+    pub cursor: String,
+    /// The most messages that were asked for.
+    pub limit: usize,
+    /// When everything was last read, and when the contacts were.
+    pub whole_at: DateTime<Utc>,
+    pub contacts_at: DateTime<Utc>,
 }
 
 pub struct Store {
@@ -111,7 +131,7 @@ impl Store {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, arrivals::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());
@@ -156,9 +176,14 @@ impl Store {
         self.folder.join(format!("mailbox-{}.json", account.id()))
     }
 
-    pub fn save_mailbox(&self, account: &Account, mut mailbox: Mailbox, checked_at: DateTime<Utc>) -> Result<(), String> {
+    /// Without a place for updates to start, so the next check reads everything.
+    pub fn save_mailbox(&self, account: &Account, mailbox: Mailbox, checked_at: DateTime<Utc>) -> Result<(), String> {
+        self.save_progress(account, mailbox, checked_at, None, Vec::new())
+    }
+
+    pub(crate) fn save_progress(&self, account: &Account, mut mailbox: Mailbox, checked_at: DateTime<Utc>, progress: Option<Progress>, held: Vec<Message>) -> Result<(), String> {
         self.restore_ids(account, &mut mailbox.messages);
-        let saved = SavedMailbox { checked_at, findings_version: FINDINGS_VERSION, mailbox };
+        let saved = SavedMailbox { checked_at, findings_version: FINDINGS_VERSION, mailbox, progress, held };
         let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
         write_private(&self.mailbox_file(account), &bytes).map_err(|e| format!("Mail was checked, but the results couldn't be saved: {e}"))
     }
@@ -168,6 +193,19 @@ impl Store {
     pub(crate) fn saved_mailbox(&self, account: &Account) -> Option<SavedMailbox> {
         let saved: SavedMailbox = serde_json::from_slice(&fs::read(self.mailbox_file(account)).ok()?).ok()?;
         (saved.findings_version == FINDINGS_VERSION).then_some(saved)
+    }
+
+    /// The mailbox to make lists from. A message she just marked as read or moved is in it as
+    /// it was, so that she can still undo that, though the app has heard of the change since.
+    pub(crate) fn shown_mailbox(&self, account: &Account) -> Option<SavedMailbox> {
+        let mut saved = self.saved_mailbox(account)?;
+        for old in std::mem::take(&mut saved.held) {
+            match saved.mailbox.messages.iter_mut().find(|m| m.id == old.id) {
+                Some(now) => *now = old,
+                None => saved.mailbox.messages.push(old),
+            }
+        }
+        Some(saved)
     }
 
     /// People known from everywhere but this account: her marks and rules, and her

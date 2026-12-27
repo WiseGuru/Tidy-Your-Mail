@@ -97,6 +97,7 @@ Current version: **0.3.0**.
 | FR-26 | [Sort senders by topic](#fr-26-sort-senders-by-topic) | 2026-12-27 | Built; waits for a check with real accounts, and the phone's screens for a build |
 | FR-27 | [Trash ads, and move real mail out of Spam](#fr-27-trash-ads-and-move-real-mail-out-of-spam) | 2026-12-27 | Built; waits for a check with real accounts |
 | FR-28 | [Build a rule from a message](#fr-28-build-a-rule-from-a-message) | 2026-12-27 | Built; waits for a look in the installed app |
+| FR-29 | [Receive new mail as it arrives](#fr-29-receive-new-mail-as-it-arrives) | 2026-12-27 | Built; waits for a check with real accounts |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -517,3 +518,15 @@ Build rule… on every message, in the menu that was "Mark as…". The owner ask
 **Built, on the desktop.** What it does is in the [README](../mail-tidy/README.md#build-a-rule-from-a-message). **Left to do:** try it in the installed app, by the list in [TESTING.md](TESTING.md#by-hand).
 
 - **No filter is offered for a possible scam or an unconfirmed sender**, because the address may be forged and the filter would delete the real sender's mail.
+
+## FR-29: Receive new mail as it arrives
+
+New mail comes in and is sorted by itself, so that the whole mailbox doesn't have to be read again each time. The owner asked for it on 2026-12-27.
+
+**Built, on the desktop.** What it does is in the [README](../mail-tidy/README.md#receive-new-mail), the guards in [SECURITY.md](SECURITY.md#untrusted-data). **Left to do:** the checks for new mail in [TESTING.md](TESTING.md#by-hand), on each service. Not known until then: whether Fastmail's event stream takes an API token, whether iCloud still offers `IDLE`, and whether notifications work in an app that is only signed on this computer.
+
+- **It sorts and suggests only.** The owner chose this over having the app file or mark new mail by itself.
+- **The app keeps running when the window is closed.** The owner chose this over receiving mail only while it is open.
+- **Desktop only.** The phone gets its own way of doing this, in [Stage 3](android-plan.md#stages).
+- **Gmail is asked every 30 seconds.** Its push needs a Pub/Sub topic in each person's Google Cloud project, and Google recommends asking for apps that are installed on a computer.
+- **An update has to end where a full check would.** A full check still runs once a week, in case one didn't.

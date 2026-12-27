@@ -10,11 +10,15 @@
 use crate::carddav;
 #[cfg(feature = "contact-secrets")]
 pub use crate::carddav::{contact_cards, ContactEditor};
-use crate::imap::mail::{checks, data, entry, every_folder, folder_of, is_header, parse, place, recipients, Entry, Folder, Role};
+use crate::imap::mail::{checks, data, entry, every_folder, folder_of, id, is_header, parse, place, recipients, settle, Entry, Folder, Role};
+use crate::filing::Folders;
 use crate::imap::{self, for_filing, Login, Question, Reader, Trouble};
 use crate::phishing;
+use crate::problem::Problem;
 use crate::qr::Allowance;
 use crate::source::{Source, Sources};
+use crate::update::{Reach, Say, Updates};
+use crate::waiting::{Listener, OFTEN};
 use crate::*;
 
 mod change;
@@ -30,6 +34,9 @@ const MAX_SPAM: usize = 500;
 const PAGE: usize = 200;
 /// How often a check goes on after the connection was cut.
 const MAX_LOST: usize = 3;
+/// With more new messages than this, an update reads everything instead.
+const MANY_CHANGES: usize = 1_000;
+const NO_SENT: &str = "Couldn't find the Sent folder, which is needed to protect people she writes to. If this address is new, open iCloud Mail once at icloud.com, then try again.";
 /// For `describe`.
 const SAMPLE: usize = 50;
 
@@ -63,6 +70,10 @@ fn explain(trouble: Trouble) -> String {
     imap::Words::of(Provider::ICloud).explain(trouble)
 }
 
+fn problem(trouble: Trouble) -> Problem {
+    imap::Words::of(Provider::ICloud).problem(trouble)
+}
+
 /// The address if it is one of iCloud's own.
 fn icloud_address(typed: &str) -> Result<String, String> {
     let address = clean_address(typed);
@@ -72,10 +83,20 @@ fn icloud_address(typed: &str) -> Result<String, String> {
 
 impl Client {
     pub fn connect(address: &str, password: &str) -> Result<Self, String> {
-        Self::connect_to(Servers { mail: "imap.mail.me.com".into(), port: PORT, contacts: carddav::ICLOUD.into() }, address, password)
+        Ok(Self::sign_in(address, password)?)
     }
 
+    /// The same, for code that has to know what kind of problem there was.
+    pub(crate) fn sign_in(address: &str, password: &str) -> Result<Self, Problem> {
+        Self::open(Servers { mail: "imap.mail.me.com".into(), port: PORT, contacts: carddav::ICLOUD.into() }, address, password)
+    }
+
+    #[cfg(test)]
     fn connect_to(servers: Servers, address: &str, password: &str) -> Result<Self, String> {
+        Ok(Self::open(servers, address, password)?)
+    }
+
+    fn open(servers: Servers, address: &str, password: &str) -> Result<Self, Problem> {
         let address = icloud_address(address)?;
         let password = password.trim().to_string();
         if password.is_empty() || !password.chars().all(|c| c.is_ascii_graphic()) {
@@ -88,7 +109,7 @@ impl Client {
             Err(Trouble::SignIn) => sign_in(name),
             done => done,
         }
-        .map_err(explain)?;
+        .map_err(problem)?;
         Ok(Client { servers, address, user, password, reader, open: None })
     }
 
@@ -113,6 +134,11 @@ impl Client {
     /// The newest messages of a folder and how many it has. Numbers grow as mail
     /// comes in, but a message that was moved here is new only to the folder.
     fn list(&mut self, folders: &[Folder], folder: usize) -> Result<Vec<Entry>, Trouble> {
+        Ok(self.list_marked(folders, folder)?.1)
+    }
+
+    /// The same, after the mark that says whether numbers from earlier still mean the same.
+    fn list_marked(&mut self, folders: &[Folder], folder: usize) -> Result<(u32, Vec<Entry>), Trouble> {
         let name = &folders[folder].name;
         self.open = None;
         let (validity, count) = self.reader.open(name)?;
@@ -122,7 +148,7 @@ impl Client {
             self.reader.ask(Question::Everything, |part| entries.extend(entry(part, folder, validity)))?;
         }
         entries.sort_by_key(|e| std::cmp::Reverse((e.received_at, e.uid)));
-        Ok(entries)
+        Ok((validity, entries))
     }
 
     /// Opens the folder unless it is open already.
@@ -146,11 +172,11 @@ impl Client {
         let own = for_filing(&folders);
         folders.retain(|f| f.opens);
         let with = |role| folders.iter().position(|f| f.role == role);
-        let mut notices = Vec::new();
+        let (mut notices, mut text_notices) = (Vec::new(), Vec::new());
 
         // People first. If Sent can't be read, stop: suggesting deletions
         // without knowing who she writes to would be unsafe.
-        let sent = with(Role::Sent).ok_or("Couldn't find the Sent folder, which is needed to protect people she writes to. If this address is new, open iCloud Mail once at icloud.com, then try again.")?;
+        let sent = with(Role::Sent).ok_or(NO_SENT)?;
         let people = self.people(&folders, sent, &mut notices, &progress)?;
         for (role, what) in [(Role::Trash, "Deleted Messages folder, so the app can't tell what you usually delete"), (Role::Spam, "Junk folder, so real mail there isn't looked for")] {
             if with(role).is_none() {
@@ -191,12 +217,7 @@ impl Client {
 
         let all: Vec<Entry> = [trash, spam, kept].concat();
         let mut messages = self.summaries(&folders, &all, &progress)?;
-        for m in &mut messages {
-            m.places = own.places(folder_of(&m.id));
-            if m.filed {
-                m.folders = own.topics(folder_of(&m.id));
-            }
-        }
+        name_places(&mut messages, &own);
         let missing = all.len() - messages.len();
         if missing > 0 {
             notices.push(format!("iCloud didn't send {missing} of your messages, so they weren't checked."));
@@ -206,9 +227,9 @@ impl Client {
         let (ids, more) = phishing::to_read(&messages, others_too, Utc::now());
         if !ids.is_empty() {
             let bodies = self.bodies(&folders, &ids, &phishing::from_strangers(&messages, others_too), &progress);
-            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
+            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut text_notices);
         }
-        Ok(Mailbox { provider: Provider::ICloud, account: self.address.clone(), web_account: self.address.clone(), messages, people, total, notices, folders: own.known() })
+        Ok(Mailbox { provider: Provider::ICloud, account: self.address.clone(), web_account: self.address.clone(), messages, people, total, notices, text_notices, folders: own.known() })
     }
 
     fn people(&mut self, folders: &[Folder], sent: usize, notices: &mut Vec<String>, progress: &impl Fn(&str, usize, usize)) -> Result<People, String> {
@@ -221,30 +242,36 @@ impl Client {
             notices.push(format!("Only the newest {MAX_SENT} sent messages were checked, so someone you wrote to long ago may not be recognized."));
         }
         let uids: Vec<u32> = entries.iter().map(|e| e.uid).collect();
+        self.learn_recipients(&uids, &mut people, notices, progress).map_err(explain)?;
+        match self.contact_addresses(progress) {
+            Ok(found) => people.contacts = found,
+            Err(why) => notices.push(format!("Contacts weren't checked ({why}). Only people you've written to are protected.")),
+        }
+        Ok(people)
+    }
+
+    /// Who these messages in Sent, which is open, went to.
+    fn learn_recipients(&mut self, uids: &[u32], people: &mut People, notices: &mut Vec<String>, progress: &impl Fn(&str, usize, usize)) -> Result<(), Trouble> {
         let mut missing = 0;
         for (i, some) in uids.chunks(PAGE).enumerate() {
             progress("Learning who you write to", i * PAGE, uids.len());
             let mut answered = 0;
-            let ask = self.reader.ask(Question::Recipients(some), |part| {
+            self.reader.ask(Question::Recipients(some), |part| {
                 let Some(header) = data(part, is_header) else { return };
                 answered += 1;
                 people.written_to.extend(recipients(header));
-            });
-            ask.map_err(explain)?;
+            })?;
             missing += some.len() - answered.min(some.len());
         }
         if missing > 0 {
             notices.push(format!("iCloud didn't send {missing} of your sent messages, so someone you wrote to may not be recognized."));
         }
-        let contacts = carddav::http().and_then(|http| {
-            let client = carddav::Client { http, user: &self.address, password: &self.password };
-            client.addresses(&self.servers.contacts, |done, of| progress("Reading your contacts", done, of))
-        });
-        match contacts {
-            Ok(found) => people.contacts = found,
-            Err(why) => notices.push(format!("Contacts weren't checked ({why}). Only people you've written to are protected.")),
-        }
-        Ok(people)
+        Ok(())
+    }
+
+    fn contact_addresses(&self, progress: &impl Fn(&str, usize, usize)) -> Result<HashSet<String>, String> {
+        let client = carddav::Client { http: carddav::http()?, user: &self.address, password: &self.password };
+        client.addresses(&self.servers.contacts, |done, of| progress("Reading your contacts", done, of))
     }
 
     /// The messages that iCloud answered for, in the order of `all`.
@@ -325,6 +352,137 @@ impl Client {
     }
 }
 
+/// Fills in the names of the folder that each message is in.
+fn name_places(messages: &mut [Message], own: &Folders) {
+    for m in messages {
+        m.places = own.places(folder_of(&m.id));
+        m.folders = if m.filed { own.topics(folder_of(&m.id)) } else { Vec::new() };
+    }
+}
+
+/// Where new mail in Sent starts: the folder's mark, and the highest number so far.
+fn sent_cursor(validity: u32, sent: &[Entry]) -> String {
+    format!("{validity}-{}", sent.iter().map(|e| e.uid).max().unwrap_or(0))
+}
+
+/// iCloud doesn't say what changed. But listing a folder is quick, so an update lists them
+/// and reads only the messages it doesn't have yet. The cursor is only about Sent.
+impl Updates for Client {
+    fn cursor(&mut self) -> Result<String, Problem> {
+        let folders = self.folders().map_err(problem)?;
+        let sent = folders.iter().position(|f| f.role == Role::Sent).ok_or(NO_SENT)?;
+        let (validity, entries) = self.list_marked(&folders, sent).map_err(problem)?;
+        Ok(sent_cursor(validity, &entries))
+    }
+
+    fn whole(&mut self, limit: usize, others: &People, say: Say) -> Result<Mailbox, Problem> {
+        Ok(self.scan(limit, others, say)?)
+    }
+
+    fn has_news(&mut self, _: &str) -> Result<bool, Problem> {
+        Ok(true)
+    }
+
+    fn changes(&mut self, mailbox: &mut Mailbox, cursor: &str, limit: usize, reach: Reach, say: Say) -> Result<Option<String>, Problem> {
+        let mut folders = match every_folder(&mut self.reader) {
+            // iCloud hangs up on a connection that was silent for a while.
+            Err(Trouble::Lost) => self.reconnect().and_then(|()| every_folder(&mut self.reader)),
+            done => done,
+        }.map_err(problem)?;
+        let own = for_filing(&folders);
+        folders.retain(|f| f.opens);
+
+        let sent = folders.iter().position(|f| f.role == Role::Sent).ok_or(NO_SENT)?;
+        let (validity, written) = self.list_marked(&folders, sent).map_err(problem)?;
+        let Some((known, last)) = cursor.split_once('-').and_then(|(v, uid)| Some((v.parse::<u32>().ok()?, uid.parse::<u32>().ok()?))) else { return Ok(None) };
+        if known != validity {
+            return Ok(None);
+        }
+        let new: Vec<u32> = written.iter().map(|e| e.uid).filter(|uid| *uid > last).collect();
+        self.learn_recipients(&new, &mut mailbox.people, &mut mailbox.notices, &say).map_err(problem)?;
+
+        let is_kept = |m: &&Message| !m.trashed && !m.spam;
+        let kept_before = mailbox.messages.iter().filter(is_kept).count();
+        let mut known: HashMap<String, Message> = std::mem::take(&mut mailbox.messages).into_iter().map(|m| (m.id.clone(), m)).collect();
+        let (mut trash, mut spam, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, folder) in folders.iter().enumerate() {
+            let (into, near) = match folder.role {
+                Role::Sent | Role::Drafts => continue,
+                Role::Trash => (&mut trash, true),
+                Role::Spam => (&mut spam, true),
+                Role::Inbox => (&mut kept, true),
+                Role::Archive | Role::Other => (&mut kept, false),
+            };
+            if near || reach == Reach::Everywhere {
+                match self.list(&folders, i) {
+                    Ok(entries) => into.extend(entries),
+                    Err(Trouble::Refused) if folder.role != Role::Inbox => {}
+                    Err(why) => return Err(problem(why)),
+                }
+            } else {
+                // As it was the last time.
+                into.extend(known.values().filter_map(|m| {
+                    let (_, validity, uid) = place(std::slice::from_ref(folder), &m.id)?;
+                    Some(Entry { folder: i, validity, uid, received_at: m.received_at, unread: m.unread, pinned: m.pinned, answered: m.answered, deleted: m.trashed })
+                }));
+            }
+        }
+        let total = kept.len();
+        kept.sort_by_key(|e| std::cmp::Reverse(e.received_at));
+        for (entries, most) in [(&mut trash, MAX_TRASH), (&mut spam, MAX_SPAM), (&mut kept, limit)] {
+            entries.truncate(most);
+        }
+
+        let all = [trash, spam, kept].concat();
+        let id_of = |e: &Entry| id(&folders[e.folder].name, e.validity, e.uid);
+        let new: Vec<Entry> = all.iter().filter(|e| !known.contains_key(&id_of(e))).cloned().collect();
+        if new.len() > MANY_CHANGES {
+            return Ok(None);
+        }
+        let mut found: HashMap<String, Message> = self.summaries(&folders, &new, &say)?.into_iter().map(|m| (m.id.clone(), m)).collect();
+        mailbox.messages = all.iter().filter_map(|e| {
+            let id = id_of(e);
+            let mut m = known.remove(&id).or_else(|| found.remove(&id))?;
+            settle(&mut m, &folders[e.folder], e);
+            Some(m)
+        }).collect();
+        name_places(&mut mailbox.messages, &own);
+        mailbox.folders = own.known();
+        mailbox.total = match reach {
+            Reach::Everywhere => total,
+            Reach::Near => (mailbox.total + mailbox.messages.iter().filter(is_kept).count()).saturating_sub(kept_before),
+        };
+        Ok(Some(sent_cursor(validity, &written)))
+    }
+
+    fn contacts(&mut self) -> Result<HashSet<String>, Problem> {
+        Ok(self.contact_addresses(&|_: &str, _, _| {})?)
+    }
+
+    fn texts(&mut self, ids: &[String], strangers: &HashSet<String>, say: Say) -> phishing::Bodies {
+        match self.folders() {
+            Ok(folders) => self.bodies(&folders, ids, strangers, &say),
+            Err(_) => phishing::Bodies::default(),
+        }
+    }
+
+    fn most(&self) -> (usize, usize) {
+        (MAX_TRASH, MAX_SPAM)
+    }
+
+    fn listener(&self) -> Result<Listener, Problem> {
+        let mut reader = self.login().connect().map_err(problem)?;
+        // Services list this only after the sign-in.
+        if !reader.abilities().map_err(problem)?.iter().any(|a| a.eq_ignore_ascii_case("IDLE")) {
+            return Ok(Listener::every(OFTEN));
+        }
+        let folders = every_folder(&mut reader).map_err(problem)?;
+        let inbox = folders.iter().find(|f| f.role == Role::Inbox).ok_or("Couldn't find the inbox.")?;
+        let (_, count) = reader.open(&inbox.name).map_err(problem)?;
+        Ok(Listener::idle(reader, count, imap::Words::of(Provider::ICloud)))
+    }
+}
+
 impl Sources for Client {
     fn source(&mut self, id: &str) -> Result<Option<Source>, String> {
         // Between messages a model may take minutes, long enough for iCloud to hang up.
@@ -379,6 +537,8 @@ pub(crate) mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     /// An invented message, and what a mail service says about how it is built.
+    use std::sync::{Arc, Mutex};
+
     #[derive(Clone)]
     struct Mail {
         folder: &'static str,
@@ -484,10 +644,22 @@ pub(crate) mod tests {
 
     /// A stand-in for iCloud. `change` can spoil an answer.
     fn fake_icloud(change: impl Fn(&str, Vec<u8>) -> (Vec<u8>, &'static str) + Send + Sync + 'static) -> (Servers, Log) {
-        let all = mailbox();
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        let numbered = mailbox().into_iter().map(|m| {
+            let uid = last.entry(m.folder).or_default();
+            *uid += 1;
+            (*uid, m)
+        }).collect();
+        changing_icloud(Arc::new(Mutex::new(numbered)), change)
+    }
+
+    /// A stand-in whose mail can change: each message with its number.
+    fn changing_icloud(all: Arc<Mutex<Vec<(usize, Mail)>>>, change: impl Fn(&str, Vec<u8>) -> (Vec<u8>, &'static str) + Send + Sync + 'static) -> (Servers, Log) {
+        let start = Utc::now();
         let open = std::sync::Mutex::new(String::new());
         let (port, log) = fake_service(move |command| {
             let mut open = open.lock().unwrap();
+            let all = all.lock().unwrap();
             let answer = match command.split_once(' ') {
                 Some(("LOGIN", who)) => return (Vec::new(), if who == r#""pat" "secret""# { "OK in" } else { "NO no" }.into()),
                 Some(("LIST", _)) => {
@@ -496,14 +668,14 @@ pub(crate) mod tests {
                 }
                 Some(("EXAMINE", name)) => {
                     *open = name[1..name.len() - 1].replace("\\\"", "\"").replace("Sent Messages", "Sent").replace("Deleted Messages", "Trash");
-                    let count = all.iter().filter(|m| m.folder == *open).count();
+                    let count = all.iter().filter(|(_, m)| m.folder == *open).count();
                     format!("* {count} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n")
                 }
                 Some(("UID", fetch)) => {
                     let (uids, wanted) = fetch.strip_prefix("FETCH ").unwrap().split_once(' ').unwrap();
                     let asked = |uid: usize| uids == "1:*" || uids.split(',').any(|u| u == uid.to_string());
-                    let here = all.iter().filter(|m| m.folder == *open).enumerate().map(|(i, m)| (i + 1, m));
-                    here.filter(|(uid, _)| asked(*uid)).map(|(uid, m)| fetched(uid, m, wanted)).collect()
+                    let here = all.iter().filter(|(_, m)| m.folder == *open);
+                    here.filter(|(uid, _)| asked(*uid)).map(|(uid, m)| fetched(*uid, m, wanted, start)).collect()
                 }
                 _ => "* CAPABILITY IMAP4rev1\r\n".into(),
             };
@@ -513,13 +685,13 @@ pub(crate) mod tests {
         (Servers { mail: "127.0.0.1".into(), port, contacts: fake_contacts("/7/home/").0 }, log)
     }
 
-    fn fetched(uid: usize, m: &Mail, wanted: &str) -> String {
+    fn fetched(uid: usize, m: &Mail, wanted: &str, start: DateTime<Utc>) -> String {
         let (header, text) = m.raw.split_once("\r\n\r\n").unwrap();
         let header = format!("{header}\r\n\r\n");
         let literal = |name: &str, content: &str| format!(" {name} {{{}}}\r\n{content}", content.len());
         let mut out = format!("* {uid} FETCH (UID {uid}");
         if wanted.contains("INTERNALDATE") {
-            let date = (Utc::now() - chrono::Duration::days(uid as i64)).format("%e-%b-%Y %H:%M:%S +0000");
+            let date = (start - chrono::Duration::days(uid as i64)).format("%e-%b-%Y %H:%M:%S +0000");
             out += &format!(" INTERNALDATE \"{date}\" FLAGS ({})", m.flags);
         }
         if wanted.contains("BODYSTRUCTURE") {
@@ -727,5 +899,60 @@ pub(crate) mod tests {
         }
         assert_eq!(state(), before, "reading changed something");
         println!("{}", client.describe().unwrap().join("\n"));
+    }
+
+    #[test]
+    fn an_update_finds_what_a_whole_check_would() {
+        let simple = |folder, flags, from: &str, to: &str| Mail {
+            folder,
+            flags,
+            raw: format!("From: {from}\r\nTo: {to}\r\nSubject: Hello\r\n\r\nHi there.\r\n"),
+            structure: r#"("text" "plain" ("charset" "us-ascii") NIL NIL "7bit" 11 1)"#,
+            parts: vec![("1", "", "Hi there.\r\n".into())],
+        };
+        const FILED: &str = "Entw&APw-rfe \"2026\"";
+        let me = "pat@icloud.com";
+        let all = Arc::new(Mutex::new(vec![
+            (1, simple("INBOX", "", "a@x.example", me)), (2, simple("INBOX", "", "b@x.example", me)), (3, simple("INBOX", "\\Seen", "c@x.example", me)), (4, simple("INBOX", "", "d@x.example", me)),
+            (1, simple("Sent", "\\Seen", me, "ann@x.example")), (1, simple("Junk", "", "e@x.example", me)), (1, simple(FILED, "\\Seen", "f@x.example", me)),
+        ]));
+        let (servers, log) = changing_icloud(all.clone(), |_, answer| (answer, "OK done"));
+        let connect = || Box::new(client(servers.clone())) as Box<dyn Updates>;
+        let asked_from = std::cell::Cell::new(0);
+        let (checked, saved) = crate::update::tests::updated_like_new("update-icloud", Provider::ICloud, me, connect, || {
+            let mut all = all.lock().unwrap();
+            all[0].1.flags = "\\Seen \\Flagged";
+            all[2].1.flags = "\\Deleted";
+            all.remove(3);
+            // Moved, so it has a new number there.
+            all.remove(1);
+            all.extend([
+                (2, simple(FILED, "", "b@x.example", me)), (5, simple("INBOX", "", "g@x.example", me)), (2, simple("Junk", "", "h@x.example", me)), (2, simple("Sent", "\\Seen", me, "bob@x.example")),
+            ]);
+            asked_from.set(log.lock().unwrap().len());
+        });
+        let mut new: Vec<&str> = saved.messages.iter().filter(|m| checked.new.contains(&m.id)).map(|m| m.from_email.as_str()).collect();
+        new.sort();
+        assert_eq!(new, ["b@x.example", "g@x.example", "h@x.example"]);
+        assert!(saved.people.written_to.contains("bob@x.example"));
+        let log = log.lock().unwrap();
+        // The rest is what the whole checks after it asked for.
+        let update: Vec<&String> = log[asked_from.get()..].iter().skip(1).take_while(|c| !c.starts_with("LIST")).collect();
+        let read: Vec<&str> = update.iter().filter(|c| c.contains("BODY.PEEK[HEADER.FIELDS (FROM")).map(|c| c.split(' ').nth(2).unwrap()).collect();
+        assert_eq!(read, ["5", "2", "2"], "only headers of new mail");
+        assert!(update.iter().any(|c| c.starts_with("UID FETCH 2 (UID BODY.PEEK[HEADER.FIELDS (TO CC BCC)])")));
+    }
+
+    #[test]
+    fn a_near_update_leaves_other_folders_as_they_were() {
+        let (servers, log) = fake_icloud(|_, answer| (answer, "OK done"));
+        let mut client = client(servers);
+        let whole = client.scan(100, &People::default(), |_, _, _| {}).unwrap();
+        let (mut mailbox, from) = (whole.clone(), log.lock().unwrap().len());
+        let cursor = client.changes(&mut mailbox, "7-1", 100, Reach::Near, &|_, _, _| {}).unwrap();
+        let ids = |mailbox: &Mailbox| mailbox.messages.iter().map(|m| (m.id.clone(), m.filed, m.trashed, m.places.clone())).collect::<BTreeSet<_>>();
+        assert_eq!((cursor.as_deref(), ids(&mailbox), mailbox.total), (Some("7-1"), ids(&whole), whole.total));
+        assert!(!log.lock().unwrap()[from..].iter().any(|c| c.contains("Entw&APw-rfe")));
+        assert_eq!(client.changes(&mut mailbox, "8-1", 100, Reach::Near, &|_, _, _| {}).unwrap(), None, "the numbers in Sent mean something else now");
     }
 }

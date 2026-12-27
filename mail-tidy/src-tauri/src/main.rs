@@ -3,7 +3,9 @@
 mod accounts;
 mod ai;
 mod contacts;
+mod live;
 mod setup;
+mod window;
 
 use accounts::{ICloudSignIn, SignIn};
 use chrono::{DateTime, Local, Utc};
@@ -15,13 +17,16 @@ use mail_tidy_core::filing::{self, Filed, FolderChoice, Layout, Place, Put, Serv
 use mail_tidy_core::moved::Followed;
 use mail_tidy_core::overview::{self, Overview};
 use mail_tidy_core::review::{Change, Choice};
+use mail_tidy_core::update::Reach;
 use mail_tidy_core::{gmail, google, icloud, jmap, marks::Mark, problem::Problem, urlscan, Provider};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use tauri::webview::PageLoadEvent;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use window::{main_window_is_shown, notify};
 
 static CANCEL_SIGN_IN: AtomicBool = AtomicBool::new(false);
 
@@ -38,13 +43,23 @@ struct Progress {
 struct Busy(Mutex<()>);
 
 impl Busy {
+    /// For what the person asked for. Receiving new mail takes a moment, so that is waited for.
     fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
-        match self.0.try_lock() {
-            Ok(guard) => Ok(guard),
-            // It guards no data that a panic could have left half changed.
-            Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
-            Err(TryLockError::WouldBlock) => Err("Mail is being checked. Wait until that finishes, then try again.".into()),
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.0.try_lock() {
+                Ok(guard) => return Ok(guard),
+                // It guards no data that a panic could have left half changed.
+                Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                Err(TryLockError::WouldBlock) => return Err("Mail is being checked. Wait until that finishes, then try again.".into()),
+            }
         }
+    }
+
+    /// For what happens by itself, however long that takes.
+    fn wait(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -221,7 +236,8 @@ fn whose(store: &Store, sign_in: &SignIn) -> Result<(Account, Option<bool>), Str
 }
 
 /// Saves a sign-in that works, in place of any older one for the same account.
-fn connect(store: &Store, sign_in: &SignIn) -> Result<Connected, String> {
+fn connect(app: &AppHandle, sign_in: &SignIn) -> Result<Connected, String> {
+    let store = &store(app)?;
     let (account, read_only) = whose(store, sign_in)?;
     accounts::save(&account, sign_in)?;
     if account.provider == Provider::Gmail {
@@ -229,6 +245,8 @@ fn connect(store: &Store, sign_in: &SignIn) -> Result<Connected, String> {
     }
     store.add(&account)?;
     accounts::forget_old(account.provider)?;
+    // It would go on with the older one.
+    app.state::<live::Live>().stop(&account.id());
     Ok(Connected { account: account.id(), read_only })
 }
 
@@ -247,7 +265,7 @@ async fn carry_over(app: AppHandle) -> Result<(), String> {
         let _guard = busy.start()?;
         for provider in [Provider::Gmail, Provider::Fastmail] {
             if let Some(old) = accounts::load_old(provider)? {
-                connect(&store(&app)?, &old)?;
+                connect(&app, &old)?;
             }
         }
         Ok(())
@@ -260,7 +278,7 @@ async fn connect_fastmail(app: AppHandle, token: String) -> Result<Connected, St
     background(move || {
         let busy = app.state::<Busy>();
         let _guard = busy.start()?;
-        connect(&store(&app)?, &SignIn::Fastmail(token.trim().to_string()))
+        connect(&app, &SignIn::Fastmail(token.trim().to_string()))
     })
     .await
 }
@@ -271,7 +289,7 @@ async fn connect_icloud(app: AppHandle, address: String, password: String) -> Re
     background(move || {
         let busy = app.state::<Busy>();
         let _guard = busy.start()?;
-        let connected = connect(&store(&app)?, &SignIn::ICloud(ICloudSignIn { address, password: password.trim().to_string() }))?;
+        let connected = connect(&app, &SignIn::ICloud(ICloudSignIn { address, password: password.trim().to_string() }))?;
         // The one for changes still has the password from before.
         app.state::<Changers>().lock().remove(&connected.account);
         Ok(connected)
@@ -293,7 +311,7 @@ async fn connect_gmail(app: AppHandle, client_file: String) -> Result<Connected,
         let busy = app.state::<Busy>();
         let _guard = busy.start()?;
         let credentials = google::sign_in(&client_file, |url| show_sign_in(&app, url), || CANCEL_SIGN_IN.load(Ordering::SeqCst))?;
-        connect(&store(&app)?, &SignIn::Google(credentials))
+        connect(&app, &SignIn::Google(credentials))
     })
     .await
 }
@@ -676,6 +694,7 @@ async fn disconnect(app: AppHandle, account: String) -> Result<(), String> {
         found.forget(&account);
         accounts::forget(&account)?;
         app.state::<Changers>().lock().remove(&account.id());
+        app.state::<live::Live>().stop(&account.id());
         if store.list()?.len() == 1 {
             accounts::remove_urlscan_key()?;
             ai::remove_every_key(&store)?;
@@ -685,7 +704,8 @@ async fn disconnect(app: AppHandle, account: String) -> Result<(), String> {
     .await
 }
 
-/// Reads the account's mail and saves what was found, for `overview`.
+/// Checks the account's mail and saves what was found, for `overview`. Reads only what
+/// changed since the last check if it can.
 #[tauri::command]
 async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<(), String> {
     background(move || {
@@ -693,27 +713,27 @@ async fn check_account(app: AppHandle, account: String, limit: usize) -> Result<
         let _guard = busy.start()?;
         let store = store(&app)?;
         let account = store.find(&account)?;
-        let others = store.people_elsewhere(&account)?;
         let limit = limit.clamp(100, 50_000);
         let progress = |label: &str, done, of| {
             let _ = app.emit("scan-progress", Progress { label: label.into(), done, of });
         };
-        let mut mailbox = match accounts::load(&account)? {
-            SignIn::Fastmail(token) => jmap::Client::connect(&token)?.scan(limit, &others, progress)?,
-            SignIn::Google(c) => gmail::Client::connect(c, |_| store.gmail_cache(&account))?.scan(limit, &others, progress)?,
-            SignIn::ICloud(s) => icloud::Client::connect(&s.address, &s.password)?.scan(limit, &others, progress)?,
-        };
-        progress("Comparing links with lists of scam sites", 0, 0);
-        store.bad_sites().compare(&mut mailbox);
-        store.save_mailbox(&account, mailbox, Utc::now())
+        live::connect(&store, &account)?.check(&store, &account, Some(limit), Reach::Everywhere, &progress)?;
+        Ok(())
     })
     .await
 }
 
 fn main() {
     engine::guard_if_asked();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let app = tauri::Builder::default();
+    // On a Mac, the system itself shows the app that is open already.
+    #[cfg(not(target_os = "macos"))]
+    let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| window::show(app)));
+    app.plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(live::Live::default())
+        .setup(|app| Ok(window::add_icon(app.handle())?))
+        .on_window_event(window::on_event)
         .manage(Listed::default())
         .manage(Busy::default())
         .manage(Changers::default())
@@ -762,6 +782,9 @@ fn main() {
             open_scan,
             disconnect,
             check_account,
+            live::receive_mail,
+            window::background_choices,
+            window::save_background_choices,
             contacts::check_contacts,
             contacts::contact_finds,
             contacts::password_vaults,
@@ -795,6 +818,7 @@ fn main() {
             setup::use_setup,
             setup::forget_setup
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mail Tidy");
+        .build(tauri::generate_context!())
+        .expect("error while running Mail Tidy")
+        .run(window::on_run);
 }

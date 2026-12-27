@@ -346,7 +346,7 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     lists.set_aside.extend(aside);
     lists.set_aside.sort_by_key(|item| std::cmp::Reverse(item.received_at));
     let scanned = messages.iter().filter(|m| !m.trashed).count();
-    let mut notices = mailbox.notices.clone();
+    let mut notices = [mailbox.notices.as_slice(), &mailbox.text_notices].concat();
     for (list, limit, what) in [
         (&mut lists.known, MAX_REVIEW_ITEMS, "unread messages from people you know"),
         (&mut lists.urgent, MAX_REVIEW_ITEMS, "alerts to act on soon"),

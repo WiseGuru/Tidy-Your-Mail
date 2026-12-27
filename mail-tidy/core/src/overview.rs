@@ -241,7 +241,7 @@ pub(crate) fn recall(store: &Store, now: DateTime<Utc>) -> Result<Option<(Overvi
     });
     all.theme_names = all.themes.names();
     let (mut set_aside_problem, mut filing_problem) = (None, None);
-    let saved: Vec<_> = accounts.into_iter().map(|a| (store.saved_mailbox(&a), a)).collect();
+    let saved: Vec<_> = accounts.into_iter().map(|a| (store.shown_mailbox(&a), a)).collect();
     let mut everyone = People {
         marked: all.marked_known.clone(),
         not_scam: all.marked_not_scam.clone(),

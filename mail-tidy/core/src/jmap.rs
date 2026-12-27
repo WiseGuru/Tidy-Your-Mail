@@ -1,7 +1,8 @@
 //! Reads mail from Fastmail over JMAP (RFC 8620, 8621, 9610).
 //!
 //! `Client` can't change mail: `call` refuses any method outside `READ_METHODS`,
-//! whatever the token allows, and its only other request downloads a picture.
+//! whatever the token allows, and its only other requests download a picture and
+//! wait for word of new mail.
 //! `Changer` uses a token of its own, and can ask only for what `Change` can
 //! describe. So does `ContactEditor`, which only changes the text of a contact.
 
@@ -10,6 +11,8 @@ use crate::phishing;
 use crate::problem::{Kind, Problem};
 use crate::qr::{Allowance, Picture, MAX_PICTURE_BYTES};
 use crate::source::{Source, Sources};
+use crate::update::{Reach, Say, Updates};
+use crate::waiting::{self, Listener};
 use crate::web::plain;
 use crate::*;
 use reqwest::blocking::{Client as Http, Response};
@@ -34,12 +37,15 @@ const MAX_SENT: usize = 5_000;
 const MAX_TRASH: usize = 5_000;
 const MAX_SPAM: usize = 500;
 const MAX_CONTACTS: usize = 10_000;
+/// In one answer, and in all before everything is read again instead.
+const MAX_CHANGES: usize = 500;
+const MANY_CHANGES: usize = 3_000;
+const UNREADABLE: &str = "Fastmail sent an answer this app couldn't read.";
 /// Texts are large, so few are asked for at once.
 const BODIES_PER_CALL: usize = 25;
 
 const READ_METHODS: &[&str] = &[
     "Mailbox/get", "Email/query", "Email/get", "ContactCard/query", "ContactCard/get",
-    #[cfg(feature = "phone")]
     "Email/changes",
 ];
 
@@ -49,6 +55,8 @@ pub struct Client {
     api_url: Url,
     /// Where pictures are downloaded from, with gaps to fill in. See `picture`.
     download_url: String,
+    /// Where Fastmail says that something changed, with gaps to fill in. See `listener`.
+    events_url: String,
     pub username: String,
     mail_account: String,
     contacts_account: Option<String>,
@@ -104,13 +112,18 @@ impl Client {
         Self::connect_to(SESSION_URL, token)
     }
 
+    /// The same, for code that has to know what kind of problem there was.
+    pub(crate) fn sign_in(token: &str) -> Result<Self, Problem> {
+        Self::open(SESSION_URL, token, true)
+    }
+
     fn connect_to(session_url: &str, token: &str) -> Result<Self, String> {
-        Self::open(session_url, token, true)
+        Ok(Self::open(session_url, token, true)?)
     }
 
     /// Without `for_mail`, a token that can't read mail will do. `mail_account` is
     /// then empty.
-    fn open(session_url: &str, token: &str, for_mail: bool) -> Result<Self, String> {
+    fn open(session_url: &str, token: &str, for_mail: bool) -> Result<Self, Problem> {
         let token = token.trim().to_string();
         if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
             return Err("That doesn't look like a Fastmail API token. Copy it again from Fastmail.".into());
@@ -146,6 +159,7 @@ impl Client {
             token,
             api_url,
             download_url: session["downloadUrl"].as_str().unwrap_or("").to_string(),
+            events_url: session["eventSourceUrl"].as_str().unwrap_or("").to_string(),
             mail_account,
         })
     }
@@ -240,16 +254,9 @@ impl Client {
     /// aren't added to the result.
     pub fn scan(&self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
         progress("Finding your folders", 0, 0);
-        let boxes = self.call(json!([["Mailbox/get", {
-            "accountId": self.mail_account, "ids": null, "properties": FOLDER_PROPERTIES
-        }, "m"]]))?;
-        let folders = folders(&boxes[0]);
-        let role = |wanted: &str| {
-            boxes[0]["list"].as_array().into_iter().flatten()
-                .find(|b| b["role"] == wanted)
-                .and_then(|b| b["id"].as_str().map(str::to_string))
-        };
-        let mut notices = Vec::new();
+        let boxes = Boxes::read(&self.call(json!([self.ask_for_folders()]))?[0]);
+        let role = |wanted: &str| boxes.role(wanted);
+        let (mut notices, mut text_notices) = (Vec::new(), Vec::new());
         let mut people = People::default();
         people.written_to.insert(self.username.to_lowercase());
         people.own.insert(self.username.to_lowercase());
@@ -264,45 +271,21 @@ impl Client {
             MAX_SENT,
             |done, of| progress("Learning who you write to", done, of),
         )?;
-        for m in &messages {
-            for field in ["to", "cc", "bcc"] {
-                for a in m[field].as_array().into_iter().flatten() {
-                    if let Some(email) = a["email"].as_str() {
-                        people.written_to.insert(email.trim().to_lowercase());
-                    }
-                }
-            }
-        }
+        people.written_to.extend(messages.iter().flat_map(written_to));
         if total_sent > MAX_SENT {
             notices.push(format!("Only the newest {MAX_SENT} sent messages were checked, so someone you wrote to long ago may not be recognized."));
         }
 
-        let contacts = match &self.contacts_account {
-            None => Err("not included in this token".into()),
-            Some(account) => self.fetch("ContactCard", account, json!({}), json!(["id", "emails"]), MAX_CONTACTS, |done, of| {
-                progress("Reading your contacts", done, of)
-            }),
-        };
-        match contacts {
-            Ok((cards, _)) => {
-                for card in &cards {
-                    for e in card["emails"].as_object().into_iter().flat_map(|o| o.values()) {
-                        if let Some(address) = e["address"].as_str() {
-                            people.contacts.insert(address.trim().to_lowercase());
-                        }
-                    }
-                }
-            }
+        match self.contact_addresses(|done, of| progress("Reading your contacts", done, of)) {
+            Ok(found) => people.contacts = found,
             Err(why) => notices.push(format!(
                 "Contacts weren't checked ({}). Only people you've written to are protected.",
                 why.text.trim_end_matches('.')
             )),
         }
 
-        let skip: Vec<String> = ["trash", "junk", "drafts", "sent"].iter().filter_map(|r| role(r)).collect();
-        let properties = json!(["id", "threadId", "from", "replyTo", "subject", "preview", "receivedAt", "keywords", "mailboxIds",
-                                "header:Authentication-Results:asRaw:all",
-                                "header:List-Unsubscribe:asRaw", "header:List-Id:asRaw"]);
+        let skip = boxes.skipped();
+        let properties = json!(SUMMARY);
         let by_newest = json!([{ "property": "receivedAt", "isAscending": false }]);
 
         // Trash is read only to learn what she deletes. Role lookups can come
@@ -317,9 +300,7 @@ impl Client {
                 MAX_TRASH,
                 |done, of| progress("Seeing what you usually delete", done, of),
             )?;
-            for (mut m, v) in raw.iter().filter_map(|v| Some((message(v)?, v))) {
-                m.trashed = true;
-                m.places = folders.places(ids_of(v));
+            for m in raw.iter().filter_map(|v| boxes.message(v, Group::Trash)) {
                 in_trash.insert(m.id.clone());
                 messages.push(m);
             }
@@ -332,13 +313,11 @@ impl Client {
                 MAX_SPAM,
                 |done, of| progress("Looking for real mail in Spam", done, of),
             )?;
-            messages.extend(raw.iter().filter_map(|v| Some(Message { spam: true, places: folders.places(ids_of(v)), ..message(v)? })).filter(|m| !in_trash.contains(&m.id)));
+            messages.extend(raw.iter().filter_map(|v| boxes.message(v, Group::Spam)).filter(|m| !in_trash.contains(&m.id)));
             if found > MAX_SPAM {
                 notices.push(format!("Only the newest {MAX_SPAM} of {found} messages in Spam were checked."));
             }
         }
-        let everyday: Vec<String> = ["inbox", "archive"].iter().filter_map(|r| role(r)).collect();
-
         let (raw, total) = self.fetch(
             "Email", &self.mail_account,
             json!({ "filter": { "inMailboxOtherThan": skip }, "sort": by_newest }),
@@ -346,18 +325,8 @@ impl Client {
             limit,
             |done, of| progress("Reading your mail", done, of),
         )?;
-        for v in &raw {
-            let Some(mut m) = message(v) else { continue };
-            if in_trash.contains(&m.id) {
-                continue; // labeled and in Trash: count it once, as deleted
-            }
-            m.filed = v["mailboxIds"].as_object().is_some_and(|ids| {
-                ids.keys().any(|id| !everyday.contains(id) && !skip.contains(id))
-            });
-            m.folders = folders.topics(ids_of(v));
-            m.places = folders.places(ids_of(v));
-            messages.push(m);
-        }
+        // Labeled and in Trash: count it once, as deleted.
+        messages.extend(raw.iter().filter_map(|v| boxes.message(v, Group::Kept)).filter(|m| !in_trash.contains(&m.id)));
         if total > limit {
             notices.push(format!("Only the newest {limit} of {total} messages were read."));
         }
@@ -365,18 +334,30 @@ impl Client {
         let (ids, more) = phishing::to_read(&messages, others_too, Utc::now());
         if !ids.is_empty() {
             let bodies = self.bodies(&ids, &phishing::from_strangers(&messages, others_too), &progress);
-            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
+            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut text_notices);
         }
         Ok(Mailbox {
             provider: Provider::Fastmail,
             account: self.username.clone(),
             web_account: self.mail_account.clone(),
-            folders: folders.known(),
+            folders: boxes.folders.known(),
             messages,
             people,
             total,
             notices,
+            text_notices,
         })
+    }
+
+    fn ask_for_folders(&self) -> Value {
+        json!(["Mailbox/get", { "accountId": self.mail_account, "ids": null, "properties": FOLDER_PROPERTIES }, "m"])
+    }
+
+    fn contact_addresses(&self, progress: impl FnMut(usize, usize)) -> Result<HashSet<String>, Problem> {
+        let account = self.contacts_account.as_ref().ok_or("not included in this token")?;
+        let (cards, _) = self.fetch("ContactCard", account, json!({}), json!(["id", "emails"]), MAX_CONTACTS, progress)?;
+        let emails = cards.iter().filter_map(|card| card["emails"].as_object()).flat_map(|all| all.values());
+        Ok(emails.filter_map(|e| Some(e["address"].as_str()?.trim().to_lowercase())).collect())
     }
 
     /// Reads the text and attachment names of these messages, and any QR codes in
@@ -449,6 +430,85 @@ fn texts(m: &Value) -> (String, String) {
         }
     }
     (html, plain)
+}
+
+impl Updates for Client {
+    fn cursor(&mut self) -> Result<String, Problem> {
+        let answer = self.call(json!([["Email/get", { "accountId": self.mail_account, "ids": [], "properties": ["id"] }, "s"]]))?;
+        Ok(answer[0]["state"].as_str().ok_or(UNREADABLE)?.into())
+    }
+
+    fn whole(&mut self, limit: usize, others: &People, say: Say) -> Result<Mailbox, Problem> {
+        Ok(self.scan(limit, others, say)?)
+    }
+
+    fn has_news(&mut self, cursor: &str) -> Result<bool, Problem> {
+        Ok(self.cursor()? != cursor)
+    }
+
+    fn changes(&mut self, mailbox: &mut Mailbox, cursor: &str, _limit: usize, _: Reach, say: Say) -> Result<Option<String>, Problem> {
+        let boxes = Boxes::read(&self.call(json!([self.ask_for_folders()]))?[0]);
+        let sent = boxes.role("sent").ok_or("Couldn't find the Sent folder, which is needed to protect people she writes to.")?;
+        let (mut cursor, mut changed, mut gone) = (cursor.to_string(), HashSet::new(), HashSet::new());
+        loop {
+            let answer = match self.call(json!([["Email/changes", { "accountId": self.mail_account, "sinceState": cursor, "maxChanges": MAX_CHANGES }, "c"]])) {
+                Err(why) if why.text.contains("cannotCalculateChanges") => return Ok(None),
+                answer => answer?,
+            };
+            let ids = |what: &str| answer[0][what].as_array().into_iter().flatten().filter_map(|id| Some(plain(id.as_str()?)?.to_string())).collect::<Vec<_>>();
+            changed.extend(ids("created").into_iter().chain(ids("updated")));
+            gone.extend(ids("destroyed"));
+            let next = answer[0]["newState"].as_str().ok_or(UNREADABLE)?.to_string();
+            let more = answer[0]["hasMoreChanges"] == true;
+            // Reading everything is quicker than going through this many.
+            if changed.len() > MANY_CHANGES || more && next == cursor {
+                return Ok(None);
+            }
+            cursor = next;
+            if !more {
+                break;
+            }
+        }
+        changed.retain(|id| !gone.contains(id));
+        let wanted: Vec<&String> = changed.iter().collect();
+        let mut found: HashMap<String, Message> = HashMap::new();
+        for (i, some) in wanted.chunks(self.page).enumerate() {
+            say("Reading your mail", i * self.page, wanted.len());
+            let properties = [SUMMARY.as_slice(), &["to", "cc", "bcc"]].concat();
+            let answer = self.call(json!([["Email/get", { "accountId": self.mail_account, "ids": some, "properties": properties }, "e"]]))?;
+            // Those that are missing from it were deleted meanwhile.
+            for v in answer[0]["list"].as_array().ok_or(UNREADABLE)? {
+                if ids_of(v).any(|id| id == sent) {
+                    mailbox.people.written_to.extend(written_to(v));
+                }
+                if let Some(m) = boxes.group(v).and_then(|group| boxes.message(v, group)) {
+                    found.insert(m.id.clone(), m);
+                }
+            }
+        }
+        mailbox.folders = boxes.folders.known();
+        mailbox.replace(|id| changed.contains(id) || gone.contains(id), found);
+        Ok(Some(cursor))
+    }
+
+    fn contacts(&mut self) -> Result<HashSet<String>, Problem> {
+        self.contact_addresses(|_, _| {})
+    }
+
+    fn texts(&mut self, ids: &[String], strangers: &HashSet<String>, say: Say) -> phishing::Bodies {
+        self.bodies(ids, strangers, &say)
+    }
+
+    fn most(&self) -> (usize, usize) {
+        (MAX_TRASH, MAX_SPAM)
+    }
+
+    fn listener(&self) -> Result<Listener, Problem> {
+        let gaps = [("{types}", "Email"), ("{closeafter}", "no"), ("{ping}", waiting::PING)];
+        let address = gaps.iter().fold(self.events_url.clone(), |address, (gap, value)| address.replace(gap, value));
+        let stream = Url::parse(&address).ok().filter(trusted).map(|url| Listener::stream(url, &self.token)).transpose()?.flatten();
+        Ok(stream.unwrap_or_else(|| Listener::every(waiting::OFTEN)))
+    }
 }
 
 impl Sources for Client {
@@ -612,6 +672,83 @@ impl Service for Changer {
 }
 
 /// The folders that Fastmail says a message is in.
+/// What a scan asks about each message.
+const SUMMARY: [&str; 12] = [
+    "id", "threadId", "from", "replyTo", "subject", "preview", "receivedAt", "keywords", "mailboxIds",
+    "header:Authentication-Results:asRaw:all", "header:List-Unsubscribe:asRaw", "header:List-Id:asRaw",
+];
+
+/// Which list of `Mailbox.messages` a message belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Trash,
+    Spam,
+    Kept,
+}
+
+/// The account's folders, and those with a purpose by the name Fastmail has for it.
+struct Boxes {
+    folders: Folders,
+    roles: HashMap<String, String>,
+}
+
+impl Boxes {
+    fn read(answer: &Value) -> Self {
+        let mut roles = HashMap::new();
+        for b in answer["list"].as_array().into_iter().flatten() {
+            if let (Some(role), Some(id)) = (b["role"].as_str(), b["id"].as_str()) {
+                roles.entry(role.to_string()).or_insert(id.to_string());
+            }
+        }
+        Boxes { folders: folders(answer), roles }
+    }
+
+    fn role(&self, wanted: &str) -> Option<String> {
+        self.roles.get(wanted).cloned()
+    }
+
+    fn having(&self, roles: &[&str]) -> Vec<String> {
+        roles.iter().filter_map(|r| self.role(r)).collect()
+    }
+
+    /// Folders whose mail isn't read as mail she kept.
+    fn skipped(&self) -> Vec<String> {
+        self.having(&["trash", "junk", "drafts", "sent"])
+    }
+
+    fn message(&self, v: &Value, group: Group) -> Option<Message> {
+        let mut m = message(v)?;
+        m.trashed = group == Group::Trash;
+        m.spam = group == Group::Spam;
+        m.places = self.folders.places(ids_of(v));
+        if group == Group::Kept {
+            let not_filed = [self.having(&["inbox", "archive"]), self.skipped()].concat();
+            m.filed = ids_of(v).any(|id| !not_filed.iter().any(|other| other == id));
+            m.folders = self.folders.topics(ids_of(v));
+        }
+        Some(m)
+    }
+
+    /// The same choice that a scan makes with its searches. None for mail that is only in
+    /// Sent or Drafts.
+    fn group(&self, v: &Value) -> Option<Group> {
+        let within = |role: &str| self.roles.get(role).is_some_and(|wanted| ids_of(v).any(|id| id == wanted));
+        let skipped = self.skipped();
+        match () {
+            () if within("trash") => Some(Group::Trash),
+            () if within("junk") => Some(Group::Spam),
+            () if ids_of(v).any(|id| !skipped.iter().any(|other| other == id)) => Some(Group::Kept),
+            () => None,
+        }
+    }
+}
+
+/// Everyone a message was sent to.
+fn written_to(m: &Value) -> impl Iterator<Item = String> + '_ {
+    let all = ["to", "cc", "bcc"].into_iter().filter_map(|field| m[field].as_array()).flatten();
+    all.filter_map(|a| Some(a["email"].as_str()?.trim().to_lowercase()))
+}
+
 fn ids_of(v: &Value) -> impl Iterator<Item = &str> {
     v["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.as_str())
 }
@@ -882,8 +1019,8 @@ pub(crate) mod tests {
         assert!(body.links == [link] && body.page_or_macro_attached && body.qr_sites == ["evil.example"], "{body:?}");
         assert_eq!(mb.messages.iter().filter(|m| m.body.is_some()).count(), 1);
         assert!(!format!("{mb:?}").contains("Private") && !format!("{mb:?}").contains("token"));
-        assert_eq!(mb.notices.len(), 2);
-        assert!(mb.notices[0].contains("read the text of 1 message.") && mb.notices[1].contains("1 picture"), "{:?}", mb.notices);
+        assert!(mb.notices.is_empty() && mb.text_notices.len() == 2);
+        assert!(mb.text_notices[0].contains("read the text of 1 message.") && mb.text_notices[1].contains("1 picture"), "{:?}", mb.text_notices);
     }
 
     #[test]
@@ -904,7 +1041,7 @@ pub(crate) mod tests {
     fn limit_and_missing_contacts_are_reported() {
         let (url, _) = fake_fastmail(false, 200);
         let mb = Client::connect_to(&url, "fmu1-test").unwrap().scan(250, &People::default(), |_, _, _| {}).unwrap();
-        assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len()), (249, 450, 4));
+        assert_eq!((mb.messages.iter().filter(|m| !m.trashed && !m.spam).count(), mb.total, mb.notices.len(), mb.text_notices.len()), (249, 450, 2, 2));
     }
 
     #[test]
@@ -997,5 +1134,109 @@ pub(crate) mod tests {
         assert_eq!(source.attachments, ["Bill.pdf"]);
         assert!(c.source("gone").unwrap().is_none());
         assert!(c.source("m1/../x").is_err());
+    }
+
+    /// A stand-in whose mail changes. Each change has a number, and the state is the last one.
+    type Changing = Arc<Mutex<(Vec<Value>, Vec<(&'static str, String)>)>>;
+
+    fn changing_fastmail(mail: &Changing) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let mail = mail.clone();
+        let one = move |name: &str, args: &Value| {
+            let (all, changes) = &*mail.lock().unwrap();
+            let state = changes.len().to_string();
+            match name {
+                "Mailbox/get" => json!({ "list": [
+                    { "id": "in", "role": "inbox", "name": "Inbox" }, { "id": "se", "role": "sent", "name": "Sent" }, { "id": "tr", "role": "trash", "name": "Trash" },
+                    { "id": "sp", "role": "junk", "name": "Spam" }, { "id": "dr", "role": "drafts", "name": "Drafts" }, { "id": "cu", "role": null, "name": "Bills" }
+                ]}),
+                "Email/query" => {
+                    let has = |m: &Value, id: &Value| m["mailboxIds"][id.as_str().unwrap()] == true;
+                    let filter = &args["filter"];
+                    let fits = |m: &&Value| match filter["inMailboxOtherThan"].as_array() {
+                        Some(skip) => m["mailboxIds"].as_object().unwrap().keys().any(|id| !skip.contains(&json!(id))),
+                        None => has(m, &filter["inMailbox"]),
+                    };
+                    let ids: Vec<_> = all.iter().filter(fits).map(|m| m["id"].clone()).collect();
+                    json!({ "total": ids.len(), "ids": ids })
+                }
+                "Email/get" => json!({ "state": state, "list": args["ids"].as_array().unwrap().iter().filter_map(|id| all.iter().find(|m| m["id"] == *id)).collect::<Vec<_>>() }),
+                "Email/changes" => {
+                    // Two at a time, to see that all are asked for.
+                    let since: usize = args["sinceState"].as_str().unwrap().parse().unwrap();
+                    let to = (since + 2).min(changes.len());
+                    let of = |kind: &str| changes[since..to].iter().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()).collect::<Vec<_>>();
+                    json!({ "newState": to.to_string(), "hasMoreChanges": to < changes.len(), "created": of("created"), "updated": of("updated"), "destroyed": of("destroyed") })
+                }
+                "ContactCard/query" => json!({ "ids": ["c1"], "total": 1 }),
+                _ => json!({ "list": [{ "id": "c1", "emails": { "a": { "address": "nora@family.example" } } }] }),
+            }
+        };
+        fake_fastmail_that(true, 200, json!(true), "fmu1-test", move |request| {
+            let mut done: Vec<Value> = Vec::new();
+            for call in request["methodCalls"].as_array().unwrap() {
+                let mut args = call[1].clone();
+                if args["#ids"].is_object() {
+                    args["ids"] = done[0][1]["ids"].clone();
+                }
+                done.push(json!([call[0], one(call[0].as_str().unwrap(), &args), "x"]));
+            }
+            json!({ "methodResponses": done })
+        })
+    }
+
+    #[test]
+    fn an_update_finds_what_a_whole_check_would() {
+        let start = Utc::now();
+        let mail = |id: &str, hours: i64, from: &str, places: Value| json!({
+            "id": id, "threadId": "T", "from": [{ "email": from }], "to": [{ "email": format!("to-{id}@x.example") }], "subject": "Hello", "preview": "Hi",
+            "receivedAt": (start - chrono::Duration::hours(hours)).to_rfc3339(), "keywords": {}, "mailboxIds": places,
+            "htmlBody": [{ "partId": "1", "type": "text/html" }], "bodyValues": { "1": { "value": "<a href='https://evil.example/a'>https://bank.example</a>" } }
+        });
+        let stranger = "a@stranger.example";
+        let all: Changing = Arc::new(Mutex::new((vec![
+            mail("m1", 1, stranger, json!({ "in": true })), mail("m2", 2, stranger, json!({ "in": true })), mail("m3", 3, stranger, json!({ "in": true })),
+            mail("m4", 4, stranger, json!({ "in": true })), mail("m5", 5, "b@stranger.example", json!({ "in": true })), mail("s1", 5, "pat@fastmail.example", json!({ "se": true })),
+        ], Vec::new())));
+        let (url, log) = changing_fastmail(&all);
+        let connect = || Box::new(Client::connect_to(&url, "fmu1-test").unwrap()) as Box<dyn Updates>;
+        let asked_from = std::cell::Cell::new(0);
+        let (checked, saved) = crate::update::tests::updated_like_new("update-fastmail", Provider::Fastmail, "pat@fastmail.example", connect, || {
+            let (all, changes) = &mut *all.lock().unwrap();
+            let mut place = |id: &str, places: Value| all.iter_mut().find(|m| m["id"] == id).unwrap()["mailboxIds"] = places;
+            place("m2", json!({ "cu": true }));
+            place("m3", json!({ "tr": true }));
+            place("m5", json!({ "sp": true }));
+            all.iter_mut().find(|m| m["id"] == "m1").unwrap()["keywords"] = json!({ "$seen": true });
+            all.retain(|m| m["id"] != "m4");
+            all.push(mail("n1", 0, stranger, json!({ "in": true })));
+            all.push(mail("n2", 0, "c@stranger.example", json!({ "in": true })));
+            all.push(mail("s2", 0, "pat@fastmail.example", json!({ "se": true })));
+            all.push(mail("d1", 0, "pat@fastmail.example", json!({ "dr": true })));
+            changes.extend(["m2", "m3", "m5", "m1"].map(|id| ("updated", id.to_string())));
+            changes.push(("destroyed", "m4".into()));
+            changes.extend(["n1", "n2", "s2", "d1", "vanished"].map(|id| ("created", id.to_string())));
+            asked_from.set(log.lock().unwrap().len());
+        });
+        let mut new = checked.new;
+        new.sort();
+        assert_eq!((new, checked.cursor.as_deref()), (vec!["n1".to_string(), "n2".into()], Some("10")));
+        assert!(saved.people.written_to.contains("to-s2@x.example") && !saved.people.written_to.contains("to-d1@x.example"));
+        assert!(saved.messages.iter().find(|m| m.id == "n2").unwrap().body.is_some());
+        // Until the whole check that follows, nothing is searched, and only new texts are read.
+        let log = log.lock().unwrap();
+        let calls: Vec<&Value> = log[asked_from.get()..].iter().flat_map(|r| r["methodCalls"].as_array().unwrap()).take_while(|c| c[0] != "Email/query").collect();
+        let texts: Vec<&Value> = calls.iter().filter(|c| c[1]["fetchHTMLBodyValues"] == true).map(|c| &c[1]["ids"]).collect();
+        assert!(texts.len() == 1 && texts[0].as_array().unwrap().iter().all(|id| id == "n1" || id == "n2"), "{texts:?}");
+        assert!(log.iter().flat_map(|r| r["methodCalls"].as_array().unwrap()).all(|c| READ_METHODS.contains(&c[0].as_str().unwrap())));
+    }
+
+    #[test]
+    fn a_state_that_fastmail_forgot_needs_a_whole_check() {
+        let (url, _) = fake_fastmail_that(true, 200, json!(true), "fmu1-test", |request| match request["methodCalls"][0][0].as_str() {
+            Some("Email/changes") => json!({ "methodResponses": [["error", { "type": "cannotCalculateChanges" }, "c"]] }),
+            _ => respond(request),
+        });
+        let mut client = Client::connect_to(&url, "fmu1-test").unwrap();
+        assert_eq!(client.changes(&mut Mailbox::default(), "1", 10, Reach::Near, &|_, _, _| {}).unwrap(), None);
     }
 }

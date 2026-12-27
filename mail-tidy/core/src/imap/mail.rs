@@ -372,18 +372,12 @@ pub(crate) fn message(provider: Provider, folder: &Folder, entry: &Entry, header
     let (preview, hidden) = if is_html { (visible_text(&text), unseen_text(&text)) } else { (text.into_owned(), String::new()) };
     let has = |header: &str| root.root_part().headers().iter().any(|h| h.raw_name().eq_ignore_ascii_case(header));
     let can_unsubscribe = has("List-Unsubscribe");
-    let message = Message {
+    let mut message = Message {
         id: id(&folder.name, entry.validity, entry.uid),
         from_name: clean_text(name, MAX_NAME),
         subject: clean_text(subject, MAX_SUBJECT),
         preview: clean_text(&preview, MAX_PREVIEW),
         received_at: entry.received_at,
-        unread: entry.unread,
-        pinned: entry.pinned,
-        answered: entry.answered,
-        trashed: folder.role == Role::Trash || entry.deleted,
-        spam: folder.role == Role::Spam && !entry.deleted,
-        filed: folder.role == Role::Other && !entry.deleted,
         padded: has_padding(&preview) || has_padding(&hidden),
         bulk: can_unsubscribe || has("List-Id"),
         can_unsubscribe,
@@ -393,8 +387,19 @@ pub(crate) fn message(provider: Provider, folder: &Folder, entry: &Entry, header
         from_email,
         ..Default::default()
     };
+    settle(&mut message, folder, entry);
     let has_words = !message.preview.is_empty();
     Some((message, has_words))
+}
+
+/// Sets what can change about a message: its marks, and what its folder means.
+pub(crate) fn settle(message: &mut Message, folder: &Folder, entry: &Entry) {
+    message.unread = entry.unread;
+    message.pinned = entry.pinned;
+    message.answered = entry.answered;
+    message.trashed = folder.role == Role::Trash || entry.deleted;
+    message.spam = folder.role == Role::Spam && !entry.deleted;
+    message.filed = folder.role == Role::Other && !entry.deleted;
 }
 
 /// Names a message by its folder, what the folder's numbers mean, and its number.

@@ -37,6 +37,11 @@ impl State {
     pub fn forget(&mut self, account: &Account) {
         self.finds.forget(&account.id());
     }
+
+    pub fn clear(&mut self) {
+        self.finds.clear();
+        self.vaults.clear();
+    }
 }
 
 fn op() -> Result<Op, String> {

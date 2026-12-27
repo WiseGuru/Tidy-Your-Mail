@@ -123,7 +123,7 @@ To connect another account, open Settings and choose Add an account.
 
 - **Messages from all accounts share one list**, and each says which account it is in. Ads and Suggested filters are split by account, because filters are made inside each mail service.
 - **People you know count everywhere.** Someone in one account's contacts, someone you wrote to from it, or a sender you marked as known is also known in the others. What you usually delete is worked out for each account alone.
-- **The app opens with what the last check found**, says when that was, and then checks each account in turn. A message may have been read, moved or deleted since.
+- **The app opens with what it last found**, says when that was, and then checks each account in turn. From then on it [receives new mail](#receive-new-mail) by itself.
 - **If one account can't be checked**, the reason is shown under Alerts beside its address, and the others still are. To fix a sign-in that has ended, choose Sign in again. Its saved mail details are kept.
 - While mail is being checked, accounts can't be added or disconnected.
 
@@ -132,6 +132,7 @@ Settings also has:
 | Setting | What it does |
 | --- | --- |
 | How much mail to read | For each account, from the next check on. For Gmail, choosing fewer messages forgets the details saved about the rest, so choosing more later takes time again |
+| New mail | [Keep running](#receive-new-mail) when the window is closed, and notify you about important mail. Both are on |
 | File and mark mail | For each account, [let the app change mail](#file-and-mark-mail) and choose the folders you file into |
 | Edit contacts | For each account, let the app [change contacts](#move-secrets-out-of-contacts) |
 | Colors | Match the computer, Light or Dark |
@@ -195,7 +196,7 @@ The app tries the model on a practice message, and saves your choice only if tha
 What to know about AI reading:
 
 - **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed, whether you know them, and who first sent mail that came through Apple's Hide My Email, and your notes and which mail you called real. The app doesn't save the text.
-- **It reads each message once**, and again if you change what you say about it or a site it links to turns out to be malicious. It does so after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
+- **It reads each message once**, and again if you change what you say about it or a site it links to turns out to be malicious. It does so after mail is checked or [arrives](#receive-new-mail), at most 300 at a time and the newest first. Stop is at the bottom left.
 - **It only suggests.** The app's own rules still decide what is a possible scam and what may be deleted. The AI can add a caution to a message, but never take a warning away.
 - **It never sees** possible scams, likely spam, mail you flagged as either, or mail in which the app itself notices instructions for AI assistants.
 - **It can only answer.** It can't open links, buy, send or change anything, whatever an email tells it, because the app gives it no way to. If you use your own server, connect the app to a plain model, not to an assistant that can act by itself.
@@ -219,8 +220,8 @@ Your yes to AI reading doesn't cover this. Before it goes to a remote service, t
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`) and your rules (`custom_rules.rs`), sorts senders by topic (`themes.rs`), finds secrets in contacts and moves them to 1Password (`contacts/`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
-| `src-tauri/` | The app window, opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
+| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, reads what changed since the last check (`update.rs`) when the mail service says that something did (`waiting.rs`), chooses what is worth a notification (`arrivals.rs`), looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`) and your rules (`custom_rules.rs`), sorts senders by topic (`themes.rs`), finds secrets in contacts and moves them to 1Password (`contacts/`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
+| `src-tauri/` | The app window and its icon in the menu bar or system tray (`window.rs`), receiving mail in the background (`live.rs`), opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 | `mobile/`, `android/` | The Android app, which is being built and tested: see [its plan](../docs/android-plan.md). |
 | `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
@@ -239,17 +240,35 @@ The bar on the left has these pages, and how many things each one lists:
 
 These are pages in the app, not folders in your mail service. If you [allow it](#file-and-mark-mail), a button moves a message under Ads to Trash. The app never deletes mail for good.
 
-At the bottom of the bar are the connected accounts, when mail was last checked, Check mail again and Settings. While mail is being checked, or the AI is reading it, a bar across the bottom of the window shows how far it is. It goes away when that is done.
+At the bottom of the bar are the connected accounts, whether they are [receiving new mail](#receive-new-mail) or when they were last checked, Check mail again and Settings. While mail is being checked, or the AI is reading it, a bar across the bottom of the window shows how far it is. It goes away when that is done.
 
-**Alerts** has what to know about the checks themselves: an account that couldn't be checked, or mail that was left out. Its number is red when something needs your attention.
+**Alerts** has what to know about the checks themselves: an account that couldn't be checked or isn't receiving mail, or mail that was left out. Its number is red when something needs your attention.
 
 The pages fill the window. In a narrow one, or with large text, the chosen message is under the list instead of beside it.
+
+## Receive new mail
+
+While the app runs, new mail is sorted and shown by itself. So is what you read, move or delete somewhere else. The app only sorts it: moving a message or marking it as read still needs a button.
+
+| Service | How soon |
+| --- | --- |
+| Fastmail | Within seconds |
+| Gmail | Within about 30 seconds. The app asks Gmail for news, because Google's own way of announcing mail needs more setup in Google Cloud |
+| iCloud Mail | Within seconds for the inbox, and within 15 minutes for the other folders |
+
+If Fastmail or iCloud won't announce new mail, the app asks them every minute instead. After a lost connection or sleep it tries again by itself, and Alerts says so if that goes on for a while.
+
+- **The first check reads everything**, and later ones only what changed, also when you press Check mail again. The app reads everything again once a week, when you change how much mail to read, and when its rules are newer than what it saved.
+- **The list doesn't move while you are using it.** New mail waits until the pointer rests and no dialog is open.
+- **Closing the window leaves the app running**, with an icon in the menu bar or system tray. Click it to open the app, check mail again or quit. Opening the app again brings the window back too. Without a connected account, or with "Keep running when I close the window" off in Settings, closing the window quits the app.
+- **Notifications** are for new unread mail in your inbox from your contacts, mail under Act soon, and what an [AI model](#let-an-ai-model-help) says needs you. They show the sender and the subject, also on a locked screen if your computer allows that, and never name a possible scam or spam. There are none while you are using the window or for mail that came while the app wasn't running.
+- **An AI model on a remote service or your own server** reads new mail as it arrives, also while the window is closed. A model file on this computer waits until you open the window.
 
 ## Review your mail
 
 Worth reading opens first. It and Review list recent unread mail that may be real, one line for each message, with the chosen one beside the list or under it. The Up and Down keys move through it.
 
-Next to each message, here and on the other pages, is the folder it was in at the last check, such as Inbox, Spam or Bills > 2026. A Gmail message shows all its labels, or All Mail if it is archived without one.
+Next to each message, here and on the other pages, is the folder it is in, such as Inbox, Spam or Bills > 2026. A Gmail message shows all its labels, or All Mail if it is archived without one.
 
 - **At the top** is how many messages wait, how old the oldest is and what they may be about. The app works this out with fixed rules, also when an AI model helps. Press a button there to see only one group, or one account.
 - **Take action…** says what a message is, if the app got it wrong or can't know. See [Flagging a message](#how-it-decides). It also has [Build rule…](#build-a-rule-from-a-message).
@@ -339,7 +358,7 @@ The app can move a message into one of your folders, to Trash or from Spam to yo
 
 **Mark as read** also takes the message off the app's list. It doesn't count as opening it, so it never makes the app trust a sender more.
 
-The app says "Moved" or "Marked as read" only after the mail service confirms it. If something goes wrong, the message comes back to the list with the reason. Undo and Put back also reverse the change in the mail service, unless the message was moved since. After the next check, a message you marked as read or moved to Trash is no longer listed anywhere in the app.
+The app says "Moved" or "Marked as read" only after the mail service confirms it. If something goes wrong, the message comes back to the list with the reason. Undo and Put back also reverse the change in the mail service, unless the message was moved since. Once you press Check mail again or reopen the app, a message you marked as read or moved to Trash is no longer listed anywhere in the app.
 
 Stop changes deletes the second sign-in from this computer. To end it completely, also remove the token in Fastmail, or the app's access in your Google Account. For iCloud, the app goes back to only reading.
 
@@ -369,7 +388,7 @@ Good to know:
 
 - **Change the passwords and PINs you find.** Copies may remain on phones that haven't synced and in backups.
 - **It can't be undone in the app,** which keeps no copy. 1Password has what you saved there.
-- **Changes you haven't saved** are gone when the app closes or you check contacts again.
+- **Changes you haven't saved** are gone when you close the window or check contacts again.
 - **Some have to be changed by hand,** such as Fastmail's custom fields. The app says so.
 - **It misses some,** mostly passwords without a label, and it only knows English labels.
 
@@ -530,12 +549,13 @@ Mail from government addresses, mail that mentions something like a bill or an a
 - The dashboard can save or remove a sign-in or key, but cannot read it back.
 - No AI model reads mail until the person chooses one and, if mail would leave their network, agrees to where it goes. A model's answer never moves, deletes or marks mail, and never removes a warning.
 - The dashboard can only open, check, mark or file something from the lists it was last given, and can only name an account that is connected. It never supplies an address, a date or a folder's name.
+- Receiving mail in the background only reads. A notification never names a possible scam or spam.
 - Mail text goes on the page with `textContent`, never as HTML.
 - Protections in `core/src/analyze.rs` run before any suggestion is made.
 
 It reads sender, subject, date, a short preview, the mail service's sender check and a few flags, plus your contacts' addresses and who you've written to. It saves these on this computer for each account, with what it found in the texts it read, so it can show them before the next check. For Gmail this also makes later checks faster. For iCloud, which has no previews, the app reads the first lines of each message itself, and doesn't keep more than the preview. It also saves what you mark as known, not a scam or not spam, your flags and notes, your custom rules, the sites that scams you flagged lead to, which messages you cleared, the folders you file into, with the one last used for each sender, and for iCloud which messages it moved. It saves your folders' names and which of them each message is in, to show where it is and to suggest folders. With AI reading on, it saves what the model wrote about each listed message, that message's headers, and the folders it chose for senders. Disconnecting an account deletes what was saved from it, and disconnecting the last one also deletes what you said about senders, your custom rules, the AI settings and every key. Your mail goes nowhere except between this computer and the mail service. What to know about that:
 
-- **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
+- **The text of recent unread messages is read**, and of mail in Spam that may be real, at most 300 in each full check. The app says when it did. It keeps the names of the sites they link to and a yes or no for each scam sign, and drops the text. It looks at the names of attachments. The only ones it downloads are pictures from people you don't know, to [look for QR codes](#how-it-decides), and it drops them right after.
 - **Two lists of scam sites are downloaded** once a day from `hole.cert.pl` and `phish.co.za`. They learn that someone downloaded the list, and nothing about your mail.
 - **A list of AI prices is downloaded** from `models.dev` when you press Find models, and when you use Fireworks or Claude and the saved prices are over a week old. The site learns that someone downloaded the list, and not which model you use.
 - **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).

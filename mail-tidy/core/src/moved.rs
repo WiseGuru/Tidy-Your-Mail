@@ -52,6 +52,17 @@ impl Store {
         }
     }
 
+    /// The other way round: gives saved messages the ids they have at the service now.
+    pub(crate) fn current_ids(&self, account: &Account, messages: &mut [Message]) -> Result<(), String> {
+        let moved = self.moved_in(account)?;
+        for message in messages {
+            if let Some(now) = moved.get(&message.id) {
+                message.id = now.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// For an account that is being disconnected.
     pub(crate) fn forget_moved(&self, account: &Account) -> Result<(), String> {
         if self.all_moved().is_err() {

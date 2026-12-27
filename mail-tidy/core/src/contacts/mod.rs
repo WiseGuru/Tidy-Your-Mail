@@ -290,6 +290,12 @@ impl Finds {
         self.held.retain(|_, held| held.account != account);
     }
 
+    /// Forgets everything, for when the window is closed and the app goes on.
+    pub fn clear(&mut self) {
+        self.version += 1;
+        self.held.clear();
+    }
+
     /// Takes the contact off the list. It stays as it is.
     pub fn hide(&mut self, id: u32) {
         self.version += 1;

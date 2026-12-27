@@ -136,6 +136,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
             ..Default::default()
         },
         notices: Vec::new(),
+        text_notices: Vec::new(),
         folders: vec![KnownFolder { id: PETS.0.into(), path: PETS.1.into() }],
     }
 }

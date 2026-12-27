@@ -17,6 +17,8 @@ use crate::phishing::{self, Auth, Body, FINDINGS_VERSION};
 use crate::problem::Problem;
 use crate::qr::{Allowance, Codes, Picture};
 use crate::source::{Source, Sources};
+use crate::update::{Reach, Say, Updates};
+use crate::waiting::Listener;
 use crate::web::plain;
 use crate::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -44,6 +46,11 @@ const GET: f64 = 20.0;
 const GET_FULL: f64 = 60.0;
 const GET_PICTURE: f64 = 20.0;
 const CHANGE: f64 = 5.0;
+const HISTORY: f64 = 2.0;
+/// Gmail only tells a server of the person's own when mail arrives, so it is asked.
+const ASK_EVERY: Duration = Duration::from_secs(30);
+/// With more changes than this, listing everything again is quicker. Headers are cached.
+const MANY_CHANGES: usize = 300;
 /// Each takes a request of its own, and more for a label with a lot of mail.
 const MAX_LABELS: usize = 100;
 const PAGE: usize = 500;
@@ -111,6 +118,65 @@ impl Pace {
         }
     }
 }
+
+/// The parts of a message that can change: where it is, and its marks.
+struct State<'a> {
+    unread: bool,
+    starred: bool,
+    trashed: bool,
+    spam: bool,
+    inbox: bool,
+    filed: bool,
+    /// The person's own.
+    labels: Vec<&'a str>,
+}
+
+fn message(id: &str, h: &Headers, state: &State, folders: &Folders) -> Message {
+    let labels = || state.labels.iter().copied();
+    let places = if state.trashed {
+        vec!["Trash".to_string()]
+    } else if state.spam {
+        vec!["Spam".to_string()]
+    } else {
+        state.inbox.then(|| "Inbox".to_string()).into_iter().chain(folders.places(labels())).collect()
+    };
+    Message {
+        id: id.to_string(),
+        from_name: h.from_name.clone(),
+        from_email: h.from_email.clone(),
+        subject: h.subject.clone(),
+        preview: h.preview.clone(),
+        received_at: h.received_at,
+        unread: state.unread,
+        pinned: state.starred,
+        answered: false, // Gmail has no such mark; written_to covers it
+        bulk: h.bulk,
+        can_unsubscribe: h.can_unsubscribe,
+        padded: h.padded,
+        trashed: state.trashed,
+        filed: state.filed,
+        folders: folders.topics(labels()),
+        // Archived mail without a label is only there.
+        places: if places.is_empty() { vec!["All Mail".to_string()] } else { places },
+        spam: state.spam,
+        auth: h.auth,
+        reply_to: h.reply_to.clone(),
+        hidden_text: h.hidden_text,
+        ..Default::default()
+    }
+}
+
+/// What is asked about each message. The last says which parts of the answer to send.
+const SUMMARY: [(&str, &str); 8] = [
+    ("format", "metadata"),
+    ("metadataHeaders", "From"),
+    ("metadataHeaders", "Subject"),
+    ("metadataHeaders", "List-Unsubscribe"),
+    ("metadataHeaders", "List-Id"),
+    ("metadataHeaders", "Reply-To"),
+    ("metadataHeaders", "Authentication-Results"),
+    ("fields", "id,snippet,internalDate,labelIds,payload/headers"),
+];
 
 /// The parts of a message that never change.
 #[derive(Clone, Serialize, Deserialize)]
@@ -336,7 +402,7 @@ impl Client {
     /// her marks and her other accounts. They help choose which texts to read, and
     /// aren't added to the result.
     pub fn scan(&mut self, limit: usize, others: &People, progress: impl Fn(&str, usize, usize)) -> Result<Mailbox, String> {
-        let mut notices = Vec::new();
+        let (mut notices, mut text_notices) = (Vec::new(), Vec::new());
         progress("Finding your mail", 0, 0);
         let mail = "-in:sent -in:drafts -in:chats";
         let (kept, more) = self.ids(&[("q", mail)], limit)?;
@@ -372,39 +438,16 @@ impl Client {
         let mut messages: Vec<Message> = all
             .iter()
             .filter_map(|id| {
-                let h = self.cache.file.messages.get(*id)?;
-                let labels = || labeled.get(*id).filter(|_| filed.contains(*id)).into_iter().flatten().map(String::as_str);
-                let places = if trash.contains(*id) {
-                    vec!["Trash".to_string()]
-                } else if spam.contains(*id) {
-                    vec!["Spam".to_string()]
-                } else {
-                    inbox.contains(*id).then(|| "Inbox".to_string()).into_iter().chain(folders.places(labels())).collect()
-                };
-                Some(Message {
-                    id: id.to_string(),
-                    from_name: h.from_name.clone(),
-                    from_email: h.from_email.clone(),
-                    subject: h.subject.clone(),
-                    preview: h.preview.clone(),
-                    received_at: h.received_at,
+                let state = State {
                     unread: unread.contains(*id),
-                    pinned: starred.contains(*id),
-                    answered: false, // Gmail has no such mark; written_to covers it
-                    bulk: h.bulk,
-                    can_unsubscribe: h.can_unsubscribe,
-                    padded: h.padded,
+                    starred: starred.contains(*id),
                     trashed: trash.contains(*id),
-                    filed: filed.contains(*id),
-                    folders: folders.topics(labels()),
-                    // Archived mail without a label is only there.
-                    places: if places.is_empty() { vec!["All Mail".to_string()] } else { places },
                     spam: spam.contains(*id),
-                    auth: h.auth,
-                    reply_to: h.reply_to.clone(),
-                    hidden_text: h.hidden_text,
-                    ..Default::default()
-                })
+                    inbox: inbox.contains(*id),
+                    filed: filed.contains(*id),
+                    labels: labeled.get(*id).filter(|_| filed.contains(*id)).into_iter().flatten().map(String::as_str).collect(),
+                };
+                Some(message(id, self.cache.file.messages.get(*id)?, &state, &folders))
             })
             .collect();
         self.find_written_to(&messages, &mut people, &progress)?;
@@ -413,7 +456,7 @@ impl Client {
         let (ids, more) = phishing::to_read(&messages, others_too, Utc::now());
         if !ids.is_empty() {
             let bodies = self.bodies(&ids, &phishing::from_strangers(&messages, others_too), &progress);
-            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut notices);
+            phishing::add_bodies(&mut messages, ids.len(), more, bodies, &mut text_notices);
         }
 
         let total = messages.iter().filter(|m| !m.trashed && !m.spam).count();
@@ -426,6 +469,7 @@ impl Client {
             people,
             total,
             notices,
+            text_notices,
         })
     }
 
@@ -486,16 +530,6 @@ impl Client {
         self.cache.file.messages.retain(|id, _| wanted.contains(id.as_str()));
         self.cache.file.bodies.retain(|id, _| wanted.contains(id.as_str()));
         let missing: Vec<&&String> = all.iter().filter(|id| !self.cache.file.messages.contains_key(**id)).collect();
-        let query = [
-            ("format", "metadata"),
-            ("metadataHeaders", "From"),
-            ("metadataHeaders", "Subject"),
-            ("metadataHeaders", "List-Unsubscribe"),
-            ("metadataHeaders", "List-Id"),
-            ("metadataHeaders", "Reply-To"),
-            ("metadataHeaders", "Authentication-Results"),
-            ("fields", "id,snippet,internalDate,payload/headers"),
-        ];
         for (i, id) in missing.iter().enumerate() {
             if i % 10 == 0 {
                 let minutes = ((missing.len() - i) as f64 * GET / self.session.pace.per_minute).ceil() as usize;
@@ -505,7 +539,7 @@ impl Client {
                 };
                 progress(&label, i, missing.len());
             }
-            match self.session.gmail(&format!("/messages/{id}"), &query, GET) {
+            match self.session.gmail(&format!("/messages/{id}"), &SUMMARY, GET) {
                 Ok(Some(v)) => {
                     if let Some(h) = headers(&v) {
                         self.cache.file.messages.insert(id.to_string(), h);
@@ -763,6 +797,102 @@ struct Parts {
     pictures: Vec<Picture>,
 }
 
+/// Google writes these as text.
+fn history_id(answer: &Value) -> Result<String, Problem> {
+    Ok(answer["historyId"].as_str().filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).ok_or("Google sent an answer this app couldn't read.")?.into())
+}
+
+impl Updates for Client {
+    fn cursor(&mut self) -> Result<String, Problem> {
+        history_id(&self.session.gmail("/profile", &[], LIST)?.unwrap_or(Value::Null))
+    }
+
+    fn whole(&mut self, limit: usize, others: &People, say: Say) -> Result<Mailbox, Problem> {
+        Ok(self.scan(limit, others, say)?)
+    }
+
+    fn has_news(&mut self, cursor: &str) -> Result<bool, Problem> {
+        let answer = self.session.gmail("/history", &[("startHistoryId", cursor), ("maxResults", "1"), ("fields", "history/id")], HISTORY)?;
+        // Without an answer, the cursor is too old. An update finds that out as well.
+        Ok(answer.is_none_or(|a| a["history"].as_array().is_some_and(|all| !all.is_empty())))
+    }
+
+    fn changes(&mut self, mailbox: &mut Mailbox, cursor: &str, _limit: usize, _: Reach, say: Say) -> Result<Option<String>, Problem> {
+        const KINDS: [&str; 4] = ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"];
+        let fields = format!("historyId,nextPageToken,history({})", KINDS.map(|kind| format!("{kind}/message/id")).join(","));
+        let (mut changed, mut page) = (BTreeSet::new(), String::new());
+        let next = loop {
+            let mut query = vec![("startHistoryId", cursor), ("maxResults", "500"), ("fields", &fields)];
+            if !page.is_empty() {
+                query.push(("pageToken", &page));
+            }
+            let Some(answer) = self.session.gmail("/history", &query, HISTORY)? else { return Ok(None) };
+            for record in answer["history"].as_array().into_iter().flatten() {
+                let all = KINDS.iter().filter_map(|kind| record[kind].as_array()).flatten();
+                changed.extend(all.filter_map(|one| Some(plain(one["message"]["id"].as_str()?)?.to_string())));
+            }
+            if changed.len() > MANY_CHANGES {
+                return Ok(None);
+            }
+            page = answer["nextPageToken"].as_str().unwrap_or("").to_string();
+            if page.is_empty() {
+                break history_id(&answer)?;
+            }
+        };
+        if changed.is_empty() {
+            return Ok(Some(next));
+        }
+        let folders = folders(&self.session.gmail("/labels", &[], LIST)?.ok_or("Google sent an answer this app couldn't read.")?);
+        let mut found = HashMap::new();
+        for (i, id) in changed.iter().enumerate() {
+            say("Reading your mail", i, changed.len());
+            // Those that are missing were deleted for good.
+            let Some(v) = self.session.gmail(&format!("/messages/{id}"), &SUMMARY, GET)? else { continue };
+            let labels: Vec<&str> = v["labelIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let has = |label: &str| labels.contains(&label);
+            let trashed = has("TRASH");
+            let spam = has("SPAM") && !trashed;
+            // The same mail that a scan leaves out.
+            if !trashed && !spam && ["SENT", "DRAFT", "CHAT"].into_iter().any(has) {
+                continue;
+            }
+            let Some(headers) = headers(&v) else { continue };
+            let own: Vec<&str> = labels.iter().copied().filter(|id| folders.0.iter().any(|f| f.role == Role::Folder && f.id == **id)).collect();
+            let kept = !trashed && !spam;
+            // A scan's searches don't cover Trash and Spam, so it knows only where such mail is.
+            let own = if kept { own } else { Vec::new() };
+            let state = State { unread: kept && has("UNREAD"), starred: kept && has("STARRED"), trashed, spam, inbox: kept && has("INBOX"), filed: !own.is_empty(), labels: own };
+            found.insert(id.clone(), message(id, &headers, &state, &folders));
+            self.cache.file.messages.insert(id.clone(), headers);
+        }
+        mailbox.replace(|id| changed.contains(id), found);
+        // A scan doesn't look at labels that no mail has.
+        if mailbox.messages.iter().any(|m| m.filed) {
+            mailbox.folders = folders.known();
+        }
+        // Asked for afresh, since someone may have been written to for the first time.
+        mailbox.people.written_to = HashSet::from([self.address.clone()]);
+        self.find_written_to(&mailbox.messages, &mut mailbox.people, &say)?;
+        Ok(Some(next))
+    }
+
+    fn contacts(&mut self) -> Result<HashSet<String>, Problem> {
+        Ok(Client::contacts(self)?)
+    }
+
+    fn texts(&mut self, ids: &[String], strangers: &HashSet<String>, say: Say) -> phishing::Bodies {
+        self.bodies(ids, strangers, &say)
+    }
+
+    fn most(&self) -> (usize, usize) {
+        (MAX_TRASH, MAX_SPAM)
+    }
+
+    fn listener(&self) -> Result<Listener, Problem> {
+        Ok(Listener::every(ASK_EVERY))
+    }
+}
+
 impl Sources for Client {
     fn source(&mut self, id: &str) -> Result<Option<Source>, String> {
         let id = plain(id).ok_or("That message can't be read.")?;
@@ -850,6 +980,10 @@ pub(crate) mod tests {
     /// Sent to each of `sent_to`, oldest first.
     fn fake_google(contacts: bool, sent_to: &[&str]) -> (Endpoints, Log) {
         let sent_to: Vec<String> = sent_to.iter().map(|s| s.to_string()).collect();
+        fake_google_that(move |path, q| respond(path, q, contacts, &sent_to))
+    }
+
+    fn fake_google_that(respond: impl Fn(&str, &dyn Fn(&str) -> String) -> (u16, Value) + Send + 'static) -> (Endpoints, Log) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let log: Log = Default::default();
@@ -882,7 +1016,7 @@ pub(crate) mod tests {
                 if method == "POST" && url.path() != "/token" {
                     seen.lock().unwrap().push(String::from_utf8_lossy(&sent).into());
                 }
-                let (mut status, mut answer) = respond(url.path(), &q, contacts, &sent_to);
+                let (mut status, mut answer) = respond(url.path(), &q);
                 if url.path() == "/g/messages/k2" && stumbles == 0 {
                     stumbles += 1;
                     (status, answer) = (403, json!({ "error": { "errors": [{ "reason": "userRateLimitExceeded" }] } }));
@@ -1012,7 +1146,7 @@ pub(crate) mod tests {
         let link = phishing::Link { host: "evil.example".into(), shown: Some("bank.example".into()), asks: false };
         let body = read[4].body.as_ref().unwrap();
         assert!(body.links == [link] && body.program_attached, "{body:?}");
-        assert!(mb.notices.len() == 2 && mb.notices[0].contains("text of 5 messages.") && mb.notices[1].contains("1 picture"), "{:?}", mb.notices);
+        assert!(mb.text_notices.len() == 2 && mb.text_notices[0].contains("text of 5 messages.") && mb.text_notices[1].contains("1 picture"), "{:?}", mb.text_notices);
         for kept in [format!("{mb:?}"), fs::read_to_string(&path).unwrap()] {
             assert!(!kept.contains("Private") && !kept.contains("token"));
         }
@@ -1031,7 +1165,7 @@ pub(crate) mod tests {
         let (e, log) = fake_google(true, &[FRIEND]);
         let again = connect(e, &path).scan(10_000, &People::default(), |_, _, _| {}).unwrap();
         assert_eq!((again.messages.len(), again.messages.iter().filter(|m| m.body.is_some()).count()), (662, 5));
-        assert!(again.notices.is_empty(), "no text was read this time: {:?}", again.notices);
+        assert!(again.notices.is_empty() && again.text_notices.is_empty(), "no text was read this time: {:?}", again.text_notices);
         assert_eq!(log.lock().unwrap().iter().filter(|l| l.starts_with("GET /g/messages/")).count(), 1); // k9
     }
 
@@ -1201,5 +1335,102 @@ pub(crate) mod tests {
         assert_eq!((source.headers[0].name.as_str(), &source.attachments[0]), ("Received", &"Private name.pdf.exe".to_string()));
         assert!(c.source("k9").unwrap().is_none());
         assert!(c.source("k0?x").is_err());
+    }
+
+    /// A message in the stand-in below: its id, sender and labels.
+    type Labeled = (String, String, Vec<&'static str>);
+
+    /// The mail there is now, and what happened to it: the kind of change and the message.
+    type Changing = Arc<Mutex<(Vec<Labeled>, Vec<(&'static str, String)>)>>;
+
+    /// A stand-in whose mail changes. Each change has a number, and the history ends with the last.
+    fn changing_google(mail: &Changing, start: DateTime<Utc>) -> (Endpoints, Log) {
+        let mail = mail.clone();
+        fake_google_that(move |path, q| {
+            let (all, changes) = &*mail.lock().unwrap();
+            let search = q("q");
+            let list = |fits: &dyn Fn(&Labeled) -> bool| (200, json!({ "messages": all.iter().filter(|m| fits(m)).map(|m| json!({ "id": m.0 })).collect::<Vec<_>>() }));
+            let discarded = |m: &Labeled| m.2.contains(&"TRASH") || m.2.contains(&"SPAM");
+            match path {
+                "/token" => (200, json!({ "access_token": "a", "expires_in": 3600 })),
+                "/g/profile" => (200, json!({ "emailAddress": "me@gmail.example", "historyId": changes.len().to_string() })),
+                "/g/labels" => (200, json!({ "labels": [{ "id": "INBOX", "name": "INBOX", "type": "system" }, { "id": "Label_1", "name": "Bills", "type": "user" }] })),
+                "/p/connections" => (200, json!({})),
+                "/g/history" => {
+                    assert_eq!(q("fields").contains("messagesAdded/message/id"), q("maxResults") == "500");
+                    let since: usize = q("startHistoryId").parse().unwrap();
+                    if since > changes.len() {
+                        return (404, json!({}));
+                    }
+                    let from = q("pageToken").parse().unwrap_or(since);
+                    let to = (from + 3).min(changes.len());
+                    let mut answer = json!({ "historyId": changes.len().to_string(), "history": changes[from..to].iter().map(|(kind, id)| json!({ *kind: [{ "message": { "id": id } }] })).collect::<Vec<_>>() });
+                    if to < changes.len() {
+                        answer["nextPageToken"] = json!(to.to_string());
+                    }
+                    (200, answer)
+                }
+                "/g/messages" if !q("labelIds").is_empty() => list(&|m| m.2.contains(&q("labelIds").as_str())),
+                "/g/messages" if search == "in:sent" => list(&|m| m.2.contains(&"SENT")),
+                // She wrote to c, but only later.
+                "/g/messages" if search.starts_with("in:sent") => list(&|m| m.2.contains(&"SENT") && search.contains("to:c@x.example")),
+                "/g/messages" => list(&|m| {
+                    let has = |label| m.2.contains(&label);
+                    !discarded(m) && !has("SENT") && !has("DRAFT") && (!search.contains("is:unread") || has("UNREAD")) && (!search.contains("is:starred") || has("STARRED"))
+                        && (!search.contains("in:inbox") || has("INBOX")) && (!search.contains("has:userlabels") || has("Label_1"))
+                }),
+                _ => {
+                    let id = path.rsplit('/').next().unwrap();
+                    let Some((i, (_, from, labels))) = all.iter().enumerate().find(|(_, m)| m.0 == id) else { return (404, json!({})) };
+                    (200, json!({ "id": id, "snippet": "Hi", "internalDate": (start - Days::hours(i as i64)).timestamp_millis().to_string(), "labelIds": labels,
+                        "payload": { "mimeType": "text/plain", "headers": [{ "name": "From", "value": from }, { "name": "Subject", "value": "Hello" }, { "name": "To", "value": "c@x.example" }] } }))
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn an_update_finds_what_a_whole_check_would() {
+        let mail = |id: &str, from: &str, labels: &[&'static str]| (id.to_string(), from.to_string(), labels.to_vec());
+        let all = Arc::new(Mutex::new((vec![
+            mail("a1", "a@x.example", &["INBOX", "UNREAD"]), mail("a2", "a@x.example", &["INBOX", "UNREAD"]), mail("a3", "b@x.example", &["INBOX", "Label_1"]),
+            mail("a4", "b@x.example", &["INBOX"]), mail("a5", "c@x.example", &["INBOX", "UNREAD"]), mail("a6", "d@x.example", &["SPAM", "UNREAD"]), mail("gone", "d@x.example", &["INBOX"]),
+        ], vec![("messagesAdded", "a1".to_string())])));
+        let (endpoints, log) = changing_google(&all, Utc::now());
+        let path = temp("update");
+        let mut tries = 0;
+        // Without a cache in common, so that both really find it.
+        let connect = || {
+            tries += 1;
+            let endpoints = Endpoints { token: endpoints.token.clone(), gmail: endpoints.gmail.clone(), people: endpoints.people.clone() };
+            Box::new(connect(endpoints, &path.with_file_name(format!("update-{tries}.json")))) as Box<dyn Updates>
+        };
+        let asked_from = std::cell::Cell::new(0);
+        let (checked, saved) = crate::update::tests::updated_like_new("update-gmail", Provider::Gmail, "me@gmail.example", connect, || {
+            let (all, changes) = &mut *all.lock().unwrap();
+            let mut label = |id: &str, labels: &[&'static str]| all.iter_mut().find(|m| m.0 == id).unwrap().2 = labels.to_vec();
+            label("a1", &["INBOX", "STARRED"]);
+            label("a2", &["TRASH", "UNREAD"]);
+            label("a4", &["Label_1"]);
+            label("a6", &["INBOX", "UNREAD"]);
+            all.iter_mut().find(|m| m.0 == "gone").unwrap().0 = "s1".into();
+            all.iter_mut().find(|m| m.0 == "s1").unwrap().2 = vec!["SENT"];
+            all.extend([mail("n1", "e@x.example", &["INBOX", "UNREAD"]), mail("d1", "me@gmail.example", &["DRAFT"])]);
+            changes.extend([("labelsRemoved", "a1"), ("labelsAdded", "a2"), ("labelsAdded", "a4"), ("labelsRemoved", "a6"), ("messagesDeleted", "gone"), ("messagesAdded", "s1"), ("messagesAdded", "n1"), ("messagesAdded", "d1")].map(|(kind, id)| (kind, id.to_string())));
+            asked_from.set(log.lock().unwrap().len());
+        });
+        assert_eq!((checked.new, checked.cursor.as_deref()), (vec!["n1".to_string()], Some("9")));
+        assert!(saved.people.written_to.contains("c@x.example"), "a no from before is asked again after new mail in Sent");
+        let log = log.lock().unwrap();
+        let searched = log[asked_from.get()..].iter().take_while(|l| !l.starts_with("GET /g/profile")).filter(|l| l.contains("-in:sent")).count();
+        assert_eq!(searched, 0, "an update lists nothing");
+        assert!(log.iter().all(|l| l.starts_with("GET ") || l.starts_with("POST /token")));
+    }
+
+    #[test]
+    fn a_place_in_the_history_that_google_forgot_needs_a_whole_check() {
+        let mut client = connect(changing_google(&Default::default(), Utc::now()).0, &temp("forgot"));
+        assert_eq!(client.changes(&mut Mailbox::default(), "7", 10, Reach::Near, &|_, _, _| {}).unwrap(), None);
+        assert!(client.has_news("7").unwrap() && !client.has_news("0").unwrap());
     }
 }

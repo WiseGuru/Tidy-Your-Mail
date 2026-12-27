@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod ai;
 mod always;
 pub mod analyze;
+pub mod arrivals;
 mod automated;
 pub mod bad_sites;
 mod carddav;
@@ -39,7 +40,9 @@ pub mod sample;
 pub mod site_checks;
 pub mod source;
 pub mod themes;
+pub mod update;
 pub mod urlscan;
+pub mod waiting;
 mod web;
 
 use ai::reading::Note;
@@ -214,9 +217,36 @@ pub struct Mailbox {
     pub total: usize,
     /// Things the person should know about how complete this scan was.
     pub notices: Vec<String>,
+    /// The same about texts, pictures and lists of scam sites. Each update replaces them,
+    /// while `notices` stay until the next whole check.
+    #[serde(default)]
+    pub text_notices: Vec<String>,
     /// The person's own folders. Empty if the last check was before the app looked at them.
     #[serde(default)]
     pub folders: Vec<KnownFolder>,
+}
+
+impl Mailbox {
+    /// Puts the messages that `found` has in place of those that `changed` names. One that
+    /// isn't in `found` is gone from here. Counts them in `total`.
+    pub(crate) fn replace(&mut self, changed: impl Fn(&str) -> bool, mut found: HashMap<String, Message>) {
+        let kept = |m: &Message| usize::from(!m.trashed && !m.spam);
+        let mut total = self.total;
+        self.messages.retain_mut(|m| {
+            if !changed(&m.id) {
+                return true;
+            }
+            total = total.saturating_sub(kept(m));
+            let Some(new) = found.remove(&m.id) else { return false };
+            total += kept(&new);
+            // A text never changes, so what was found in it still holds.
+            *m = Message { body: m.body.take(), ..new };
+            true
+        });
+        total += found.values().map(kept).sum::<usize>();
+        self.messages.extend(found.into_values());
+        self.total = total;
+    }
 }
 
 /// One of the person's own folders. Those for a year or a month count as the folder they are in.

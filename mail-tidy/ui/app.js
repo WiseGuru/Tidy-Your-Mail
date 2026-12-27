@@ -12,6 +12,9 @@ let view = "read";
 let checking = null;
 /* Why each account's last check failed, by account id. */
 const problems = new Map();
+/* How receiving mail goes, by account id: `receiving`, and the `problem` if it has gone on for a while. */
+const arriving = new Map();
+const isReceiving = (account) => Boolean(arriving.get(account.id)?.receiving);
 /* Accounts whose sign-in could change mail. */
 const canChangeMail = new Set();
 
@@ -1481,6 +1484,7 @@ function headerText() {
   const checked = report.accounts.filter((a) => a.checked_at);
   if (!checked.length) return `${name}, not checked yet`;
   const messages = plural(checked.reduce((n, a) => n + a.scanned, 0), "message");
+  if (report.accounts.every(isReceiving)) return `${name}, ${messages}, receiving new mail`;
   // With several, the oldest, so that nothing looks newer than it is.
   const oldest = checked.map((a) => a.checked_at).reduce((a, b) => (new Date(a) < new Date(b) ? a : b));
   return `${name}, ${messages}, last checked ${moment(oldest)}`;
@@ -1496,6 +1500,7 @@ function notices() {
       if (problems.has(a.id)) return [note(about(a, `Mail wasn't checked. ${problems.get(a.id)}${shown}`), true)];
       return a.checked_at || checking ? [] : [note(about(a, "Not checked yet. Click Check mail again."))];
     }),
+    ...report.accounts.filter((a) => arriving.get(a.id)?.problem && !problems.has(a.id)).map((a) => note(about(a, `New mail isn't coming in by itself. ${arriving.get(a.id).problem}`), true)),
     ...report.accounts.filter((a) => canChangeMail.has(a.id)).map((a) => note(about(a,
       "Fastmail says the token for reading can also change mail. The app won't use it for that, but a read-only token is safer. Create a read-only one, choose Sign in again in Settings, then remove the old one in Fastmail."), true)),
     ...(aiProblem ? [note(`The AI couldn't finish. ${aiProblem}`, true)] : []),
@@ -1608,6 +1613,43 @@ async function check(accounts) {
   checking = null;
   await refresh();
   readWithAi();
+  receiveMail();
+}
+
+/* From now on the app hears of new mail by itself. Asked for after each check, because an account
+   whose sign-in was refused stops until then. */
+async function receiveMail() {
+  if (!isConnected()) return;
+  let all = {};
+  try { all = await invoke("receive_mail"); } catch (e) { return toast(String(e)); }
+  Object.entries(all).forEach(([id, status]) => arriving.set(id, status));
+  renderFrame();
+}
+
+/* Mail came in, or changed somewhere else. The page waits while the person is in the middle of
+   something, so that nothing moves away under a click. */
+let changesWait = false;
+let changesTimer = 0;
+let lastMove = 0;
+/* It came while the window was closed, and the AI may not have read it. */
+let aiWaits = false;
+const STILL_FOR = 1500;
+function isInTheMiddle() {
+  const { activeElement: at } = document;
+  return Boolean(document.querySelector("dialog[open]")) || ($("view").contains(at) && at.matches("input, textarea, select")) || unsaved.size > 0 || Boolean(checking) || Date.now() - lastMove < STILL_FOR;
+}
+async function showNewMail() {
+  clearTimeout(changesTimer);
+  if (!changesWait) return;
+  if (isInTheMiddle()) { changesTimer = setTimeout(showNewMail, STILL_FOR); return; }
+  changesWait = false;
+  await refresh();
+}
+$("view").addEventListener("pointermove", () => { lastMove = Date.now(); });
+function windowShown() {
+  if (!isConnected()) return;
+  showNewMail();
+  if (aiWaits) { aiWaits = false; readWithAi(true); }
 }
 
 /* How far the AI is with reading, or null. */
@@ -1619,8 +1661,9 @@ let aiProblem = "";
 /* A model is being set up, and mail was to be read meanwhile. Only one model runs at a time. */
 let settingUpAi = false;
 let readAfterSetup = false;
-async function readWithAi() {
-  if (!isConnected()) return;
+/* `byItself` when mail came in: then the page is drawn again only once that disturbs nothing. */
+async function readWithAi(byItself = false) {
+  if (!isConnected() || (byItself && ai?.choice.kind === "off")) return;
   if (settingUpAi) { readAfterSetup = true; return; }
   if (aiReading) { aiAgain = true; return; }
   do {
@@ -1629,7 +1672,7 @@ async function readWithAi() {
     aiProblem = "";
     try { await invoke("read_with_ai"); } catch (e) { aiProblem = String(e); }
     aiReading = null;
-    await refresh();
+    if (byItself) { changesWait = true; await showNewMail(); } else await refresh();
     showAiUsage();
   } while (aiAgain);
 }
@@ -1799,7 +1842,7 @@ function accountSettings(account) {
   signIn.disabled = disconnect.first.disabled = Boolean(checking);
   return el("div", { class: "setting", role: "group", "aria-label": account.address },
     el("p", { class: "subject" }, account.address),
-    el("p", { class: "addr" }, `${mailName(account)}, ${account.checked_at ? `last checked ${moment(account.checked_at)}` : "not checked yet"}`),
+    el("p", { class: "addr" }, `${mailName(account)}, ${isReceiving(account) ? "receiving new mail" : account.checked_at ? `last checked ${moment(account.checked_at)}` : "not checked yet"}`),
     problems.has(account.id) ? el("p", { class: "error" }, problems.get(account.id)) : null,
     el("label", { class: "field", for: limit.id }, "How much mail to read"), limit,
     el("p", {}, account.changes ? `The app may file mail and mark it as read. ${plural(account.topics.length, "folder")} chosen for filing.`
@@ -1814,6 +1857,7 @@ async function disconnectAccount(account) {
   // Choices hold senders' addresses, so they go too.
   forgetSaved((key) => key === choicesKey(account) || key === `limit:${account.id}` || (wasLast && (key === "limit" || key.startsWith("choices:"))));
   problems.delete(account.id);
+  arriving.delete(account.id);
   canChangeMail.delete(account.id);
   secrets.finds = secrets.finds.filter((f) => f.account !== account.id);
   secrets.revealed.clear();
@@ -2689,8 +2733,22 @@ $("text-size").addEventListener("input", () => {
   try { localStorage.setItem("text-size", $("text-size").value); showTextSize(); say(""); } catch { say("Couldn't save that choice."); }
   showTextSizeChoice();
 });
+async function showBackground() {
+  const boxes = [$("keeps-running"), $("notifies")];
+  boxes.forEach((box) => { box.disabled = true; });
+  try {
+    const { keeps_running: keepsRunning, notifies } = await invoke("background_choices");
+    [boxes[0].checked, boxes[1].checked] = [keepsRunning, notifies];
+    boxes.forEach((box) => { box.disabled = false; });
+  } catch (e) { if (tauri) say(String(e)); }
+}
+["keeps-running", "notifies"].forEach((id) => $(id).addEventListener("change", async () => {
+  try { await invoke("save_background_choices", { keepsRunning: $("keeps-running").checked, notifies: $("notifies").checked }); say(""); }
+  catch (e) { say(String(e)); showBackground(); }
+}));
 $("open-settings").addEventListener("click", () => {
   say("");
+  showBackground();
   showSettings();
   showKeyState();
   showAiState();
@@ -2702,6 +2760,7 @@ $("settings-dialog").addEventListener("close", () => { $("new-key").value = ""; 
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 /* Mail put off until today comes back when the person does. */
 window.addEventListener("focus", () => {
+  windowShown();
   if (isConnected() && report[ASIDE].some(({ set_aside: { until } }) => until && new Date(until) <= new Date())) refresh();
 });
 
@@ -2712,13 +2771,34 @@ window.addEventListener("focus", () => {
     Object.assign(checking, payload);
     showProgress();
   });
+  await tauri.event.listen("receiving", ({ payload: { account, ...status } }) => {
+    arriving.set(account, status);
+    // It was reached just now, so an earlier failure is over.
+    if (status.receiving) problems.delete(account);
+    if (!report) return;
+    if (view === "alerts" && hasResults() && !document.querySelector("dialog[open]")) render(); else renderFrame();
+  });
+  await tauri.event.listen("mail-changed", ({ payload: shown }) => {
+    changesWait = true;
+    showNewMail();
+    if (shown) readWithAi(true); else aiWaits = true;
+  });
+  await tauri.event.listen("window-shown", windowShown);
+  await tauri.event.listen("check-mail", () => { if (isConnected()) check(report.accounts); });
+  await tauri.event.listen("contacts-forgotten", () => {
+    if (!isConnected()) return;
+    Object.assign(secrets, { checked: false, contacts: 0, finds: [], problems: [], working: "", removed: 0 });
+    secrets.revealed.clear();
+    ["contacts-dialog", "edit-dialog", "review-dialog", "vault-dialog"].forEach((id) => $(id).close());
+    render();
+  });
   await tauri.event.listen("ai-progress", ({ payload }) => {
     if (!aiReading) return;
     // It can take a while, so what is ready is shown now and then.
     const isTime = payload.done && payload.done % 10 === 0 && payload.done !== aiReading.done;
     Object.assign(aiReading, payload);
     showProgress();
-    if (isTime && !checking) refresh();
+    if (isTime && !checking && !isInTheMiddle()) refresh();
   });
   for (const [event, kind, doing] of [["folder-progress", "folders", "Choosing folders"], ["topic-progress", "topics", "Sorting senders"]]) {
     await tauri.event.listen(event, ({ payload }) => {

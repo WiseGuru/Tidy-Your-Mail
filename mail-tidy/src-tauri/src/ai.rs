@@ -3,7 +3,7 @@
 //! whether there is a key.
 
 use crate::accounts::{self, SignIn};
-use crate::{background, store, Listed, NOT_LISTED};
+use crate::{background, live, store, Listed, NOT_LISTED};
 use chrono::{DateTime, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::client::server_address;
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -39,11 +40,16 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Reading what just arrived takes a moment, so that is waited for.
     fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
-        let guard = match self.busy.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err("The AI is already reading.".into()),
+        let until = Instant::now() + Duration::from_secs(20);
+        let guard = loop {
+            match self.busy.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                Err(TryLockError::WouldBlock) => return Err("The AI is already reading.".into()),
+            }
         };
         self.stop.store(false, Ordering::SeqCst);
         Ok(guard)
@@ -444,47 +450,65 @@ pub async fn sort_senders(app: AppHandle, account: String) -> Result<usize, Stri
 #[tauri::command]
 pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
     background(move || {
-        let reader = app.state::<Reader>();
-        let _guard = reader.start()?;
-        let store = store(&app)?;
-        let settings = store.ai_settings()?;
-        if settings.choice == Choice::Off {
-            return Ok(());
-        }
-        let now = Utc::now();
-        let mut waiting = Vec::new();
-        for account in store.list()? {
-            let new = Waiting::find(&store, &account, &settings.choice, now)?;
-            if !new.is_empty() {
-                waiting.push((account, new));
-            }
-        }
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        let progress = |done, of| {
-            let _ = app.emit("ai-progress", Progress { done, of });
-        };
-        progress(0, 0);
-        let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(()) };
-        let stopped = || reader.stopped();
-        // Only earlier scans are looked up. A new one needs the person's yes, in `check_site`.
-        let scans = accounts::urlscan_key()?.map(|key| urlscan::Client::new(&key)).transpose()?;
-        let look_up = scans.as_ref().map(|s| s as &dyn LookUp);
-        let watch = Watch { progress: &progress, cancelled: &stopped };
-        // One account's sign-in failing doesn't stop the others.
-        let mut problems: Vec<String> = Vec::new();
-        for (account, new) in waiting {
-            let result = mail(&store, &account).and_then(|mut mail| new.read(&store, &model, &mut mail, look_up, now, &watch));
-            if let Err(why) = result {
-                if !problems.contains(&why) {
-                    problems.push(why);
-                }
-            }
-        }
-        if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
+        let done = read_new(&app);
+        // It may have found something important in what just arrived.
+        live::tell(&app);
+        done
     })
     .await
+}
+
+/// The same while no window is open, for a model that isn't a file on this computer. Opening
+/// one of those for each message would keep the computer busy, so they wait for the window.
+pub fn read_unseen(app: &AppHandle) -> Result<(), String> {
+    if matches!(store(app)?.ai_settings()?.choice, Choice::Off | Choice::File { .. }) {
+        return Ok(());
+    }
+    let done = read_new(app);
+    live::tell(app);
+    done
+}
+
+fn read_new(app: &AppHandle) -> Result<(), String> {
+    let reader = app.state::<Reader>();
+    let _guard = reader.start()?;
+    let store = store(app)?;
+    let settings = store.ai_settings()?;
+    if settings.choice == Choice::Off {
+        return Ok(());
+    }
+    let now = Utc::now();
+    let mut waiting = Vec::new();
+    for account in store.list()? {
+        let new = Waiting::find(&store, &account, &settings.choice, now)?;
+        if !new.is_empty() {
+            waiting.push((account, new));
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let progress = |done, of| {
+        let _ = app.emit("ai-progress", Progress { done, of });
+    };
+    progress(0, 0);
+    let Some(model) = open(app, &store, &settings, &reader, now)? else { return Ok(()) };
+    let stopped = || reader.stopped();
+    // Only earlier scans are looked up. A new one needs the person's yes, in `check_site`.
+    let scans = accounts::urlscan_key()?.map(|key| urlscan::Client::new(&key)).transpose()?;
+    let look_up = scans.as_ref().map(|s| s as &dyn LookUp);
+    let watch = Watch { progress: &progress, cancelled: &stopped };
+    // One account's sign-in failing doesn't stop the others.
+    let mut problems: Vec<String> = Vec::new();
+    for (account, new) in waiting {
+        let result = mail(&store, &account).and_then(|mut mail| new.read(&store, &model, &mut mail, look_up, now, &watch));
+        if let Err(why) = result {
+            if !problems.contains(&why) {
+                problems.push(why);
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
 }
 
 #[tauri::command]

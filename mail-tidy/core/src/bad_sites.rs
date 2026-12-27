@@ -87,7 +87,7 @@ impl Lists {
             let names = names(m);
             m.listed_site = found.iter().filter(|(_, sites)| names.iter().any(|n| sites.contains(n.as_str()))).map(|(says, _)| *says).max();
         }
-        mailbox.notices.extend(self.notices.iter().cloned());
+        mailbox.text_notices.extend(self.notices.iter().cloned());
     }
 
     #[cfg(feature = "phone")]
