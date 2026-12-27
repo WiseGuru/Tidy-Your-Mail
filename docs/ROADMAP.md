@@ -147,7 +147,7 @@ Also scan the Spam folder and list messages that look genuine, so the person can
 **Built.** The rules are in the [README](../mail-tidy/README.md#how-it-decides). **Left to do:** see on a real account whether it finds real mail, and nothing else.
 
 - **A matching address isn't proof.** From can be forged, and Spam is where forgeries land, so only a passed sender check counts, and one sign from [FR-3](#fr-3-flag-possible-phishing) rules a message out.
-- **A sensitive topic isn't evidence**, since scams are written to look like bills and account alerts.
+- **A sensitive topic isn't evidence**, since scams are written to look like bills and account alerts. It only narrows: list mail from a sender the person doesn't know needs one on top of the evidence, because on a real account nearly everything listed was genuine advertising.
 - **Spam stays out of everything else** through its own mark on `Message`, so it can't change the reading list, delete groups, rules, counts or habits.
 - **A sender without a DMARC record can still pass**, if the message carries a valid signature from the domain in its From address. That is the same proof.
 
@@ -469,7 +469,7 @@ The owner decided on 2026-12-25:
 Why it works as it does:
 
 - **Services come last.** Before "Not sure", they would push down mail from a person the app doesn't know yet.
-- **For contacts and people written to, only a role address makes a service.** How often someone writes, or that they write through a mailing list, says nothing about whether they are a person. A company in the contacts with an unusual address therefore stays among people. To fix one, add its role word to `OFFICE_ROLES` in `automated.rs`, never its name.
+- **For contacts and people written to, only a role address makes a service.** How often someone writes, or that they write through a mailing list, says nothing about whether they are a person. A company in the contacts with an unusual address therefore stays among people, unless it only sends list mail that the person usually deletes and never answered: what the person does with the mail does say something. To fix another, add its role word to `OFFICE_ROLES` in `automated.rs`, never its name.
 - **`OFFICE_ROLES` is apart from `ROLES`**, because `ROLES` also decides what may be suggested for deletion.
 - **An alert's wording earns it nothing.** Scammers write exactly these alerts, so the sender decides whether one goes under "Act soon". A known company's alert that isn't confirmed goes under "Not sure", not to the bottom with services.
 - **"Needs you" changes a message's place and nothing else**, because the AI can be talked into it. A message from a stranger stays yellow there, and one with an AI caution or a malicious site isn't moved. It is done in the window, so the lists that the rules make stay as they are.

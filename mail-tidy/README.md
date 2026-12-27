@@ -258,6 +258,7 @@ Mail from personal providers such as gmail.com never counts unless it is marked.
 **Services you use.** Notices from companies and other organizations, kept apart so that they don't crowd out mail from people. A message is here if it comes from one of these:
 
 - Someone you know, if the address is a role such as `billing@`, `support@` or `noreply@`. That includes addresses in your contacts. A sender you only marked as known also counts if its mail looks like mailing list mail.
+- A newsletter in your contacts that you usually delete, if it only ever sends mailing list mail and you never wrote to it, answered it or marked it as known. Addresses at personal providers such as gmail.com stay with your contacts.
 - A sender you have a history with: three or more confirmed messages from that company that you opened and kept, the oldest at least 30 days old. The message itself must be confirmed and show no sign of a scam.
 
 A person who writes from their own address at such a company isn't a service.
@@ -327,7 +328,7 @@ Signs aren't proof, and a message without any isn't proven safe.
 
 Mail from government addresses, mail that mentions something like a bill or an appointment, and possible scams are never listed here.
 
-**Found in Spam.** A message is listed only if the mail service confirmed the sender's address, the app has read its text and found no sign of a scam, and you know the sender or have kept more of their mail than you deleted. An important-sounding subject doesn't count, because scams have those too.
+**Found in Spam.** A message is listed only if the mail service confirmed the sender's address, the app has read its text and found no sign of a scam, and you know the sender or have kept more of their mail than you deleted. Mailing list mail from a sender you don't know must also be about something that may matter, by the same rule as under "Not sure", so sales and newsletters stay in Spam. An important-sounding subject is never enough by itself, because scams have those too.
 
 ## Things that must stay true
 
