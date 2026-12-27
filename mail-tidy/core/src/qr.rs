@@ -116,6 +116,11 @@ fn sites(bytes: &[u8]) -> Option<Vec<String>> {
     catch_unwind(AssertUnwindSafe(|| Some(codes(&decode(bytes)?)?.iter().filter_map(|text| site(text)).collect()))).ok().flatten()
 }
 
+/// None if it can't be read as a picture, or is too large.
+pub(crate) fn decode_safely(bytes: &[u8]) -> Option<DynamicImage> {
+    catch_unwind(AssertUnwindSafe(|| decode(bytes))).ok().flatten()
+}
+
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     reader.format().filter(|f| matches!(f, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP))?;

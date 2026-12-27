@@ -11,6 +11,7 @@ use crate::custom_rules;
 use crate::phishing::FINDINGS_VERSION;
 use crate::filing;
 use crate::flags;
+use crate::link_scan;
 use crate::marks::Mark;
 use crate::moved;
 use crate::review;
@@ -111,7 +112,7 @@ impl Store {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, link_scan::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());

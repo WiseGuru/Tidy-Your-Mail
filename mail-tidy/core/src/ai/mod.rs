@@ -7,6 +7,8 @@ pub mod engine;
 pub mod folders;
 pub mod history;
 pub mod models;
+pub mod page;
+pub mod picture;
 pub mod prices;
 pub mod question;
 pub mod reading;

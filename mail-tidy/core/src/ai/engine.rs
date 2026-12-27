@@ -95,7 +95,8 @@ fn quiet(program: &OsStr) -> Command {
 
 impl Engine {
     /// Loads the model and waits until it can answer. `more` goes to the server as it is.
-    pub fn start(program: &Path, model: &Path, more: &[String], cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+    /// `eyes` is the file that lets the model see, if it has one.
+    pub fn start(program: &Path, model: &Path, eyes: Option<&Path>, more: &[String], cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         if !program.is_file() {
             return Err("This version of the app can't run a model file itself. Use your own server or a remote service.".into());
         }
@@ -113,6 +114,7 @@ impl Engine {
             .arg(model)
             .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--ctx-size", CONTEXT, "--parallel", "1"])
             .args(["--no-ui", "--no-slots", "--offline", "--reasoning", "off", "--no-chat-input-special"])
+            .args(eyes.into_iter().flat_map(|eyes| [OsStr::new("--mmproj"), eyes.as_os_str()]))
             .args(more)
             // Not an argument, because other programs can see those.
             .env("LLAMA_API_KEY", &key)

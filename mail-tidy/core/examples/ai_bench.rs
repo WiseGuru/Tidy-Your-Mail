@@ -200,7 +200,7 @@ fn run(o: &Options) -> Result<(), String> {
             let mut more: Vec<String> = o.device.iter().flat_map(|d| ["--device".to_string(), d.clone()]).collect();
             // Each needs as much room as the app gives its only one.
             more.extend(["--parallel".into(), o.at_once.to_string(), "--ctx-size".into(), (o.at_once * 12_288).to_string()]);
-            _engine.insert(Engine::start(&program, Path::new(name), &more, &|| false)?).client()?
+            _engine.insert(Engine::start(&program, Path::new(name), None, &more, &|| false)?).client()?
         }
         "fireworks" => Client::chat(FIREWORKS.parse().map_err(|_| "Bad address")?, Some(&key("FIREWORKS_API_KEY")?), name)?,
         "claude" => Client::claude(&key("ANTHROPIC_API_KEY")?, name)?,

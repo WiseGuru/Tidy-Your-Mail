@@ -4,7 +4,6 @@ use crate::analyze::normalized;
 use crate::filing::Destination;
 use crate::phishing::{domain_of, has_phone_number, registered, site_in, Auth};
 use crate::source::{Header, Source, CUT};
-use crate::urlscan::Finding;
 use crate::{clean_text, DateTime, Evidence, ReadItem, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -161,8 +160,8 @@ impl Question<'_> {
             "folders": folders,
             "facts_about_sender": facts(&self.item.sender),
         });
-        for site in self.item.site_checks.iter().filter(|c| c.finding == Finding::Malicious) {
-            data["harmful_sites_it_links_to"][&site.site] = json!("URLScan calls this site malicious");
+        for (site, why) in self.item.site_checks.iter().filter_map(|c| Some((&c.site, c.finding.for_model()?))) {
+            data["harmful_sites_it_links_to"][site] = json!(why);
         }
         for (name, value) in more {
             data[name] = value.clone();

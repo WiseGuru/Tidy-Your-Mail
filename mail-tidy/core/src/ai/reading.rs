@@ -4,6 +4,7 @@
 use super::question::{Category, Caution, Importance, Reading, INSTRUCTS_AI, PROMPT_VERSION};
 use crate::accounts::{Account, Store};
 use crate::filing::Destination;
+use crate::links::Address;
 use crate::source::Header;
 use crate::write_private;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ pub struct Read {
     /// The site the model thinks is worth a scan, if URLScan has none yet.
     #[serde(default)]
     pub check_next: Option<String>,
+    /// The link to that site, without its personal parts, if it may be scanned without asking.
+    #[serde(default)]
+    pub next_link: Option<Address>,
     /// It knew that a site the message links to is malicious.
     #[serde(default)]
     pub knew_malicious: bool,
@@ -32,7 +36,7 @@ pub struct Read {
 
 impl Read {
     pub fn new(reading: Option<Reading>, headers: Vec<Header>, model: &str) -> Self {
-        Read { reading, headers, check_next: None, knew_malicious: false, owner_said: None, model: model.into(), prompt: PROMPT_VERSION }
+        Read { reading, headers, check_next: None, next_link: None, knew_malicious: false, owner_said: None, model: model.into(), prompt: PROMPT_VERSION }
     }
     /// For the phone, which has no folders to suggest and checks no sites.
     pub fn note(&self) -> Option<Note> {

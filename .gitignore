@@ -36,6 +36,7 @@
 !/mail-tidy/bench/*.mjs
 !/mail-tidy/bench/cases/
 !/mail-tidy/bench/cases/final.jsonl
+!/mail-tidy/bench/cases/pages.jsonl
 !/mail-tidy/bench/cases/sites.jsonl
 !/mail-tidy/bench/cases/tune.jsonl
 
@@ -49,6 +50,7 @@
 !/mail-tidy/core/src/**/
 !/mail-tidy/core/src/**/*.rs
 !/mail-tidy/core/src/ai/prompt.txt
+!/mail-tidy/core/src/ai/page.txt
 !/mail-tidy/core/src/ai/sites.txt
 !/mail-tidy/core/src/ai/rules.txt
 !/mail-tidy/core/src/ai/folders.txt
@@ -136,6 +138,7 @@ filing.json
 flagged-mail.json
 gmail-*.json
 known-senders.json
+link-checks.json
 mailbox-*.json
 not-scam-*.json
 not-spam-*.json

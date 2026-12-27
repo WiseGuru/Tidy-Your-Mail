@@ -1079,6 +1079,7 @@ fn read_item(mailbox: &Mailbox, known: &Known, m: &Message, reason: Option<Strin
         linked: Vec::new(),
         check_next: None,
         site_checks: Vec::new(),
+        checks: Vec::new(),
         sender: evidence(mailbox, known, m, signs),
         // Whatever she said about the message, it may still try to instruct a model.
         aimed_at_ai: m.hidden_text || m.body.as_ref().is_some_and(|b| b.aimed_at_ai),

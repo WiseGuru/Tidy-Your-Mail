@@ -13,7 +13,7 @@ use crate::filing::{Filing, Topic};
 use crate::flags::Flag;
 use crate::marks::Mark;
 use crate::phishing::MAX_SITES;
-use crate::site_checks::{any_malicious, SiteChecks, MALICIOUS};
+use crate::site_checks::{any_warning, SiteCheck, SiteChecks};
 use crate::themes::{self, Themes};
 use crate::{sample, DeleteGroup, FolderIdea, KnownFolder, Mailbox, People, Provider, ReadItem, Report, RuleAction, RuleIdea};
 use chrono::{DateTime, Utc};
@@ -127,7 +127,7 @@ fn for_window(item: ReadItem, account: &AccountReport, filing: &Filing, found: &
     let read = item.id.as_ref().filter(|_| item.can_set_aside).and_then(|id| found.readings.get(id));
     let reading = read.and_then(|r| r.reading.as_ref());
     let site_checks = item.id.as_ref().and_then(|id| found.sites.get(id).cloned()).unwrap_or_default();
-    let malicious = any_malicious(&site_checks);
+    let malicious = any_warning(&site_checks);
     let mut sites = item.sites;
     // The rules offer a check only where they have doubts of their own.
     let doubted: Vec<&String> = if reading.is_some_and(|r| r.caution.is_some()) { item.linked.iter().take(MAX_SITES).collect() } else { Vec::new() };
@@ -141,9 +141,10 @@ fn for_window(item: ReadItem, account: &AccountReport, filing: &Filing, found: &
         account: account.id.clone(),
         can_file,
         ai: reading.map(|r| Note::new(r, &destinations, malicious)),
-        reasons: item.reasons.into_iter().chain(malicious.then(|| MALICIOUS.to_string())).collect(),
+        reasons: item.reasons.into_iter().chain(site_checks.iter().filter_map(|c| c.finding.reason())).collect(),
         check_next: suggested.cloned(),
         sites,
+        checks: site_checks.iter().map(SiteCheck::shown).collect(),
         site_checks,
         destinations,
         last_topic: filing.last_topic(&item.from_email).filter(|_| can_file),

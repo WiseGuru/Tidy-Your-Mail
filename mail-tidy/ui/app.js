@@ -244,48 +244,52 @@ const flaggedSenders = (title, lede, kind) =>
   removableList(title, lede, Object.keys(report.flagged_senders).filter((email) => report.flagged_senders[email].kind === kind),
     (email, done) => changeFlag("unflag_sender", { email }, done), (email) => report.flagged_senders[email].note || "");
 
-/* What URLScan said about each site of a message since the app opened, and how to show
-   it on the page. What it said before comes with the message. */
-const siteChecks = new Map();
-const showSiteCheck = new Map();
-const FINDINGS = {
-  malicious: "URLScan calls this site malicious. Don't use it.",
-  nothing: "URLScan found nothing wrong. That doesn't mean it's safe.",
-};
+/* The checks of links that are going on or went wrong, and how to show them on the page.
+   What a check found comes with the message. */
+const linkChecks = new Map();
+const showLinkCheck = new Map();
 
 function siteCheck(item, site) {
   const key = `${item.account} ${item.id} ${site}`;
-  const button = el("button", { onclick: () => askToCheck(site, run) }, `Check ${site}`);
+  const found = item.checks.find((c) => c.site === site);
+  const isWarning = found?.level === "warning";
+  const button = el("button", { onclick: () => askToCheck(item, site, false, run) }, found ? `Check ${site} again` : `Check the link to ${site}`);
+  const whole = el("button", { onclick: () => askToCheck(item, site, true, run) }, "Scan the whole link");
   const status = el("p", { role: "status" });
-  const remove = el("button", { onclick: async () => {
+  const openScan = (said) => async () => {
     try {
       await invoke("open_scan", { account: item.account, id: item.id, site });
-      status.textContent = "The scan is open in your browser. Click Report there and ask URLScan to remove it. This app can't remove it for you.";
+      if (said) status.textContent = said;
     } catch (e) { toast(String(e)); }
-  } }, "Not phishing, remove scan");
+  };
+  const full = el("button", { class: "quiet", onclick: openScan("") }, "Full report (technical)");
+  const remove = el("button", { class: "quiet", onclick: openScan("The scan is open in your browser. Click Report there and ask URLScan to remove it. This app can't remove it for you.") }, "Not phishing, remove scan");
   const show = () => {
-    const { checking, finding, problem, own_scan: ownScan } = siteChecks.get(key) || { finding: item.site_checks.find((c) => c.site === site)?.finding };
-    button.disabled = Boolean(checking);
-    remove.hidden = !ownScan;
-    status.className = finding === "malicious" ? "error" : "";
-    status.textContent = checking ? "Checking. This can take a minute or two." : problem || FINDINGS[finding] || (item.check_next === site ? "The AI thinks a check of this site would help." : "");
+    const { checking, problem } = linkChecks.get(key) || {};
+    button.disabled = whole.disabled = Boolean(checking);
+    button.hidden = isWarning;
+    whole.hidden = !found?.can_scan_whole;
+    full.hidden = !found?.has_report;
+    remove.hidden = !found?.own_scan;
+    status.className = checking || problem ? "" : { warning: "error", caution: "caution" }[found?.level] || "";
+    status.textContent = checking ? "Checking. This can take a minute or two." : problem || found?.text || (item.check_next === site ? "The AI thinks a check of this link would help." : "");
   };
   // The page may be drawn again meanwhile, so the newest copy is the one to update.
-  const showNewest = () => showSiteCheck.get(key)();
-  async function run() {
-    siteChecks.set(key, { checking: true });
+  const showNewest = () => showLinkCheck.get(key)?.();
+  async function run(address) {
+    linkChecks.set(key, { checking: true });
     showNewest();
-    try { siteChecks.set(key, await invoke("check_site", { account: item.account, id: item.id, site })); }
-    catch (e) { siteChecks.set(key, { problem: String(e) }); }
-    showNewest();
-    if (siteChecks.get(key).finding !== "malicious") return;
-    // The message now has a warning, and the AI can take it into account.
+    try {
+      await invoke("check_link", { account: item.account, id: item.id, site, address });
+      linkChecks.delete(key);
+    } catch (e) { linkChecks.set(key, { problem: String(e) }); }
     await refresh();
+    // If the message now has a warning, the AI can take it into account.
     readWithAi();
   }
-  showSiteCheck.set(key, show);
+  showLinkCheck.set(key, show);
   show();
-  return el("div", { class: "site" }, el("div", { class: "choose" }, button, remove), status);
+  return el("div", { class: "site" }, status, el("div", { class: "choose" }, button, whole, full, remove));
 }
 
 function samples(list) {
@@ -442,7 +446,7 @@ const NEEDS_YOU = "needs";
 const ALWAYS = "always";
 /* The same for mail that matches a rule of the person's own. */
 const BY_RULE = "rule";
-const inDoubt = (item) => item.ai?.cautions.length > 0 || item.site_checks.some((c) => c.finding === "malicious");
+const inDoubt = (item) => item.ai?.cautions.length > 0 || item.checks.some((c) => c.level !== "plain");
 const groupOf = (item, kind) => {
   if (kind !== "contact" && item.ai?.importance === "act" && !inDoubt(item)) return NEEDS_YOU;
   return item.always && ["check", "service"].includes(kind) ? (item.rule ? BY_RULE : ALWAYS) : kind;
@@ -1381,6 +1385,7 @@ function notices() {
     ...report.accounts.filter((a) => canChangeMail.has(a.id)).map((a) => note(about(a,
       "Fastmail says the token for reading can also change mail. The app won't use it for that, but a read-only token is safer. Create a read-only one, choose Sign in again in Settings, then remove the old one in Fastmail."), true)),
     ...(aiProblem ? [note(`The AI couldn't finish. ${aiProblem}`, true)] : []),
+    ...(linkProblem ? [note(`Some links weren't checked. ${linkProblem}`, true)] : []),
     ...report.notices.map((text) => note(text)),
     ...report.accounts.flatMap((a) => a.notices.map((text) => note(about(a, text)))),
   ].sort((a, b) => b.warn - a.warn);
@@ -1445,14 +1450,14 @@ function showProgress() {
   if (!checking && !reading) { hidingProgress = setTimeout(() => { $("progress").hidden = true; }, 500); return; }
 
   const { done, of } = checking || reading;
-  const label = checking ? checking.label : of ? "AI reading" : "Starting the AI";
+  const label = checking ? checking.label : reading.links ? "Checking links" : of ? "AI reading" : "Starting the AI";
   $("progress-text").textContent = of ? `${label}, ${done.toLocaleString()} of ${of.toLocaleString()}` : label;
   $("progress-account").textContent = checking && hasSeveral() ? checking.address : "";
   const bar = $("progress-bar");
   bar.setAttribute("aria-label", label);
   if (of) { bar.max = of; bar.value = done; } else bar.removeAttribute("value");
   $("progress-stop").disabled = Boolean(reading?.stopping);
-  $("progress-stop").textContent = reading?.stopping ? "Stopping…" : "Stop reading";
+  $("progress-stop").textContent = reading?.stopping ? "Stopping…" : reading?.links ? "Stop checking" : "Stop reading";
   $("progress").hidden = false;
   if (checking && !hasResults()) {
     $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, "Checking your mail"), el("p", { class: "lede" }, "The first time takes longest.")));
@@ -1495,8 +1500,9 @@ async function check(accounts) {
 let aiReading = null;
 /* It was asked to read again while it still was. */
 let aiAgain = false;
-/* Why it had to stop, for the Alerts page. */
+/* Why it had to stop, for the Alerts page, and the same for checking links. */
 let aiProblem = "";
+let linkProblem = "";
 /* A model is being set up, and mail was to be read meanwhile. Only one model runs at a time. */
 let settingUpAi = false;
 let readAfterSetup = false;
@@ -1509,10 +1515,19 @@ async function readWithAi() {
     aiReading = { done: 0, of: 0, stopping: false };
     aiProblem = "";
     try { await invoke("read_with_ai"); } catch (e) { aiProblem = String(e); }
+    const { stopping } = aiReading;
+    // It then reads mail with a new warning again.
+    if (!stopping && await scanLinks() && !aiReading.stopping) aiAgain = true;
     aiReading = null;
     await refresh();
     showAiUsage();
   } while (aiAgain);
+}
+/* Looks at the links of doubtful mail, if the person turned that on. True if one is a warning. */
+async function scanLinks() {
+  Object.assign(aiReading, { done: 0, of: 0 });
+  linkProblem = "";
+  try { return await invoke("scan_links"); } catch (e) { linkProblem = String(e); return false; }
 }
 function stopAi() {
   aiAgain = false;
@@ -1536,17 +1551,26 @@ async function start() {
   }
 }
 
-/* Asks before every check, because it tells another service about the site. */
+/* Shows the exact address before a check that the person starts, because another service learns it. */
 let checkAgreed = null;
-async function askToCheck(site, run) {
-  let hasKey;
-  try { hasKey = await invoke("has_urlscan_key"); } catch (e) { return toast(String(e)); }
-  $("check-address").textContent = `https://${site}/`;
-  $("check-key").hidden = hasKey;
+async function askToCheck(item, site, whole, run) {
+  let state, link;
+  try {
+    state = await invoke("link_state");
+    link = await invoke("link_to_check", { account: item.account, id: item.id, site, whole });
+  } catch (e) { return toast(String(e)); }
+  $("check-address").textContent = link.url;
+  $("check-cut").textContent = whole
+    ? "This is the whole link, with the part that can stand for you. Opening it can tell the sender that your address is in use, unsubscribe you or approve something. Only do this for a message you didn't expect."
+    : link.cut ? "The app left out the part of the link that could stand for you." : "Nothing in this link seems to stand for you.";
+  $("check-key").hidden = state.has_key;
+  $("check-auto-box").hidden = state.automatic || whole;
+  $("check-auto").checked = false;
   $("urlscan-key").value = "";
   $("check-error").textContent = "";
-  checkAgreed = run;
+  checkAgreed = () => run(link.url);
   $("check-dialog").showModal();
+  (state.has_key ? $("check-cancel") : $("urlscan-key")).focus();
 }
 $("check-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1559,6 +1583,10 @@ $("check-form").addEventListener("submit", async (event) => {
   }
   // Closed while the key was being checked: that is a no.
   if (!$("check-dialog").open) return;
+  if ($("check-auto").checked) {
+    try { await invoke("set_link_checks", { automatic: true }); }
+    catch (e) { $("check-error").textContent = String(e); return; }
+  }
   const run = checkAgreed;
   $("check-dialog").close();
   run();
@@ -2035,17 +2063,31 @@ function showTextSizeChoice() {
 
 /* Only ever says whether there is a key. The app has no way to show it. */
 async function showKeyState() {
-  let hasKey = false;
-  try { hasKey = await invoke("has_urlscan_key"); $("key-state").textContent = hasKey ? "Saved" : "Not added"; }
+  let state = {};
+  try { state = await invoke("link_state"); $("key-state").textContent = state.has_key ? "Saved" : "Not added"; }
   catch (e) { $("key-state").textContent = String(e); }
+  const hasKey = Boolean(state.has_key);
+  $("links-auto").checked = Boolean(state.automatic);
+  $("links-auto").disabled = !hasKey;
+  $("links-ai").textContent = state.ai_sees === false
+    ? "Your AI model can't look at pictures, so fake sign-in pages will often be missed. The README says which models can."
+    : state.ai_sees ? "Your AI model can look at pictures of pages." : "Without an AI model that can look at pictures, fake sign-in pages will often be missed.";
   $("key-save").textContent = hasKey ? "Replace key" : "Add key";
-  $("key-remove").replaceChildren(...(hasKey ? [askFirst("Remove key", "The app will ask for a key before the next site check.", "Yes, remove it", async () => {
+  $("key-remove").replaceChildren(...(hasKey ? [askFirst("Remove key", "Links won't be checked any more until you add a key.", "Yes, remove it", async () => {
     try { await invoke("remove_urlscan_key"); } catch (e) { return say(String(e)); }
     await showKeyState();
     say("The URLScan key is gone from this computer.");
     $("new-key").focus();
   }).box] : []));
 }
+$("links-auto").addEventListener("change", async () => {
+  const automatic = $("links-auto").checked;
+  try {
+    await invoke("set_link_checks", { automatic });
+    say(automatic ? "Links in doubtful mail will be checked from now on." : "Links are only checked when you ask.");
+    if (automatic) readWithAi();
+  } catch (e) { say(String(e)); await showKeyState(); }
+});
 $("key-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("key-save").disabled = true;
@@ -2414,6 +2456,11 @@ window.addEventListener("focus", () => {
     Object.assign(aiReading, payload);
     showProgress();
     if (isTime && !checking) refresh();
+  });
+  await tauri.event.listen("link-progress", ({ payload }) => {
+    if (!aiReading) return;
+    Object.assign(aiReading, payload, { links: true });
+    showProgress();
   });
   for (const [event, kind, doing] of [["folder-progress", "folders", "Choosing folders"], ["topic-progress", "topics", "Sorting senders"]]) {
     await tauri.event.listen(event, ({ payload }) => {

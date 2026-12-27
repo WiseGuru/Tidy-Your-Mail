@@ -3,7 +3,7 @@
 //! can't choose what else is sent to URLScan.
 
 use super::question::{json_in, Question, Reading};
-use crate::site_checks::any_malicious;
+use crate::site_checks::any_warning;
 use crate::ReadItem;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -22,7 +22,7 @@ struct Answer {
 pub(crate) fn could_help(item: &ReadItem, reading: &Reading) -> bool {
     let stranger = item.sender.known.is_none() && item.sender.earlier == 0;
     let doubted = reading.caution.is_some() || !item.sites.is_empty() || stranger;
-    doubted && !reading.instructs_ai && !item.aimed_at_ai && !any_malicious(&item.site_checks) && !unchecked(item).is_empty()
+    doubted && !reading.instructs_ai && !item.aimed_at_ai && !any_warning(&item.site_checks) && !unchecked(item).is_empty()
 }
 
 fn unchecked(item: &ReadItem) -> Vec<&str> {
@@ -68,7 +68,7 @@ mod tests {
     use super::*;
     use crate::ai::question::tests::{item, now, source};
     use crate::site_checks::SiteCheck;
-    use crate::urlscan::Finding;
+    use crate::page_verdict::Finding;
 
     fn linking(sites: &[&str]) -> ReadItem {
         ReadItem { linked: sites.iter().map(|s| s.to_string()).collect(), ..item() }
@@ -77,7 +77,7 @@ mod tests {
         serde_json::from_value(json!({ "summary": null, "category": "other", "importance": "wait", "topic": null, "caution": null })).unwrap()
     }
     fn checked(site: &str, finding: Finding) -> SiteCheck {
-        SiteCheck { site: site.into(), finding, at: now() }
+        SiteCheck { finding, ..SiteCheck::new(site, Finding::Nothing, now()) }
     }
 
     #[test]

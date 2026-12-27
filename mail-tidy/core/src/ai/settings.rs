@@ -96,9 +96,39 @@ pub struct Settings {
     /// The places with a saved key.
     #[serde(default)]
     pub keys: BTreeSet<String>,
+    /// Whether a model can look at pictures, once that was tried.
+    #[serde(default)]
+    pub sight: Option<Sight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sight {
+    /// `Choice::label` of the model.
+    pub model: String,
+    pub sees: bool,
+}
+
+/// The file beside a model file that lets it see, as its makers name them.
+pub fn eyes_beside(model: &Path) -> Option<PathBuf> {
+    let files = fs::read_dir(model.parent()?).ok()?;
+    let mut eyes: Vec<PathBuf> = files.filter_map(|f| Some(f.ok()?.path())).filter(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.starts_with("mmproj") && name.ends_with(".gguf") && is_gguf(p)
+    }).collect();
+    eyes.sort();
+    eyes.into_iter().next()
 }
 
 impl Settings {
+    /// Whether the chosen model can look at pictures. None if that isn't known.
+    pub fn sees(&self) -> Option<bool> {
+        match &self.choice {
+            Choice::Off => None,
+            Choice::File { path } => Some(eyes_beside(path).is_some()),
+            choice => self.sight.as_ref().filter(|s| s.model == choice.label()).map(|s| s.sees),
+        }
+    }
+
     /// Whether the chosen model may be told who writes to her and how often.
     pub fn may_send_history(&self) -> bool {
         self.choice != Choice::Off && (self.choice.stays_home() || self.choice.place().is_some_and(|place| self.agreed_history.contains(place)))

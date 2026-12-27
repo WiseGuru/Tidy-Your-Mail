@@ -137,7 +137,7 @@ Settings also has:
 | Colors | Match the computer, Light or Dark |
 | Text size | From 70% to 140%. In a very small window, text is shown smaller than chosen so that it fits |
 | AI reading | [Have an AI model help](#let-an-ai-model-help) with the mail under Worth reading and Review, and choose which one |
-| URLScan key | Add, replace or remove it. The key is never shown |
+| Checking links | [Have links in doubtful mail checked](#check-a-link-with-urlscan) automatically, and add, replace or remove your URLScan key. The key is never shown |
 | Move to another computer | [Save your setup in a file](#use-the-same-setup-on-another-computer), or open one |
 | Trash and Keep marks | Clear all of them |
 
@@ -155,13 +155,39 @@ In Settings, under Move to another computer, choose Save setup. Then choose Open
 
 ## Check a link with URLScan
 
-If a suspicious message links to a site the app can't vouch for, you can ask [URLScan.io](https://urlscan.io) about it. This needs your own URLScan account and API key. The app asks for the key the first time and keeps it with your sign-ins. You can change it in Settings.
+The app can find out what is behind a link in a suspicious message, so that you don't have to open it. [URLScan.io](https://urlscan.io) opens the page and takes a picture of it. An [AI model](#let-an-ai-model-help) that can look at pictures says whose page it looks like and what it asks for. The app then compares that with who owns the address.
 
-- **It asks before every new scan** and shows the exact address first. Only the site's address is sent, such as `https://shop.example/`, never the rest of the link or the message.
-- URLScan learns that address. If it has no scan from the last 30 days, it opens the site to look at it, and the site may notice.
-- The app asks for a private scan, and doesn't start one if your account has none left that day.
-- **Results stay with the message.** If URLScan calls a site malicious, the message says so and is never shown as looking real.
-- **"Nothing wrong" doesn't mean safe.** Scam pages can hide from scanners, and only the site's front page is checked.
+This needs your own URLScan account and API key. The app asks for the key the first time and keeps it with your sign-ins. In your URLScan account, also set the maximum visibility of scans to Private.
+
+What the message can then say:
+
+| Result | What it means |
+| --- | --- |
+| **Dangerous** | URLScan calls the page malicious, or a browser or security company blocks it |
+| **Likely login theft** | The page looks like it's from a company, such as Google, and asks for a password, code or card number, but it isn't on that company's site |
+| **Likely scam page** | The same, but it wants you to call a number or download something |
+| **Be careful** | The page asks for something private, and the app can't tell whose site it is. It says so if the site is only days old |
+| **The page belongs to…** | The page is on the company's own site. The message can still be a scam |
+| **Couldn't tell** | The page didn't open, or wanted proof that a person is looking. The message says why |
+| **Found nothing wrong** | That isn't proof that it's safe. Scam pages can hide from scanners |
+
+The first three also put the message under Possible scams. No result makes a message less suspicious.
+
+**Automatically.** Turn on "Check links in doubtful mail automatically" in Settings, or tick the box when you check a link. After each check of your mail, the app then looks at the main link of up to 10 messages from the last 14 days: those under Worth reading or Review where the AI wants a link checked, and possible scams that aren't obvious ones.
+
+- **It leaves out the part of the link that could stand for you**: everything after a `?` or `#`, and everything from the first part that looks like a code, a name or an email address. `https://shop.example/login/8f3a91c2?u=you` becomes `https://shop.example/login/`. A short link, such as one from bit.ly, keeps its code, because it leads nowhere without it.
+- It never opens unsubscribe links, or links whose site name looks made for one person.
+- It leaves 10 of the day's private scans for you to use yourself.
+- It turns itself off if URLScan doesn't keep a scan private.
+
+**By hand.** Press Check the link. The app shows the exact address before anything is sent. If the link doesn't work without its personal part, Scan the whole link sends all of it. That can tell the sender that your address is in use, unsubscribe you or approve something, so only use it for a message you didn't expect.
+
+What to know about it:
+
+- **URLScan learns the address, and the site may notice the visit.** URLScan never gets the message.
+- **The AI gets only the picture**, not the address or the message. With a remote AI service, the picture goes there.
+- **Without an AI model that can look at pictures**, fake sign-in pages are often missed. Gemma 4 12B on this computer caught 39 of 42 fakes in [our test](../docs/AI_BENCHMARK.md#telling-fake-sign-in-pages-from-real-ones), with no false alarm on 49 honest pages. For that, also download [`mmproj-F16.gguf`](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF) (175 MB) into the folder that has the model file. GLM 5.3 Flash takes pictures too, but hasn't been tested on this.
+- **Full report (technical)** opens URLScan's page about the scan.
 - **Not phishing, remove scan** opens your scan at URLScan. Click Report there to ask for its removal. URLScan doesn't let apps delete scans.
 
 ## Let an AI model help
@@ -195,11 +221,11 @@ The app tries the model on a practice message, and saves your choice only if tha
 What to know about AI reading:
 
 - **It reads whole messages:** the text, the names of attachments and all headers, except long signatures. It is also told what the app knows about the sender, such as whether the address was confirmed and whether you know them, and your notes and which mail you called real. The app doesn't save the text.
-- **It reads each message once**, and again if you change what you say about it or a site it links to turns out to be malicious. It does so after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
+- **It reads each message once**, and again if you change what you say about it or a check of its link finds a scam. It does so after mail is checked, at most 300 at a time and the newest first. Stop is at the bottom left.
 - **It only suggests.** The app's own rules still decide what is a possible scam and what may be deleted. The AI can add a caution to a message, but never take a warning away.
 - **It never sees** possible scams, likely spam, mail you flagged as either, or mail in which the app itself notices instructions for AI assistants.
 - **It can only answer.** It can't open links, buy, send or change anything, whatever an email tells it, because the app gives it no way to. If you use your own server, connect the app to a plain model, not to an assistant that can act by itself.
-- **It can ask URLScan about a site** if you added a [URLScan key](#check-a-link-with-urlscan). For a doubtful message, the model may pick one of the sites it links to, and the app looks for a scan from the last 30 days. That never opens the site, but URLScan learns its name. If there is no scan, the message says that a check would help, and you decide.
+- **It can ask for a link to be checked** if you added a [URLScan key](#check-a-link-with-urlscan). For a doubtful message, the model may pick one of the sites it links to, and the app looks for scans from the last 30 days that call the site malicious. That never opens the site, but URLScan learns its name. If there are none, the app checks the link itself if you turned that on, and otherwise says that a check would help.
 - **It can be wrong, and a sender can try to fool it.** Open a message before you act on its summary.
 
 Choosing No AI deletes everything it wrote, except rules you saved. The totals of what you used stay until you disconnect your last account. Remove key in Settings also makes the app ask again before it sends mail, or anything else about it, to that service.
@@ -219,11 +245,11 @@ Your yes to AI reading doesn't cover this. Before it goes to a remote service, t
 
 | Folder | What it does |
 | --- | --- |
-| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`) and your rules (`custom_rules.rs`), sorts senders by topic (`themes.rs`), finds secrets in contacts and moves them to 1Password (`contacts/`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), asks URLScan (`urlscan.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
+| `core/` | Reads Fastmail (`jmap.rs`), Gmail (`gmail.rs`, `google.rs`) or iCloud (`icloud.rs`, with `imap.rs` for mail and `carddav.rs` for contacts), applies the protections, looks for scams (`phishing.rs`, with well-known names in `companies.rs`, lists of scam sites in `bad_sites.rs` and QR codes in `qr.rs`), makes suggestions for each account (`analyze.rs`), keeps what you marked, flagged and cleared (`marks.rs`, `flags.rs`, `review.rs`) and your rules (`custom_rules.rs`), sorts senders by topic (`themes.rs`), finds secrets in contacts and moves them to 1Password (`contacts/`), files mail (`filing.rs`) and keeps track of what it moved (`moved.rs`), saves and combines the accounts (`accounts.rs`, `overview.rs`), moves the setup to another computer (`setup.rs`), checks links (`link_scan.rs`, which cuts them with `links.rs`, asks URLScan with `urlscan.rs`, decides with `page_verdict.rs` and saves with `site_checks.rs`), reads one whole message (`source.rs`), and has an AI model read it (`ai/`). No interface. |
 | `src-tauri/` | The app window, opening messages in the browser, the setup for AI reading, and the sign-ins and keys in the Keychain or desktop keyring. `engine/` holds llama.cpp's server, which `scripts/get-engine.mjs` downloads before each build. |
 | `ui/` | The dashboard: plain HTML, CSS and JavaScript with no build step. |
 | `mobile/`, `android/` | The Android app, which is being built and tested: see [its plan](../docs/android-plan.md). |
-| `bench/` | Invented mail and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
+| `bench/` | Invented mail, a list of real and fake sign-in pages, and the scoring to [compare AI models](../docs/AI_BENCHMARK.md). |
 
 ## Find your way around
 
@@ -514,6 +540,7 @@ It reads sender, subject, date, a short preview, the mail service's sender check
 - **A list of AI prices is downloaded** from `models.dev` when you press Find models, and when you use Fireworks or Claude and the saved prices are over a week old. The site learns that someone downloaded the list, and not which model you use.
 - **A setup file holds what you chose to put in it**, encrypted, wherever you [save it](#use-the-same-setup-on-another-computer).
 - **Who writes to you, how often, a few subjects and the names of your folders and topics go to an AI model** when you have it [write rules, suggest folders or sort senders by topic](#rules-folders-and-topics-from-ai). For a remote service, only after you agree to that too.
-- **A site's address goes to URLScan** when you agree to check it, or when an AI model picks it from a doubtful message and you added a URLScan key.
+- **A link's address goes to URLScan** when you agree to check it, and without its personal part if you turned on [automatic checks](#check-a-link-with-urlscan). A site's name goes there when an AI model picks it from a doubtful message and you added a URLScan key.
+- **A picture of a checked page goes to your AI model**, if it can look at pictures.
 - **A secret from a contact goes to 1Password** when you press Save to 1Password.
 - **Messages under Worth reading and Review go to an AI model** if you [turn that on](#let-an-ai-model-help).

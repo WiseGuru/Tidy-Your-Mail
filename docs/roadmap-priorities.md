@@ -45,7 +45,7 @@ what it still waits on.
 | # | Item | Waiting since | Check |
 |---|---|---|---|
 | 5 | [FR-4](ROADMAP.md#fr-4-open-a-message-from-the-reading-list) | 2026-12-24 | Open a message from the inbox, a folder and Spam in Fastmail, and from Spam in Gmail |
-| 6 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Possible scams" has no real mail, and one URLScan check works. Sender checks are mostly passes on both services |
+| 6 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Possible scams" has no real mail. Sender checks are mostly passes on both services |
 | 7 | [FR-2](ROADMAP.md#fr-2-find-real-mail-in-spam) | 2026-12-24 | Everything under "Found in Spam" is genuine |
 | 8 | [FR-9](ROADMAP.md#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | "Looks like spam" lists no wanted mail |
 | 9 | [FR-11](ROADMAP.md#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Real, chosen under "Looks like spam", works on real mail, survives a new check, and can be removed |
@@ -60,3 +60,4 @@ what it still waits on.
 | 18 | [FR-24](ROADMAP.md#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | The checks for rules and folders from AI in [TESTING.md](TESTING.md#by-hand) pass on a real account, and `folder_check` shows whether the AI's folders are worth keeping |
 | 19 | [FR-25](ROADMAP.md#fr-25-one-mark-as-menu) | 2026-12-27 | The check of the Mark as… menu in [TESTING.md](TESTING.md#by-hand) passes in the installed app |
 | 20 | [FR-26](ROADMAP.md#fr-26-sort-senders-by-topic) | 2026-12-27 | The checks for topics in [TESTING.md](TESTING.md#by-hand) pass on each service, and the phone's screens build and show them |
+| 21 | [FR-27](ROADMAP.md#fr-27-check-links-automatically-in-plain-words) | 2026-12-27 | `link_check` shows every field with a real key, and the URLScan checks in [TESTING.md](TESTING.md#by-hand) pass. Then count wrong warnings on real mail |

@@ -7,16 +7,20 @@ use super::history::{FolderHistory, Sender, SenderHistory};
 use super::question::{Question, Reading, PROMPT};
 use super::reading::Read;
 use super::rules::{self, Drafts, RuleQuestion};
-use super::settings::{Choice, Service};
+use super::page::{self, EyeTest};
+use super::picture::Picture;
+use super::settings::{eyes_beside, Choice, Service, Sight};
 use super::sites::{self, SiteQuestion};
 use super::themes::{self, ThemeChoices, ThemeQuestion};
 use super::usage::Tally;
 use crate::accounts::{Account, Store};
 use crate::custom_rules::CustomRule;
 use crate::overview::{self, Overview};
-use crate::site_checks::{any_malicious, SiteCheck};
+use crate::links;
+use crate::page_verdict::{Finding, Seen};
+use crate::site_checks::{any_warning, SiteCheck};
 use crate::source::{Source, Sources};
-use crate::urlscan::{Finding, LookUp};
+use crate::urlscan::LookUp;
 use crate::{DateTime, ReadItem, Utc};
 use reqwest::Url;
 use serde_json::Value;
@@ -42,14 +46,14 @@ struct LookUps<'a> {
 }
 
 impl LookUps<'_> {
-    fn find(&mut self, site: &str) -> Option<Finding> {
+    fn is_malicious(&mut self, site: &str) -> bool {
         if self.left == 0 || self.problem.is_some() {
-            return None;
+            return false;
         }
         self.left -= 1;
-        self.service.look_up(site).unwrap_or_else(|why| {
+        self.service.is_malicious(site).unwrap_or_else(|why| {
             self.problem = Some(why);
-            None
+            false
         })
     }
 }
@@ -57,9 +61,9 @@ impl LookUps<'_> {
 /// What came of reading one message.
 struct Outcome {
     reading: Reading,
-    /// A site it picked that URLScan has said something about.
+    /// A site it picked that URLScan already calls malicious.
     checked: Option<SiteCheck>,
-    /// A site it picked that would need a new scan, which only the person can start.
+    /// A site it picked whose page has to be looked at: see `link_scan`.
     check_next: Option<String>,
 }
 
@@ -71,16 +75,30 @@ pub struct Model {
     asked: Cell<Tally>,
     /// Runs until this is dropped.
     _engine: Option<Engine>,
+    /// The engine was started with the file that lets a model file see.
+    has_eyes: bool,
 }
 
 impl Model {
     /// `program` is the server that runs a model file.
     pub fn open(choice: &Choice, key: Option<&str>, program: &Path, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let address = |a: &str| super::client::server_address(a);
-        let mut engine = None;
+        let (mut engine, mut has_eyes) = (None, false);
         let client = match choice {
             Choice::Off => return Err("AI reading is off.".into()),
-            Choice::File { path } => engine.insert(Engine::start(program, path, &[], cancelled)?).client()?,
+            Choice::File { path } => {
+                let start = |eyes: Option<&Path>| Engine::start(program, path, eyes, &[], cancelled);
+                let eyes = eyes_beside(path);
+                // Eyes that don't belong to this model keep it from starting. It can still read.
+                let seeing = eyes.as_deref().and_then(|eyes| start(Some(eyes)).ok());
+                has_eyes = seeing.is_some();
+                let running = match seeing {
+                    Some(running) => running,
+                    None if cancelled() => return Err("Stopped.".into()),
+                    None => start(None)?,
+                };
+                engine.insert(running).client()?
+            }
             Choice::Server { address: typed, model } => Client::chat(address(typed)?, key, model)?,
             Choice::Remote { service, address: typed, model } => {
                 let key = key.ok_or("Add an API key for this service first.")?;
@@ -91,7 +109,7 @@ impl Model {
                 }
             }
         };
-        Ok(Model { client, choice: choice.clone(), asked: Cell::default(), _engine: engine })
+        Ok(Model { client, choice: choice.clone(), asked: Cell::default(), _engine: engine, has_eyes })
     }
 
     pub fn models(&self) -> Result<Vec<Found>, String> {
@@ -100,7 +118,11 @@ impl Model {
 
     /// Every question goes through here, because each one may have to be paid for.
     fn ask(&self, instructions: &str, data: &str, schema: &Value) -> Result<Said, Problem> {
-        let answer = self.client.ask(instructions, data, schema);
+        self.ask_about(instructions, None, data, schema)
+    }
+
+    fn ask_about(&self, instructions: &str, picture: Option<&Picture>, data: &str, schema: &Value) -> Result<Said, Problem> {
+        let answer = self.client.ask_about(instructions, picture, data, schema);
         if let Ok(Said { usage, .. }) | Err(Problem::Unfinished(usage)) = &answer {
             let mut asked = self.asked.get();
             asked.requests += 1;
@@ -108,6 +130,37 @@ impl Model {
             self.asked.set(asked);
         }
         answer
+    }
+
+    /// What the picture of a page shows.
+    pub fn look_at(&self, picture: &Picture) -> Result<Seen, Problem> {
+        let said = self.ask_about(page::PROMPT, Some(picture), page::REMINDER, &page::schema())?;
+        page::check(&said.text).map_err(Problem::Message)
+    }
+
+    /// Whether it can see, which is tried once for each model and then remembered. A
+    /// service that is down says nothing about the model.
+    pub fn can_see(&self, store: &Store) -> Result<bool, String> {
+        // The file that lets it see can be added or taken away at any time.
+        if matches!(self.choice, Choice::File { .. }) {
+            return Ok(self.has_eyes);
+        }
+        let (mut settings, model) = (store.ai_settings()?, self.choice.label());
+        if let Some(known) = settings.sight.as_ref().filter(|s| s.model == model) {
+            return Ok(known.sees);
+        }
+        let test = EyeTest::new()?;
+        let picture = test.picture().ok_or("Couldn't make a test picture.")?;
+        let sees = match self.ask_about(EyeTest::PROMPT, Some(&picture), "This is the picture.", &EyeTest::schema()) {
+            Ok(said) => test.passed(&said.text),
+            Err(Problem::Service(why)) => return Err(why),
+            Err(_) => false,
+        };
+        if settings.choice == self.choice {
+            settings.sight = Some(Sight { model, sees });
+            store.save_ai_settings(&settings)?;
+        }
+        Ok(sees)
     }
 
     fn count_message(&self) {
@@ -127,8 +180,8 @@ impl Model {
     }
 
     /// Reads a message. If that leaves a doubt that a site could settle, the model may
-    /// pick one to look up, and reads the message again if the site is malicious. A
-    /// clean result changes nothing, because scam pages can hide from scanners.
+    /// pick one to look up, and reads the message again if the site is malicious. Otherwise
+    /// the page itself has to be looked at, because an earlier scan was of any page there.
     fn read_and_look_up(&self, question: &Question, lookups: Option<&mut LookUps>) -> Result<Outcome, Problem> {
         let reading = self.read(question)?;
         let without = |reading| Outcome { reading, checked: None, check_next: None };
@@ -140,11 +193,10 @@ impl Model {
             Err(_) => None,
         };
         let Some(site) = picked else { return Ok(without(reading)) };
-        let Some(finding) = lookups.find(&site) else { return Ok(Outcome { check_next: Some(site), ..without(reading) }) };
-        let checked = SiteCheck { site, finding, at: question.now };
-        if finding != Finding::Malicious {
-            return Ok(Outcome { checked: Some(checked), ..without(reading) });
+        if !lookups.is_malicious(&site) {
+            return Ok(Outcome { check_next: Some(site), ..without(reading) });
         }
+        let checked = SiteCheck::new(&site, Finding::Malicious, question.now);
         let item = ReadItem { site_checks: question.item.site_checks.iter().cloned().chain([checked.clone()]).collect(), ..question.item.clone() };
         let again = match self.read(&Question { item: &item, ..*question }) {
             Ok(again) => again.or_doubts_of(Some(&reading)),
@@ -302,7 +354,7 @@ impl Waiting {
         let label = choice.label();
         let done = store.readings(account);
         // The person may have had a site checked, or flagged something, since the model read the message.
-        let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && r.owner_said == item.sender.owner_says && (r.knew_malicious || !any_malicious(&item.site_checks));
+        let is_done = |item: &ReadItem, r: &Read| r.is_current(&label) && r.owner_said == item.sender.owner_says && (r.knew_malicious || !any_warning(&item.site_checks));
         let is_new = |item: &ReadItem| item.id.as_ref().is_some_and(|id| !done.get(id).is_some_and(|r| is_done(item, r)));
         let mut items: Vec<_> = to_read.into_iter().filter(is_new).collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.received_at));
@@ -354,10 +406,11 @@ impl Waiting {
             let before = all.get(id).filter(|r| r.is_current(&label)).and_then(|r| r.reading.clone());
             let (reading, checked, check_next) = outcome.map_or((None, None, None), |o| (Some(o.reading.or_doubts_of(before.as_ref())), o.checked, o.check_next));
             if let Some(c) = &checked {
-                store.save_site_check(&self.account, id, &c.site, c.finding, now)?;
+                store.save_site_check(&self.account, id, c.clone())?;
             }
-            let knew_malicious = item.site_checks.iter().chain(&checked).any(|c| c.finding == Finding::Malicious);
-            all.insert(id.clone(), Read { check_next, knew_malicious, owner_said: item.sender.owner_says.clone(), ..Read::new(reading.or(before), source.headers, &label) });
+            let knew_malicious = item.site_checks.iter().chain(&checked).any(|c| c.finding.is_warning());
+            let next_link = check_next.as_ref().and_then(|site| links::to_scan(&source, site, &self.account.address));
+            all.insert(id.clone(), Read { check_next, next_link, knew_malicious, owner_said: item.sender.owner_says.clone(), ..Read::new(reading.or(before), source.headers, &label) });
             if n % SAVE_EVERY == SAVE_EVERY - 1 {
                 store.save_readings(&self.account, &mut all, &self.listed)?;
                 model.save_usage(store, Some(now), now)?;
@@ -415,7 +468,7 @@ mod tests {
     }
     fn model(answers: Vec<(u16, Value)>) -> (Model, Log) {
         let (base, log) = service(answers);
-        (Model { client: Client::chat(base, None, "m").unwrap(), choice: settings("m").choice, asked: Cell::default(), _engine: None }, log)
+        (Model { client: Client::chat(base, None, "m").unwrap(), choice: settings("m").choice, asked: Cell::default(), _engine: None, has_eyes: false }, log)
     }
     fn wait_answer(importance: &str) -> (u16, Value) {
         (200, chat_answer(&answer(|v| {
@@ -473,15 +526,15 @@ mod tests {
     }
 
     /// Finds the same for every site, and records what it was asked.
-    struct Scans(Result<Option<Finding>, String>, std::cell::RefCell<Vec<String>>);
+    struct Scans(Result<bool, String>, std::cell::RefCell<Vec<String>>);
     impl LookUp for Scans {
-        fn look_up(&self, site: &str) -> Result<Option<Finding>, String> {
+        fn is_malicious(&self, site: &str) -> Result<bool, String> {
             self.1.borrow_mut().push(site.into());
             self.0.clone()
         }
     }
     /// The stranger's message links to two sites. It is read with these answers.
-    fn read_with_sites(name: &str, found: Result<Option<Finding>, String>, answers: Vec<(u16, Value)>) -> (TempStore, Account, Result<(), String>, Vec<String>, Log) {
+    fn read_with_sites(name: &str, found: Result<bool, String>, answers: Vec<(u16, Value)>) -> (TempStore, Account, Result<(), String>, Vec<String>, Log) {
         let (store, account) = store(name);
         let mut mailbox = store.saved_mailbox(&account).unwrap().mailbox;
         let link = |host: &str| crate::phishing::Link { host: host.into(), shown: None, asks: false };
@@ -500,29 +553,27 @@ mod tests {
 
     #[test]
     fn a_malicious_site_is_told_to_the_model_and_the_person() {
-        let (store, account, result, asked, log) = read_with_sites("ai-malicious", Ok(Some(Finding::Malicious)), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
+        let (store, account, result, asked, log) = read_with_sites("ai-malicious", Ok(true), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
         assert_eq!((result, asked), (Ok(()), vec!["b.example".to_string()]));
         let last = log.lock().unwrap()[2].2["messages"][1]["content"].as_str().unwrap().to_string();
         assert!(last.contains(r#""harmful_sites_it_links_to":{"b.example":"URLScan calls this site malicious"}"#), "{last}");
         let all = overview(&store, now()).unwrap().unwrap();
         let item = &all.read_check[0];
-        assert!(item.reasons.contains(&crate::site_checks::MALICIOUS.to_string()));
+        assert!(item.reasons.contains(&Finding::Malicious.reason().unwrap()));
         let ai = item.ai.as_ref().unwrap();
         assert!(ai.summary.is_some() && ai.importance.is_none(), "it doesn't come first");
         assert!(Waiting::find(&store, &account, &settings("m").choice, now()).unwrap().is_empty());
     }
 
     #[test]
-    fn a_site_without_a_scan_is_only_suggested_and_a_clean_one_changes_nothing() {
-        let (store, _, result, asked, log) = read_with_sites("ai-suggest", Ok(None), vec![wait_answer("act"), pick("1")]);
+    fn a_site_nobody_calls_malicious_is_suggested_with_its_link() {
+        let (store, account, result, asked, log) = read_with_sites("ai-suggest", Ok(false), vec![wait_answer("act"), pick("1")]);
         assert_eq!((result, asked.len(), log.lock().unwrap().len()), (Ok(()), 1, 2));
         let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
         assert_eq!((item.check_next.as_deref(), item.sites), (Some("a.example"), vec!["a.example".to_string()]));
-
-        let (store, _, _, _, log) = read_with_sites("ai-clean", Ok(Some(Finding::Nothing)), vec![wait_answer("act"), pick("1")]);
-        let item = overview(&store, now()).unwrap().unwrap().read_check.remove(0);
-        assert_eq!((log.lock().unwrap().len(), item.check_next, item.site_checks.len()), (2, None, 1));
-        assert!(item.reasons.iter().all(|r| !r.contains("URLScan")), "it says nothing about safety");
+        assert!(item.site_checks.is_empty() && item.reasons.iter().all(|r| !r.contains("URLScan")), "it says nothing about safety");
+        let read = &store.readings(&account)["check"];
+        assert_eq!(read.next_link, Some(links::Address::front_page("a.example")), "this message shows no whole link");
     }
 
     #[test]
@@ -531,7 +582,7 @@ mod tests {
             v["folder"] = json!("none");
             v["ai_instructions"] = json!("Private words");
         })));
-        let (store, _, result, asked, log) = read_with_sites("ai-steered", Ok(Some(Finding::Nothing)), vec![steering]);
+        let (store, _, result, asked, log) = read_with_sites("ai-steered", Ok(false), vec![steering]);
         assert_eq!((result, asked.len(), log.lock().unwrap().len()), (Ok(()), 0, 1));
         let ai = overview(&store, now()).unwrap().unwrap().read_check.remove(0).ai.unwrap();
         assert!(ai.summary.is_none() && ai.category.is_none() && ai.importance.is_none() && ai.topic.is_none());
@@ -555,7 +606,7 @@ mod tests {
         })));
         let (first, _) = model(vec![doubting]);
         read(&store, &account, &first, &|| false).0.unwrap();
-        store.save_site_check(&account, "check", "a.example", Finding::Malicious, now()).unwrap();
+        store.save_site_check(&account, "check", SiteCheck::new("a.example", Finding::Malicious, now())).unwrap();
         let (second, log) = model(vec![wait_answer("wait")]);
         assert_eq!(read(&store, &account, &second, &|| false).1, ["check"]);
         assert_eq!(log.lock().unwrap().len(), 1);
@@ -614,7 +665,7 @@ mod tests {
 
     #[test]
     fn every_answer_that_is_paid_for_is_counted() {
-        let (store, ..) = read_with_sites("ai-count-sites", Ok(Some(Finding::Malicious)), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
+        let (store, ..) = read_with_sites("ai-count-sites", Ok(true), vec![wait_answer("act"), pick("2"), wait_answer("act")]);
         assert_eq!(last_run(&store), [1, 3, 150, 21], "the reading, the question about sites and the second reading");
 
         let cut_off = json!({ "choices": [{ "finish_reason": "length", "message": { "content": "{" } }], "usage": { "prompt_tokens": 9, "completion_tokens": 1024 } });

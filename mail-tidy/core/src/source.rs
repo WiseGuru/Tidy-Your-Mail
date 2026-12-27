@@ -2,7 +2,8 @@
 //! For showing the headers, and for an AI model if the person turned one on.
 
 use crate::{clean_text, MAX_NAME};
-use crate::phishing::{capped, web_host};
+use crate::links::PageLink;
+use crate::phishing::{capped, page_links, web_host};
 use html5ever::buffer_queue::BufferQueue;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{Tag, TagKind::EndTag, TagKind::StartTag, Token, Token::CharacterTokens, Token::TagToken, TokenSink, TokenSinkResult, Tokenizer};
@@ -31,6 +32,9 @@ pub struct Source {
     pub text: String,
     /// Only their names, never what is in them.
     pub attachments: Vec<String>,
+    /// Whole links, which can hold a sign-in. No model is given them, and only the
+    /// person can have one sent anywhere as it is: see `links`.
+    pub links: Vec<PageLink>,
 }
 
 impl Source {
@@ -42,7 +46,7 @@ impl Source {
             .collect();
         // The HTML is what mail programs show, so plain text counts only without it.
         let text = if html.trim().is_empty() { capped(plain).to_string() } else { visible_text(html) };
-        Source { headers, text: tidy(&text), attachments: Vec::new() }
+        Source { headers, text: tidy(&text), attachments: Vec::new(), links: page_links(html, plain) }
     }
 
     pub fn with_attachments<'a>(self, names: impl IntoIterator<Item = &'a str>) -> Self {

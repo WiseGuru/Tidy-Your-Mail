@@ -3,6 +3,7 @@
 mod accounts;
 mod ai;
 mod contacts;
+mod links;
 mod setup;
 
 use accounts::{ICloudSignIn, SignIn};
@@ -111,7 +112,9 @@ struct ListedMessage {
     can_set_aside: bool,
     can_file: bool,
     received_at: DateTime<Utc>,
-    /// Each site that may be checked, with the person's own scan of it, if any.
+    /// The mail service confirmed the sender's address.
+    confirmed: bool,
+    /// Each site that may be checked, with its scan at URLScan, if any.
     sites: HashMap<String, Option<String>>,
 }
 
@@ -124,12 +127,10 @@ impl Listed {
     fn replace(&self, all: Option<&Overview>) {
         let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam, &a.ads_by_rule, &a.new_list_mail]).flatten();
         let mut listed = self.lock();
-        let before = std::mem::take(&mut *listed);
         *listed = items
             .filter_map(|item| {
                 let key = (item.account.clone(), item.id.clone()?);
-                // Kept, so the person can still ask for their scan to be removed.
-                let scan = |site: &String| before.get(&key).and_then(|m| m.sites.get(site).cloned().flatten());
+                let scan = |site: &String| item.site_checks.iter().find(|c| c.site == *site).and_then(|c| c.scan.clone());
                 let sites = item.sites.iter().map(|s| (s.clone(), scan(s))).collect();
                 let message = ListedMessage {
                     web_address: item.web_address.clone()?,
@@ -145,6 +146,7 @@ impl Listed {
                     can_set_aside: item.can_set_aside,
                     can_file: item.can_file,
                     received_at: item.received_at,
+                    confirmed: item.confirmed,
                     sites,
                 };
                 Some((key, message))
@@ -571,11 +573,6 @@ fn open_page(address: &str) -> Result<(), String> {
     open::that_detached(address).map_err(|_| "Couldn't open your browser.".to_string())
 }
 
-#[tauri::command]
-async fn has_urlscan_key() -> Result<bool, String> {
-    background(|| Ok(accounts::urlscan_key()?.is_some())).await
-}
-
 /// Checks the key with URLScan first, so a bad one is never saved.
 fn try_urlscan_key(key: &str) -> Result<(), String> {
     urlscan::Client::new(key)?.private_scans_left()?;
@@ -588,52 +585,13 @@ async fn save_urlscan_key(key: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn remove_urlscan_key() -> Result<(), String> {
-    background(accounts::remove_urlscan_key).await
-}
-
-#[derive(Serialize)]
-struct SiteCheck {
-    finding: Option<urlscan::Finding>,
-    problem: Option<String>,
-    /// The person has a scan at URLScan that they may want removed.
-    own_scan: bool,
-}
-
-/// Asks URLScan about a site that a listed message links to. The window asks the
-/// person first, every time.
-#[tauri::command]
-async fn check_site(app: AppHandle, account: String, id: String, site: String) -> Result<SiteCheck, String> {
+async fn remove_urlscan_key(app: AppHandle) -> Result<(), String> {
     background(move || {
-        let key = (account, id);
-        let listed = app.state::<Listed>();
-        if !listed.lock().get(&key).is_some_and(|m| m.sites.contains_key(&site)) {
-            return Err(NOT_LISTED.into());
-        }
-        let api_key = accounts::urlscan_key()?.ok_or("Add a URLScan API key first.")?;
-        let checked = urlscan::Client::new(&api_key)?.check(&site);
-        let own_scan = checked.own_scan.is_some();
-        if let Some(scan) = listed.lock().get_mut(&key).and_then(|m| m.sites.get_mut(&site)) {
-            *scan = checked.own_scan;
-        }
-        let (finding, problem) = match checked.finding {
-            Ok(finding) => {
-                let store = store(&app)?;
-                store.save_site_check(&store.find(&key.0)?, &key.1, &site, finding, Utc::now())?;
-                (Some(finding), None)
-            }
-            Err(why) => (None, Some(why)),
-        };
-        Ok(SiteCheck { finding, problem, own_scan })
+        // A key added later may be somebody else's, so the yes goes with this one.
+        store(&app)?.save_link_settings(Default::default())?;
+        accounts::remove_urlscan_key()
     })
     .await
-}
-
-/// Opens the person's scan at URLScan, where they can ask for it to be removed.
-#[tauri::command]
-fn open_scan(listed: State<Listed>, account: String, id: String, site: String) -> Result<(), String> {
-    let scan = listed.lock().get(&(account, id)).and_then(|m| m.sites.get(&site).cloned().flatten()).ok_or(NOT_LISTED)?;
-    open_page(&urlscan::scan_page(&scan))
 }
 
 /// Removes an account's sign-in and everything saved from it. With the last one
@@ -696,6 +654,7 @@ fn main() {
         .manage(Changers::default())
         .manage(contacts::Found::default())
         .manage(ai::Reader::default())
+        .manage(links::Shown::default())
         .manage(setup::Opened::default())
         // An empty window is white, which would flash before a dark page.
         .on_page_load(|webview, page| {
@@ -731,11 +690,9 @@ fn main() {
             filing_folders,
             save_topic,
             remove_topic,
-            has_urlscan_key,
             save_urlscan_key,
             remove_urlscan_key,
-            check_site,
-            open_scan,
+            links::link_state, links::set_link_checks, links::scan_links, links::link_to_check, links::check_link, links::open_scan,
             disconnect,
             check_account,
             contacts::check_contacts,

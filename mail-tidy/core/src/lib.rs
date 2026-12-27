@@ -24,9 +24,12 @@ pub mod icloud;
 mod imap;
 pub mod inbox;
 pub mod jmap;
+pub mod link_scan;
+pub mod links;
 pub mod marks;
 pub mod moved;
 pub mod overview;
+pub mod page_verdict;
 pub mod phishing;
 #[cfg(feature = "phone")]
 pub mod phone;
@@ -48,7 +51,7 @@ use filing::Destination;
 use flags::Flag;
 use phishing::{Auth, Body, ListedSite};
 use review::SetAside;
-use site_checks::SiteCheck;
+use site_checks::{ShownCheck, SiteCheck};
 use themes::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -330,10 +333,13 @@ pub struct ReadItem {
     /// Sites it links to that nothing here vouches for, doubtful message or not.
     #[serde(skip)]
     pub linked: Vec<String>,
-    /// The one of `sites` that the AI thinks is worth a scan.
+    /// The one of `sites` whose page the AI thinks is worth a look.
     pub check_next: Option<String>,
-    /// What URLScan said about its sites.
+    /// What was found out about its links.
+    #[serde(skip)]
     pub site_checks: Vec<SiteCheck>,
+    /// The same for the window.
+    pub checks: Vec<ShownCheck>,
     /// What the app can tell about who sent it.
     #[serde(skip)]
     pub sender: Evidence,

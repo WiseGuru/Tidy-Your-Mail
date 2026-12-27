@@ -6,6 +6,7 @@
 use crate::analyze::normalized;
 use crate::bad_sites::is_shared_or_known;
 use crate::companies;
+use crate::links::PageLink;
 use crate::source::unseen_text;
 use crate::*;
 use chrono::Duration;
@@ -406,6 +407,8 @@ pub(crate) fn site_in(text: &str) -> Option<String> {
 #[derive(Default)]
 struct Found {
     links: BTreeSet<Link>,
+    /// The same links in full and in order, for `Source`. `Body` never has them.
+    pages: Vec<PageLink>,
     base: Option<Url>,
     /// The link being read.
     open: Option<OpenLink>,
@@ -418,18 +421,23 @@ struct Found {
 struct OpenLink {
     address: String,
     words: String,
+    /// What its pictures say they show, which is all there is to many buttons.
+    pictures: String,
     /// The sentence it is in, up to the link.
     before: String,
 }
 
 impl Found {
-    fn go_to(&mut self, address: &str, shown: Option<String>, asks: bool) {
+    fn go_to(&mut self, address: &str, words: &str, asks: bool) {
         // A browser ignores spaces around an address.
         let url = Url::options().base_url(self.base.as_ref()).parse(address.trim());
-        if let Some(host) = url.ok().as_ref().and_then(web_host) {
-            if self.links.len() < MAX_LINKS {
-                self.links.insert(Link { host, shown, asks });
-            }
+        let Ok(url) = url else { return };
+        let Some(host) = web_host(&url) else { return };
+        if self.links.len() < MAX_LINKS {
+            self.links.insert(Link { host, shown: site_in(words), asks });
+        }
+        if self.pages.len() < MAX_LINKS {
+            self.pages.push(PageLink { url, words: clean_text(words, MAX_NAME), asks });
         }
     }
     fn open(&mut self, address: String) {
@@ -439,11 +447,15 @@ impl Found {
             start += 1;
         }
         let before = sentence[start..].to_string();
-        self.open = Some(OpenLink { address, words: String::new(), before });
+        self.open = Some(OpenLink { address, words: String::new(), pictures: String::new(), before });
     }
     fn close(&mut self) {
-        if let Some(OpenLink { address, words, before }) = self.open.take() {
-            self.go_to(&address, site_in(&words), asks_for_action(&format!("{before} {words}")));
+        if let Some(OpenLink { address, words, pictures, before }) = self.open.take() {
+            let pages = self.pages.len();
+            self.go_to(&address, &words, asks_for_action(&format!("{before} {words}")));
+            if let Some(page) = self.pages.get_mut(pages).filter(|p| p.words.is_empty()) {
+                page.words = clean_text(&pictures, MAX_NAME);
+            }
         }
     }
 }
@@ -474,13 +486,22 @@ impl TokenSink for Finder {
                     (EndTag, "a") => found.close(),
                     (StartTag, "area") => {
                         if let Some(address) = attribute("href") {
-                            found.go_to(&address, None, false);
+                            found.go_to(&address, "", false);
                         }
                     }
                     (StartTag, "form") => {
                         if let Some(address) = attribute("action") {
                             // Whatever is typed into a form goes there.
-                            found.go_to(&address, None, true);
+                            found.go_to(&address, "", true);
+                        }
+                    }
+                    (StartTag, "img") => {
+                        // Separates words, as below.
+                        found.text.push(' ');
+                        found.block = found.text.len();
+                        if let (Some(link), Some(alt)) = (&mut found.open, attribute("alt")) {
+                            link.pictures.push_str(&alt);
+                            link.words.push(' ');
                         }
                     }
                     (StartTag, "input") => {
@@ -554,7 +575,18 @@ fn ending(name: &str) -> String {
     name.trim_end_matches(['.', ' ']).rsplit_once('.').map_or(String::new(), |(_, ending)| ending.to_string())
 }
 
+/// Every link in a message, in full and in order.
+pub(crate) fn page_links(html: &str, plain: &str) -> Vec<PageLink> {
+    if html.trim().is_empty() { find_in_plain(plain).pages } else { find_in_html(html).pages }
+}
+
 fn read_html(html: &str) -> Body {
+    let mut body = find_in_html(html).into_body();
+    body.aimed_at_ai |= unseen_is_aimed_at_ai(&unseen_text(html));
+    body
+}
+
+fn find_in_html(html: &str) -> Found {
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(capped(html)));
     let tokenizer = Tokenizer::new(Finder(RefCell::default()), Default::default());
@@ -562,23 +594,25 @@ fn read_html(html: &str) -> Body {
     tokenizer.end();
     let mut found = tokenizer.sink.0.take();
     found.close();
-    let mut body = found.into_body();
-    body.aimed_at_ai |= unseen_is_aimed_at_ai(&unseen_text(html));
-    body
+    found
 }
 
 fn read_plain(text: &str) -> Body {
+    find_in_plain(text).into_body()
+}
+
+fn find_in_plain(text: &str) -> Found {
     let text = capped(text);
     let mut found = Found { text: text.to_string(), ..Default::default() };
     for line in text.lines() {
         for word in line.split(|c: char| c.is_whitespace() || "<>\"()[]".contains(c)) {
             let start = word.get(..8).unwrap_or(word).to_lowercase();
             if start.starts_with("http://") || start.starts_with("https://") {
-                found.go_to(word, None, asks_for_action(line));
+                found.go_to(word, "", asks_for_action(line));
             }
         }
     }
-    found.into_body()
+    found
 }
 
 /// Ten to fifteen digits, with only the usual punctuation between them.

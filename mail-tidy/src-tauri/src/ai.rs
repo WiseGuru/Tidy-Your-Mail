@@ -39,7 +39,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
+    pub fn start(&self) -> Result<MutexGuard<'_, ()>, String> {
         let guard = match self.busy.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
@@ -57,7 +57,7 @@ impl Reader {
         guard
     }
 
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
 
@@ -322,7 +322,7 @@ pub fn remove_every_key(store: &Store) -> Result<(), String> {
     places.iter().try_for_each(|place| accounts::remove_ai_key(place))
 }
 
-fn mail(store: &Store, account: &Account) -> Result<FollowedSources, String> {
+pub fn mail(store: &Store, account: &Account) -> Result<FollowedSources, String> {
     let mail: Box<dyn Sources> = match accounts::load(account)? {
         SignIn::Fastmail(token) => Box::new(jmap::Client::connect(&token)?),
         SignIn::Google(c) => Box::new(gmail::Client::connect(c, |_| store.gmail_cache(account))?),
@@ -332,13 +332,13 @@ fn mail(store: &Store, account: &Account) -> Result<FollowedSources, String> {
 }
 
 #[derive(Clone, Serialize)]
-struct Progress {
-    done: usize,
-    of: usize,
+pub struct Progress {
+    pub done: usize,
+    pub of: usize,
 }
 
 /// The chosen model, ready to answer. None if the person pressed Stop in the meantime.
-fn open(app: &AppHandle, store: &Store, settings: &Settings, reader: &Reader, now: DateTime<Utc>) -> Result<Option<Model>, String> {
+pub fn open(app: &AppHandle, store: &Store, settings: &Settings, reader: &Reader, now: DateTime<Utc>) -> Result<Option<Model>, String> {
     store.refresh_prices(&settings.choice, now);
     let key = settings.choice.place().map(accounts::ai_key).transpose()?.flatten();
     match Model::open(&settings.choice, key.as_deref(), &program(app)?, &|| reader.stopped()) {
@@ -468,7 +468,7 @@ pub async fn read_with_ai(app: AppHandle) -> Result<(), String> {
         progress(0, 0);
         let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(()) };
         let stopped = || reader.stopped();
-        // Only earlier scans are looked up. A new one needs the person's yes, in `check_site`.
+        // Only earlier scans are looked up here. New ones are started in `links.rs`.
         let scans = accounts::urlscan_key()?.map(|key| urlscan::Client::new(&key)).transpose()?;
         let look_up = scans.as_ref().map(|s| s as &dyn LookUp);
         let watch = Watch { progress: &progress, cancelled: &stopped };

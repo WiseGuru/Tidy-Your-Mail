@@ -2,6 +2,7 @@
 //! chat completions that llama.cpp, Ollama, Fireworks and most others share, and
 //! Claude's own.
 
+use super::picture::Picture;
 use reqwest::blocking::{Client as Http, RequestBuilder, Response};
 use reqwest::{redirect, Url};
 use serde_json::{json, Value};
@@ -215,17 +216,29 @@ impl Client {
 
     /// `schema` describes the JSON that the answer should be. Servers may ignore it.
     pub fn ask(&self, instructions: &str, data: &str, schema: &Value) -> Result<Said, Problem> {
+        self.ask_about(instructions, None, data, schema)
+    }
+
+    /// The same about a picture. A model that can't see may refuse it, or say nothing of it.
+    pub fn ask_about(&self, instructions: &str, picture: Option<&Picture>, data: &str, schema: &Value) -> Result<Said, Problem> {
+        let text = json!({ "type": "text", "text": data });
         match self.format {
-            Format::Chat => self.ask_chat(instructions, data, schema),
-            Format::Claude => self.ask_claude(instructions, data, schema),
+            Format::Chat => {
+                let content = picture.map(|p| json!([{ "type": "image_url", "image_url": { "url": p.data_url() } }, text]));
+                self.ask_chat(instructions, content.unwrap_or(json!(data)), schema)
+            }
+            Format::Claude => {
+                let image = |p: &Picture| json!({ "type": "image", "source": { "type": "base64", "media_type": Picture::KIND, "data": p.base64() } });
+                self.ask_claude(instructions, picture.map_or(json!(data), |p| json!([image(p), text])), schema)
+            }
         }
     }
 
-    fn ask_chat(&self, instructions: &str, data: &str, schema: &Value) -> Result<Said, Problem> {
+    fn ask_chat(&self, instructions: &str, content: Value, schema: &Value) -> Result<Said, Problem> {
         let url = self.at("chat/completions")?;
         let mut body = json!({
             "model": self.model,
-            "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": data }],
+            "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": content }],
             "response_format": { "type": "json_schema", "json_schema": { "name": "reading", "strict": true, "schema": schema } },
             "max_tokens": MAX_ANSWER,
             "temperature": 0,
@@ -255,13 +268,13 @@ impl Client {
         Ok(Said { text: choice["message"]["content"].as_str().unwrap_or("").to_string(), usage })
     }
 
-    fn ask_claude(&self, instructions: &str, data: &str, schema: &Value) -> Result<Said, Problem> {
+    fn ask_claude(&self, instructions: &str, content: Value, schema: &Value) -> Result<Said, Problem> {
         let url = self.at("messages")?;
         let body = json!({
             "model": self.model,
             "max_tokens": MAX_CLAUDE_ANSWER,
             "system": instructions,
-            "messages": [{ "role": "user", "content": data }],
+            "messages": [{ "role": "user", "content": content }],
             "output_config": { "effort": "low", "format": { "type": "json_schema", "schema": schema } },
         });
         let answer = self.send(|| self.http.post(url.clone()).json(&body))?;
@@ -370,6 +383,19 @@ pub(crate) mod tests {
             "model": "claude-haiku-5-5", "max_tokens": 4096, "system": "Sort", "messages": [{ "role": "user", "content": "DATA" }],
             "output_config": { "effort": "low", "format": { "type": "json_schema", "schema": { "type": "object" } } },
         }));
+    }
+
+    #[test]
+    fn a_picture_goes_in_the_persons_turn_in_each_format() {
+        let picture = Picture::halves([1, 2, 3], [4, 5, 6]).unwrap();
+        let (base, log) = service(vec![(200, chat_answer("{}"))]);
+        Client::chat(base, None, "m").unwrap().ask_about("Look", Some(&picture), "DATA", &json!({})).unwrap();
+        let content = log.lock().unwrap()[0].2["messages"][1]["content"].clone();
+        assert_eq!(content, json!([{ "type": "image_url", "image_url": { "url": picture.data_url() } }, { "type": "text", "text": "DATA" }]));
+        let (base, log) = service(vec![(200, json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": "{}" }] }))]);
+        claude(base).ask_about("Look", Some(&picture), "DATA", &json!({})).unwrap();
+        let content = log.lock().unwrap()[0].2["messages"][0]["content"].clone();
+        assert_eq!(content, json!([{ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": picture.base64() } }, { "type": "text", "text": "DATA" }]));
     }
 
     #[test]

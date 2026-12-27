@@ -6,7 +6,7 @@ Update this when a test layer, a check or a known Linux problem changes.
 
 | Layer | What it proves | Real account? |
 | --- | --- | --- |
-| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in and URLScan, finding secrets in contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
+| Core tests (`npm test`) | Paging, protections, scam signs, read-only limits, the exact form of every change to mail, saving and combining accounts, setup files, lists of scam sites, QR codes, sign-in, which part of a link is sent to URLScan, every answer about a page, finding secrets in contacts and the exact form of their removal, against fake servers and a stand-in for 1Password | No |
 | Dovecot tests | With a real mail server, reading over IMAP leaves mail unchanged, and filing moves only the one message | No |
 | Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
@@ -201,9 +201,13 @@ Rules, folders and topics from AI, with a remote service and with a model on the
 
 URLScan, once:
 
-- With AI reading on, a doubtful message with links gets a result or "The AI thinks a check of this site would help", and the URLScan account shows no new scan.
-- A wrong key is refused. With a real one, a check finishes and appears in the URLScan account as private.
-- "Not phishing, remove scan" opens that scan's page, and the page has a Report button.
+- First, from `mail-tidy/`: `cargo run --manifest-path core/Cargo.toml --example link_check < <file with the key>`. It scans GitHub's sign-in page privately. Nothing may say MISSING, the scan is private, and there is a password box.
+- With AI reading on and automatic checks off, a doubtful message with links gets a result or "The AI thinks a check of this link would help", and the URLScan account shows no new scan.
+- A wrong key is refused. With a real one, the dialog shows the address, a check finishes, and the scan appears in the URLScan account as private and with that same address.
+- "Scan the whole link" shows the whole address, and Cancel sends nothing.
+- With automatic checks on, only doubtful messages and possible scams that aren't obvious get a result, their addresses in the URLScan account have no personal part, and checking mail again starts no second scan for the same message. Stop works, and so does turning it off.
+- Without AI, and with a model that can't see, a check still finishes and Settings says that fake sign-in pages will often be missed.
+- "Not phishing, remove scan" opens that scan's page, also after a restart, and the page has a Report button.
 
 Gmail only:
 
@@ -277,7 +281,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Found in Spam | Not judged | Nothing was listed |
 | Read and unread mail unchanged | Passed | Passed |
 
-With a real URLScan key, earlier scans are found and no new one is started. Starting a scan from the app has not been tried. A setup file with real accounts, with and without sign-ins, was opened in empty folders with a password store of their own; a second computer has not been tried. The lists of scam sites were compared with real mail on both services. Pictures were read in Gmail; in Fastmail there was none to read.
+With a real URLScan key, earlier scans are found and no new one is started. Starting a scan from the app has not been tried, and neither has anything else about [checking links](ROADMAP.md#fr-27-check-links-automatically-in-plain-words) with a real key. A setup file with real accounts, with and without sign-ins, was opened in empty folders with a password store of their own; a second computer has not been tried. The lists of scam sites were compared with real mail on both services. Pictures were read in Gmail; in Fastmail there was none to read.
 
 Most of these checks were made in an isolated copy of the app, driven by a script, with a debug build. There, drawing the lists again takes several seconds with a large mailbox. A release build of the same code takes under one.
 

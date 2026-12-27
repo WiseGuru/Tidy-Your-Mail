@@ -110,19 +110,24 @@
 </dialog>
 <dialog id="check-dialog" aria-labelledby="check-title">
   <form id="check-form" method="dialog">
-    <h2 id="check-title">Check this site?</h2>
+    <h2 id="check-title">Check this link?</h2>
     <p><span id="check-address" class="search"></span></p>
-    <p>URLScan.io, a separate service, will learn this address and may open the site to look at it. The site may notice the visit.</p>
-    <p>Only the address above is sent. The rest of the link and the message stay on this computer. The app asks URLScan to keep the scan private.</p>
+    <p id="check-cut"></p>
+    <p>URLScan.io, a separate service, will learn this address and open the page. The site may notice the visit. The app asks URLScan to keep the scan private.</p>
+    <p>If you chose an AI model that can see, it gets a picture of the page. It isn't told the address or anything in the message.</p>
     <div id="check-key" hidden>
       <label class="field" for="urlscan-key">URLScan API key</label>
       <input id="urlscan-key" type="password" autocomplete="off" spellcheck="false">
       <p>You only need to add this once. To get a key, make an account at urlscan.io.</p>
     </div>
+    <div id="check-auto-box">
+      <label class="tick"><input id="check-auto" type="checkbox"> Check links in doubtful mail automatically from now on</label>
+      <p>The app then picks the main link and leaves out the part that could stand for you, without asking each time. You can turn this off in Settings.</p>
+    </div>
     <p id="check-error" class="error" role="alert"></p>
     <div class="row">
       <button type="button" id="check-cancel" class="quiet">Cancel</button>
-      <button type="submit" id="check-go" class="main">Check site</button>
+      <button type="submit" id="check-go" class="main">Check link</button>
     </div>
   </form>
 </dialog>
@@ -368,8 +373,10 @@
     <div id="ai-keys"></div>
   </section>
   <section>
-    <h3>URLScan key</h3>
-    <p>Used when you ask to check a site. If an AI model reads your mail, the app also looks for earlier scans of sites in doubtful messages. That never opens the site, but URLScan learns its name. Now: <b id="key-state"></b></p>
+    <h3>Checking links</h3>
+    <p>URLScan.io, a separate service, can open the page behind a link so that you don't have to. An AI model then looks for fake sign-in pages. This needs a URLScan key of your own. Now: <b id="key-state"></b></p>
+    <label class="tick"><input id="links-auto" type="checkbox"> Check links in doubtful mail automatically</label>
+    <p>For each doubtful message, the app sends URLScan its main link, without the part that could stand for you. URLScan opens the page, and the site may notice the visit. A picture of the page goes to your AI model. <span id="links-ai"></span></p>
     <form id="key-form">
       <label class="field" for="new-key">New key</label>
       <input id="new-key" type="password" autocomplete="off" spellcheck="false" required>

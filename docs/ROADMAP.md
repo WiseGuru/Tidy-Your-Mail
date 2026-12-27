@@ -95,6 +95,7 @@ Current version: **0.3.0**.
 | FR-24 | [Let the AI write rules and suggest folders](#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | Built; waits for a check with real accounts |
 | FR-25 | [One "Mark as…" menu](#fr-25-one-mark-as-menu) | 2026-12-27 | Built; waits for a look in the installed app |
 | FR-26 | [Sort senders by topic](#fr-26-sort-senders-by-topic) | 2026-12-27 | Built; waits for a check with real accounts, and the phone's screens for a build |
+| FR-27 | [Check links automatically, in plain words](#fr-27-check-links-automatically-in-plain-words) | 2026-12-27 | Built; waits for a first scan with a real key |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -166,7 +167,7 @@ Also scan the Spam folder and list messages that look genuine, so the person can
 
 Review messages for signs of phishing and list the suspicious ones with a plain reason for each. Use the SPF, DKIM and DMARC results first, then the links, and a private URLScan.io scan where those leave doubt. Skip the scan when a message is already obviously phishing.
 
-**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** start one URLScan check with a real key. Earlier scans are already looked up correctly.
+**Built, all three steps.** The signs are in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). URLScan checks are now part of [FR-27](#fr-27-check-links-automatically-in-plain-words).
 
 **Links that open the sender's own site.** Services that send notices for others show one site and open their own. So does a scammer with a domain of their own who writes a bank's address in the text. The owner decided on 2026-12-26 that such a link counts less after earlier mail from the sender, and that context matters: links to social sites at the end of a message aren't suspicious, links that ask for an action are. Where a link stands in the message is not used, because the sender chooses that. The app goes by where the link leads (`is_social`) and by the words of the link and its sentence (`ACTIONS`). Those are English, so in other languages no link counts as asking.
 
@@ -186,7 +187,6 @@ Why it works as it does:
 - **Not covered yet:** phone companies, health insurers, pharmacies, airlines, toll services, state agencies and several shops, because no reliable list of their sending domains was found.
 - **No mail libraries, raw messages or provider spam scores.** Fastmail's and Gmail's APIs already return a message's parts and their own check. IMAP does neither, so [the phone app](#fr-20-read-and-answer-mail-on-an-android-phone) needs a library to read headers, and still asks for single parts. Raw mail would bring every attachment with it, and repeating the check here would tell DNS servers who writes to the person.
 - **Hidden text alone is no sign**, because ordinary newsletters hide their preview line.
-- **Only the site's address goes to URLScan.** Opening a full link can confirm the address is live, use up a one-time link, or unsubscribe or approve something, and it can contain a sign-in token. The cost is missing a bad page on an otherwise normal site.
 - **Earlier scans are looked up first**, since that doesn't open the site.
 - **A clean result never lowers suspicion.** Phishing pages can hide from scanners.
 - **Removal is by request.** URLScan's [API](https://docs.urlscan.io/apis/urlscan-openapi) has no way to delete an ordinary scan, and its [FAQ](https://docs.urlscan.io/pages/faq) says to use the Report button on the scan's page, so the app opens that page. Live scans can be purged by an app, but they need a paid URLScan Pro account.
@@ -485,3 +485,42 @@ The owner decided on 2026-12-27:
 - In the code a topic is a `Theme`, because `Topic` in `filing.rs` is a folder to file into.
 - **The lists are in `themes.rs`.** Before adding a website, check that the company's own pages are there. About 40 of the first 257 refused to be read by a program, so those rest on their domain and mail records. A wrong entry puts mail in the wrong group and costs nothing more.
 - A filter is split at 1,000 characters, because Gmail's limit is said to be about 1,500 and Google doesn't document it.
+
+## FR-27: Check links automatically, in plain words
+
+The owner asked on 2026-12-27 for private scans of suspicious links that start by themselves, only for a message's main link, with an answer that anyone understands, above all about pages that steal sign-ins.
+
+**Built on 2026-12-27; no scan has been started with a real key yet.** What it does is in the [README](../mail-tidy/README.md#check-a-link-with-urlscan), the guards in [SECURITY.md](SECURITY.md). It is off until the person turns it on.
+
+The owner decided on 2026-12-27, which replaces the rule in [FR-16](closed/fr-16.md) that every new scan needs a yes:
+
+- **Sent without asking: the link without its personal parts.** The whole link goes only after a yes to that exact address.
+- **Scanned: doubtful mail that the AI reads, and possible scams that aren't obvious.** Never obvious scams, likely spam or mail aimed at an AI.
+
+**Left to do:**
+
+- Run `link_check` and the URLScan checks in [TESTING.md](TESTING.md#by-hand) with a real key. URLScan's results can't be read without one, so the names of the fields come from its documentation only.
+- Run [the test with sign-in pages](AI_BENCHMARK.md#telling-fake-sign-in-pages-from-real-ones) with GLM 5.3 Flash, which needs a key. Gemma 4 12B passed it.
+- Steam and other companies missing from `companies.rs` get at most a caution. Add those that scams pose as most.
+- Count wrong warnings and "Couldn't tell" on real mail. If most are "Couldn't tell" because links go through click counters, look at the first decision again.
+- Checks of links on the phone.
+
+Why it works as it does:
+
+- **The AI only says what the picture shows, and the app's code decides.** The model isn't told the address or anything about the message, so neither can sway it. A page can still lie in its picture, but only about whose it is, and that is what the app compares with the address.
+- **The company counts only if it is in `companies.rs`**, and the app shows its own spelling. So a page can't put words into the window.
+- **Personal details asked under a company's name are only a caution**, because surveys and a company's partners do that too. So is a password asked on a site where anyone can have a page, such as SharePoint, under that site's own name.
+- **A clean scan of another page on the site says nothing.** Only the same address counts.
+- **The AI picks a site by number and the app finds that site's main link**, so the question about sites and its [benchmark](AI_BENCHMARK.md#picking-a-site-to-look-up) are unchanged.
+- **Click counters aren't opened without their code.** They would only show an error.
+- **The picture isn't shown in the app**, because it can be a convincing fake.
+- **Each message is tried once.**
+
+**Other services, looked at on 2026-12-27:**
+
+| Service | Decision |
+| --- | --- |
+| CheckPhish | No. 25 scans a day, no documented private setting, and result pages can be public. Its useful part, naming the imitated company, is what the AI and `companies.rs` do here |
+| Cloudflare URL Scanner | No. Public unless paid for |
+| Google Safe Browsing | Still declined, as in [FR-10](#fr-10-check-qr-codes-and-known-bad-sites). The only one worth looking at again: it checks a whole link without a visit, but each person needs a Google key |
+| VirusTotal, URLhaus, OpenPhish, PhishTank | No. A key for each person, no commercial use, too small, or closed to new users |

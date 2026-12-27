@@ -78,6 +78,21 @@ Seconds are for one message of real mail on an RTX 3090, with two or four read a
 
 **All 11 models tried picked the right site in all 8**, including the scam that said not to check it. They were Haiku, DeepSeek, GLM 5.3 Flash, HY4, MiniMax, Nemotron Lightning, Qwen3.5 9B, and Gemma E4B, 12B, 12B (QAT) and 26B (QAT). Needless lookups in the other 5 ranged from none (Gemma 12B, Qwen3.5 9B) to all (Nemotron), mostly for a website in a signature. Such a lookup doesn't open the site.
 
+### Telling fake sign-in pages from real ones
+
+`pages.jsonl` lists 91 public URLScan screenshots, collected on 2026-12-27 for [FR-27](ROADMAP.md#fr-27-check-links-automatically-in-plain-words) and labelled by looking at each one: 42 fake sign-in pages of 13 companies, and 49 honest pages. Among the honest ones are pages with "Sign in with Google" buttons, a Microsoft sign-in in another company's colors, and articles about the companies. The model sees the picture, and the app compares its answer with the address. URLScan's own verdict is left out.
+
+The bar for turning this on with a model: no honest page gets a warning, and at least 80% of the fakes do.
+
+| Model | Honest pages with a warning | Fakes caught | Time for each |
+| --- | --- | --- | --- |
+| Gemma 4 12B (QAT) with `mmproj-F16.gguf`, on a Mac with 16 GB | 0 of 49 | 39 of 42 (93%) | 9 s |
+
+- **The three it missed got "Be careful" instead.** One poses as Steam, which isn't in `companies.rs`. Two show an Excel sign-in over an invoice, and the model named the company on the invoice.
+- **GLM 5.3 Flash hasn't been tried**, because that needs a key.
+- **The set is easy in one way:** each fake was open when it was scanned. It doesn't show how often a fake hides from the scanner.
+- **Claude chose and labelled the pages**, and wrote the prompt before that. Tuning the prompt on this set would make its score meaningless.
+
 ## Judged by the owner
 
 On 2026-12-25 the owner judged 30 of the 200 real messages, without seeing which model wrote what. Half were picked because the models disagreed on them, so these numbers are lower than they would be for ordinary mail. Six models had their summaries on the page.
@@ -145,7 +160,12 @@ core/target/release/examples/ai_bench final file:<model.gguf> --device Vulkan0 -
 node bench/score.mjs final 7                     # a table of every model
 node bench/score.mjs final 7 --misses <model>    # each wrong answer
 node bench/score.mjs sites                       # after ai_bench sites <model>
+
+node bench/get-pages.mjs                         # the pictures, into bench/pages, which git ignores
+cargo run --release --example page_bench --manifest-path core/Cargo.toml -- file:<model.gguf>
 ```
+
+`page_bench` prints its own score. With `labels` instead of a model it tests only the app's part, with the right answers given.
 
 - **Check the graphics card first.** Other models on it make the speed wrong, or the load fail.
 - **Paid models** need `FIREWORKS_API_KEY` or `ANTHROPIC_API_KEY`, and `--price`. All runs together stop at `--limit`, which is $5 unless changed. All options are at the top of `core/examples/ai_bench.rs`.

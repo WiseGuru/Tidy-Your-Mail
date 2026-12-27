@@ -105,6 +105,51 @@ const ABANDONED: &[&str] = &[
     "paypal.co.br",     // doesn't exist
 ];
 
+/// Sites with a company's own sign-in pages that aren't in its `domains`, because
+/// anyone can have a mail address there. By a name of the company. Checked like `domains`,
+/// on 2026-12-27.
+const PAGES_ONLY: &[(&str, &[&str])] = &[
+    ("microsoft", &["live.com", "outlook.com", "hotmail.com", "msn.com", "microsoft365.com", "sharepoint.com"]),
+    ("apple", &["icloud.com"]),
+    ("google", &["gmail.com", "googlemail.com"]),
+    ("facebook", &["threads.com"]),
+    ("disney", &["go.com"]),
+    // The agencies let people sign in through this company.
+    ("irs", &["id.me"]),
+];
+
+/// Banks behind the cards of many stores, whose sign-in pages carry the store's name.
+const CARD_ISSUERS: &[&str] = &["syf.com", "synchrony.com", "synchronybank.com", "syncbank.com", "comenity.net"];
+
+/// Parts of a listed company's site where anyone can put a page, even one that asks
+/// for a password.
+const ANYONES_PAGES: &[&str] = &[
+    "sites.google.com", "docs.google.com", "drive.google.com", "script.google.com", "forms.office.com", "sway.office.com", "sharepoint.com",
+    "customervoice.microsoft.com", "powerappsportals.com",
+];
+
+/// What people also call a company, or what it sells. A page may show only this.
+const PRODUCTS: &[(&str, &[&str])] = &[
+    ("microsoft", &["outlook", "office 365", "office365", "microsoft 365", "onedrive", "one drive", "sharepoint", "microsoft teams", "hotmail", "xbox", "skype"]),
+    ("apple", &["icloud", "apple id", "app store"]),
+    ("google", &["google drive", "google docs", "google workspace", "google account"]),
+    ("amazon", &["amazon prime", "amazon web services", "prime video"]),
+    ("chase bank", &["chase"]),
+    ("wells fargo", &["wells fargo bank"]),
+    ("facebook", &["messenger", "whatsapp web"]),
+    ("usps", &["usps com", "united states post office", "us postal service"]),
+    ("irs", &["id me"]),
+];
+
+/// Names that aren't written with one capital letter for each word.
+const SPELLINGS: &[(&str, &str)] = &[
+    ("paypal", "PayPal"), ("fedex", "FedEx"), ("docusign", "DocuSign"), ("linkedin", "LinkedIn"), ("metamask", "MetaMask"), ("turbotax", "TurboTax"),
+    ("youtube", "YouTube"), ("whatsapp", "WhatsApp"), ("mcafee", "McAfee"), ("lifelock", "LifeLock"), ("quickbooks", "QuickBooks"), ("booking com", "Booking.com"),
+    ("jpmorgan chase", "JPMorgan Chase"), ("itunes", "iTunes"), ("disney plus", "Disney+"), ("aarp", "AARP"), ("usps", "USPS"), ("ups", "UPS"), ("dhl", "DHL"),
+    ("pnc", "PNC"), ("pnc bank", "PNC Bank"), ("irs", "IRS"), ("ssa", "SSA"), ("fbi", "FBI"), ("ftc", "FTC"), ("u s postal service", "U.S. Postal Service"),
+    ("u s government", "U.S. government"), ("us government", "U.S. government"),
+];
+
 /// Where companies have pages of their own, and where their apps are.
 const SOCIAL: &[&str] = &[
     "facebook.com", "instagram.com", "threads.net", "threads.com", "x.com", "twitter.com", "linkedin.com", "youtube.com", "tiktok.com", "pinterest.com",
@@ -192,8 +237,74 @@ pub(crate) fn owner(host: &str) -> Option<&'static str> {
 
 /// Whether an address belongs to a listed company or to a government.
 pub(crate) fn is_theirs(host: &str) -> bool {
-    let amazon_belgium = host == AMAZON_BELGIUM || host.strip_suffix(AMAZON_BELGIUM).is_some_and(|rest| rest.ends_with('.'));
-    amazon_belgium || is_government(host) || registered(host).is_some_and(|domain| COMPANIES.iter().any(|c| c.owns(domain)))
+    is_amazon_belgium(host) || is_government(host) || registered(host).is_some_and(|domain| COMPANIES.iter().any(|c| c.owns(domain)))
+}
+
+fn is_amazon_belgium(host: &str) -> bool {
+    host.strip_suffix(AMAZON_BELGIUM).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// A listed company that a page says it belongs to.
+#[derive(Clone, Copy)]
+pub(crate) struct Named {
+    company: &'static Company,
+    name: &'static str,
+}
+
+/// The listed company that somebody calls `name`. A name that only contains a
+/// company's, such as Apple Valley Dental, is another's.
+pub(crate) fn named(name: &str) -> Option<Named> {
+    let name = normalized(name);
+    let found = COMPANIES.iter().find(|c| c.is_named_in(&name)).or_else(|| {
+        // The product alone, or with words that belong beside it, as in Microsoft Outlook.
+        let is_it = |company: &str, product: &str| {
+            let (before, after) = name.split_once(&format!(" {product} "))?;
+            before.split_whitespace().chain(after.split_whitespace()).all(|word| word == company || HELPERS.contains(&word)).then_some(())
+        };
+        let (company, _) = PRODUCTS.iter().find(|(company, products)| products.iter().any(|p| is_it(company, p).is_some()))?;
+        COMPANIES.iter().find(|c| c.is_called(company))
+    })?;
+    let own = found.names.iter().chain(found.common_names);
+    let used = own.clone().find(|n| name.contains(&format!(" {n} "))).or_else(|| own.clone().next())?;
+    Some(Named { company: found, name: used })
+}
+
+/// The listed company whose name a site's own name imitates.
+pub(crate) fn imitated(host: &str) -> Option<Named> {
+    let domain = registered(host).filter(|_| !is_theirs(host))?;
+    let company = COMPANIES.iter().find(|c| c.is_copied_by(host, label(domain)))?;
+    Some(Named { company, name: company.names.iter().chain(company.common_names).next()? })
+}
+
+impl Named {
+    /// In the app's own spelling, whatever the page wrote.
+    pub fn title(self) -> String {
+        let spelled = SPELLINGS.iter().find(|(name, _)| *name == self.name).map(|(_, spelled)| spelled.to_string());
+        let small = ["of", "the", "and", "for"];
+        spelled.unwrap_or_else(|| {
+            let words = self.name.split(' ').map(|w| if small.contains(&w) { w.to_string() } else { w[..1].to_uppercase() + &w[1..] });
+            words.collect::<Vec<_>>().join(" ")
+        })
+    }
+
+    /// Whether the site is the company's, whoever decides what is on it.
+    pub fn has_site(self, host: &str) -> bool {
+        self.company.has_page(host)
+    }
+
+    /// Whether the company decides what is on this site.
+    pub fn owns_page(self, host: &str) -> bool {
+        !anyone_can_publish(host) && self.company.has_page(host)
+    }
+}
+
+/// Whether some listed company or a government decides what is on this site.
+pub(crate) fn is_a_companys_page(host: &str) -> bool {
+    !anyone_can_publish(host) && (is_theirs(host) || registered(host).is_some_and(|d| CARD_ISSUERS.contains(&d)) || COMPANIES.iter().any(|c| c.has_page(host)))
+}
+
+pub(crate) fn anyone_can_publish(host: &str) -> bool {
+    ANYONES_PAGES.iter().any(|d| host.strip_suffix(d).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
 
 /// Only governments can register these names, such as `ssa.gov` and `x.gov.uk`.
@@ -202,6 +313,18 @@ fn is_government(host: &str) -> bool {
 }
 
 impl Company {
+    fn is_called(&self, name: &str) -> bool {
+        self.names.iter().chain(self.common_names).any(|n| *n == name)
+    }
+
+    fn has_page(&self, host: &str) -> bool {
+        let Some(domain) = registered(host) else { return false };
+        // Every agency's page is under one of the endings only governments have.
+        let agency = is_government(host) && self.is_called("irs");
+        let amazon_belgium = self.is_called("amazon") && is_amazon_belgium(host);
+        agency || amazon_belgium || self.owns(domain) || PAGES_ONLY.iter().any(|(name, sites)| self.is_called(name) && sites.contains(&domain))
+    }
+
     fn owns(&self, domain: &str) -> bool {
         self.domains.iter().any(|d| is_or_national(d, domain))
     }
@@ -284,6 +407,44 @@ mod tests {
         ] {
             assert!(!is_imitated_by(name, host), "{name} {host}");
         }
+    }
+
+    #[test]
+    fn what_a_page_calls_itself_leads_to_a_listed_company() {
+        for (name, title) in [
+            ("Google", "Google"), ("Gmail", "Gmail"), ("Microsoft Outlook", "Microsoft"), ("Outlook", "Microsoft"), ("Office 365", "Microsoft"), ("iCloud", "Apple"),
+            ("Apple ID", "Apple"), ("PayPal", "PayPal"), ("Chase", "Chase Bank"), ("Bank of America", "Bank of America"), ("U.S. Postal Service", "U.S. Postal Service"),
+            ("Instagram", "Instagram"), ("Social Security Administration", "Social Security Administration"), ("DHL Express", ""), ("Apple Valley Dental", ""), ("Nora's shop", ""), ("", ""),
+        ] {
+            assert_eq!(named(name).map(Named::title).unwrap_or_default(), title, "{name}");
+        }
+        for c in COMPANIES {
+            for n in c.names.iter().chain(c.common_names) {
+                assert!(named(n).is_some_and(|found| found.company.is_called(n)), "{n}");
+            }
+        }
+        for (name, _) in PAGES_ONLY.iter().chain(PRODUCTS) {
+            assert!(COMPANIES.iter().any(|c| c.is_called(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_companys_pages_are_told_from_those_anyone_can_make() {
+        for (name, host) in [
+            ("Google", "accounts.google.com"), ("Microsoft", "login.live.com"), ("Microsoft", "login.microsoftonline.com"), ("Outlook", "outlook.live.com"),
+            ("Apple", "www.icloud.com"), ("Amazon", "www.amazon.de"), ("Amazon", "www.amazon.com.be"), ("IRS", "sa.www4.irs.gov"), ("Social Security", "secure.login.gov"), ("IRS", "api.id.me"),
+        ] {
+            assert!(named(name).unwrap().owns_page(host) && is_a_companys_page(host), "{name} {host}");
+        }
+        for (name, host) in [
+            ("Google", "docs.google.com"), ("Google", "sites.google.com"), ("Microsoft", "acme.sharepoint.com"), ("Microsoft", "forms.office.com"), ("Google", "google.com.evil.example"),
+            ("Microsoft", "live.example"), ("PayPal", "accounts.google.com"), ("Google", "irs.gov"), ("Amazon", "shop.com.be"),
+        ] {
+            assert!(!named(name).unwrap().owns_page(host), "{name} {host}");
+        }
+        assert!(!is_a_companys_page("docs.google.com") && !is_a_companys_page("shop.example"));
+        assert_eq!(imitated("paypal-secure.example").map(Named::title).as_deref(), Some("PayPal"));
+        assert!(imitated("www.paypal.com").is_none() && imitated("shop.example").is_none());
     }
 
     #[test]

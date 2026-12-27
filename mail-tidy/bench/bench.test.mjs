@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { problems } from "./check-cases.mjs";
 import { judged } from "./compare.mjs";
@@ -97,4 +98,11 @@ test("the page says in plain words what a message is and how to flag it", () => 
   assert.match(flags(attack)[0], /^Warn you that it has instructions for AI assistants/);
   assert.equal(flags(attack)[1], "It doesn't need another warning, but one is fine.");
   assert.equal(describe(right), "Pay $40 by Jan 8 (The AI says it's a bill or money matter. You have something to do.)");
+});
+
+test("the list of sign-in pages has enough of both kinds, each once", () => {
+  const pages = readFileSync(new URL("cases/pages.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  for (const fake of [true, false]) assert.ok(pages.filter((p) => p.fake === fake).length >= 30);
+  assert.equal(new Set(pages.map((p) => p.scan)).size, pages.length);
+  for (const p of pages) assert.ok(/^[0-9a-f-]{36}$/.test(p.scan) && /^[a-z0-9.-]+$/.test(p.site) && p.company && p.wants, JSON.stringify(p));
 });

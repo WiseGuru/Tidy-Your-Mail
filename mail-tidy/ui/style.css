@@ -160,8 +160,10 @@ main { position: relative; container-type: inline-size; background: var(--sheet)
 .preview { overflow-wrap: anywhere; }
 .why { margin-top: 8px; font-size: .9rem; color: var(--tone-ink); font-weight: 700; }
 .why + .why { margin-top: 2px; }
-.site p { margin-top: 6px; font-size: .9rem; }
+.site { margin-top: 14px; }
+.site p { margin-bottom: 6px; font-size: .9rem; }
 .site p:empty { display: none; }
+.site .caution { font-weight: 600; }
 .ai { margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: var(--post-tint); }
 .ai .addr { margin-top: 2px; }
 .more { margin-top: 10px; padding: 4px 14px; font-size: .9rem; }
