@@ -317,8 +317,9 @@ impl Client {
                 MAX_TRASH,
                 |done, of| progress("Seeing what you usually delete", done, of),
             )?;
-            for mut m in raw.iter().filter_map(message) {
+            for (mut m, v) in raw.iter().filter_map(|v| Some((message(v)?, v))) {
                 m.trashed = true;
+                m.places = folders.places(ids_of(v));
                 in_trash.insert(m.id.clone());
                 messages.push(m);
             }
@@ -331,7 +332,7 @@ impl Client {
                 MAX_SPAM,
                 |done, of| progress("Looking for real mail in Spam", done, of),
             )?;
-            messages.extend(raw.iter().filter_map(message).filter(|m| !in_trash.contains(&m.id)).map(|m| Message { spam: true, ..m }));
+            messages.extend(raw.iter().filter_map(|v| Some(Message { spam: true, places: folders.places(ids_of(v)), ..message(v)? })).filter(|m| !in_trash.contains(&m.id)));
             if found > MAX_SPAM {
                 notices.push(format!("Only the newest {MAX_SPAM} of {found} messages in Spam were checked."));
             }
@@ -353,7 +354,8 @@ impl Client {
             m.filed = v["mailboxIds"].as_object().is_some_and(|ids| {
                 ids.keys().any(|id| !everyday.contains(id) && !skip.contains(id))
             });
-            m.folders = folders.topics(v["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.as_str()));
+            m.folders = folders.topics(ids_of(v));
+            m.places = folders.places(ids_of(v));
             messages.push(m);
         }
         if total > limit {
@@ -609,6 +611,11 @@ impl Service for Changer {
     }
 }
 
+/// The folders that Fastmail says a message is in.
+fn ids_of(v: &Value) -> impl Iterator<Item = &str> {
+    v["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.as_str())
+}
+
 fn message(v: &Value) -> Option<Message> {
     let keyword = |k: &str| v["keywords"][k].as_bool().unwrap_or(false);
     let text = |v: &Value, max| clean_text(v.as_str().unwrap_or(""), max);
@@ -832,6 +839,8 @@ pub(crate) mod tests {
         assert_eq!(count(|m| m.spam), 1);
         assert_eq!(mb.folders, [KnownFolder { id: "cu".into(), path: "Bills".into() }], "a folder for a year counts as the one it is in");
         assert!(mb.messages.iter().all(|m| m.folders == if m.filed { vec!["cu".to_string()] } else { vec![] }));
+        assert!(mb.messages.iter().filter(|m| !m.trashed && !m.spam).all(|m| m.places == if m.filed { vec!["Inbox", "Bills"] } else { vec!["Inbox"] }));
+        assert!(mb.messages.iter().filter(|m| m.trashed).all(|m| m.places == ["Trash"]));
         assert_eq!(mb.web_account, "acc");
         assert!(mb.people.contacts.contains("nora@family.example"));
         assert!(mb.people.written_to.contains("friend@x.example"));

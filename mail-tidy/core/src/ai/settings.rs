@@ -145,6 +145,7 @@ impl Store {
             for account in self.list()? {
                 delete(&self.readings_file(&account))?;
                 delete(&self.folder_choices_file(&account))?;
+                delete(&self.theme_choices_file(&account))?;
             }
         }
         Ok(())

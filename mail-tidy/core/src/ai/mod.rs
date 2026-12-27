@@ -15,4 +15,5 @@ pub mod run;
 pub mod scenario;
 pub mod settings;
 pub mod sites;
+pub mod themes;
 pub mod usage;

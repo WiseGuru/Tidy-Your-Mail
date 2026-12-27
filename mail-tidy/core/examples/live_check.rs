@@ -58,6 +58,7 @@ fn print_saved(folder: &str) -> Result<(), String> {
         ("Possible scams", &all.read_suspicious),
         ("Found in Spam", &all.spam_rescues),
         ("Looks like spam", &all.likely_spam),
+        ("New list mail", &all.new_list_mail),
     ];
     for account in &all.accounts {
         println!("{:?}: {} messages, {} senders that could go, {} rules", account.provider, account.scanned, account.delete_groups.len(), account.rules.len());
@@ -165,6 +166,7 @@ fn print_counts(mailbox: &Mailbox) {
     println!("Possible scams:       {} listed, {} texts read", report.read_suspicious.len(), count(|m| m.body.is_some()));
     println!("Real mail in Spam:    {}", report.spam_rescues.len());
     println!("Looks like spam:      {}", report.likely_spam.len());
+    println!("New list mail:        {} senders", report.new_list_mail.len());
     let address = [&report.read_known, &report.read_urgent, &report.read_services, &report.read_check, &report.spam_rescues].into_iter().flatten().find_map(|i| i.web_address.as_deref());
     println!("Web address shape:    {}", address.map_or("nothing listed to open".into(), without_ids));
     println!("Could go, rules:      {}, {}", report.delete_groups.len(), report.rules.len());

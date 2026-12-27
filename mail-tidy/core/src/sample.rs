@@ -34,6 +34,16 @@ const LISTS: &[Sender] = &[
         subjects: &["Your week in steps", "You missed your goal", "A new badge is waiting"] },
     Sender { name: "Rosewood Garden Club", email: "list@rosewoodgardenclub.example", count: 18, every_days: 9, first_days_ago: 4, deletes: 0, filed: true,
         subjects: &["Meeting notes", "Seed swap this Saturday", "Winter pruning tips"] },
+    Sender { name: "Simmer Street", email: "hello@simmerstreet.example", count: 34, every_days: 5, first_days_ago: 2, deletes: 4, filed: false,
+        subjects: &["Our best soup recipe", "Sheet pan suppers", "What to do with a ham bone", "Baking for a crowd"] },
+    Sender { name: "Corner Basket Groceries", email: "savings@cornerbasket.example", count: 46, every_days: 4, first_days_ago: 1, deletes: 5, filed: false,
+        subjects: &["Your weekly ad is here", "Digital coupons for the weekend", "Fresh produce, lower prices"] },
+    Sender { name: "Corner Basket", email: "orders@cornerbasket.example", count: 4, every_days: 21, first_days_ago: 9, deletes: 0, filed: false,
+        subjects: &["Your order is ready for pickup"] },
+    Sender { name: "Dana Reyes for Senate", email: "team@danareyes.example", count: 88, every_days: 1, first_days_ago: 0, deletes: 5, filed: false,
+        subjects: &["Midnight deadline", "Did you see this poll?", "Dana needs you tonight", "One last ask"] },
+    Sender { name: "Lakeview Voters Guild", email: "news@lakeviewvoters.example", count: 25, every_days: 5, first_days_ago: 3, deletes: 5, filed: false,
+        subjects: &["What's on your ballot", "Meet the candidates", "Election results, town by town"] },
 ];
 
 type One = (&'static str, &'static str, &'static str, &'static str, i64, bool, bool);
@@ -61,6 +71,7 @@ const SINGLES: &[One] = &[
     ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your November statement is available.", 36, false, true),
     ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your October statement is available.", 66, false, true),
     ("Cedar Valley Credit Union", "statements@cedarvalleycu.example", "Your statement is ready", "Your September statement is available.", 97, false, true),
+    ("Juniper Street Books", "news@juniperstreetbooks.example", "New in paperback this week", "Six novels our staff can't stop talking about.", 1, true, true),
 ];
 /// Senders whose address failed the mail service's check.
 const FORGED: &[&str] = &["alert@cedar-valley-verify.example", "winner@grand-prize.example"];
@@ -87,6 +98,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
                 can_unsubscribe: true,
                 trashed: i * s.every_days < 45 && i % 10 < s.deletes,
                 filed: s.filed,
+                places: vec![if i * s.every_days < 45 && i % 10 < s.deletes { "Trash" } else if s.filed { "Clubs" } else { "Inbox" }.into()],
                 auth: Auth::Pass,
                 ..Default::default()
             });
@@ -105,6 +117,7 @@ pub fn mailbox(now: DateTime<Utc>) -> Mailbox {
             can_unsubscribe: bulk && !NO_UNSUBSCRIBE.contains(&email),
             auth: if FORGED.contains(&email) { Auth::Fail } else { Auth::Pass },
             spam: IN_SPAM.contains(&subject),
+            places: vec![if IN_SPAM.contains(&subject) { "Spam" } else { "Inbox" }.into()],
             body: unread.then(Body::default),
             ..Default::default()
         });
@@ -175,6 +188,7 @@ mod tests {
         assert_eq!(from(&r.read_suspicious), ["june.abernathy", "alert", "theo.whitfield", "benefits"],
             "a friend's stolen account, a forged bank, a borrowed name and a false agency");
         assert_eq!(from(&r.likely_spam), ["news"]);
+        assert_eq!(r.new_list_mail.iter().map(|i| i.from_name.as_str()).collect::<Vec<_>>(), ["Juniper Street Books"]);
         assert_eq!(from(&r.spam_rescues), ["theo"], "a contact, but not the prize");
         assert_eq!(from(&r.read_urgent), ["alerts"], "the real credit union, not the forged one");
         assert_eq!(from(&r.read_services), ["digest", "statements"]);

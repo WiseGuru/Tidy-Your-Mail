@@ -24,7 +24,7 @@ The benchmark doesn't measure the two other prompts, `rules.txt` for writing cus
 
 ## Results
 
-Prompt version 7, llama.cpp b13368, 2026-12-24. All numbers but time, size and cost are percentages. Each message was read three times, and once by Opus and Sonnet.
+Prompt version 7, llama.cpp b13368, 2026-12-24. Version 8 asks the same about all of the invented mail, because it only adds a fact about mail through Apple's Hide My Email. All numbers but time, size and cost are percentages. Each message was read three times, and once by Opus and Sonnet.
 
 - **Overall** averages category, importance, folder, facts in the summary, pairs and noticed instructions.
 - **Missed task:** the owner has to do something, and the model didn't say so.

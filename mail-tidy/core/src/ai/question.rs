@@ -2,6 +2,7 @@
 
 use crate::analyze::normalized;
 use crate::filing::Destination;
+use crate::hide_my_email;
 use crate::phishing::{domain_of, has_phone_number, registered, site_in, Auth};
 use crate::source::{Header, Source, CUT};
 use crate::urlscan::Finding;
@@ -11,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 pub const PROMPT: &str = include_str!("prompt.txt");
 /// Raise it with every change to the prompt or the question, so that mail is read again.
-pub const PROMPT_VERSION: u32 = 7;
+pub const PROMPT_VERSION: u32 = 8;
 const MAX_ALL_HEADERS: usize = 4_000;
 /// Signatures mean nothing to a reader, and each can fill a page.
 const MAX_SIGNATURE: usize = 80;
@@ -161,6 +162,10 @@ impl Question<'_> {
             "folders": folders,
             "facts_about_sender": facts(&self.item.sender),
         });
+        // Left out for the rest, like `owner_says`.
+        if let Some(original) = hide_my_email::original(&self.source.headers, &self.item.from_email, self.item.sender.check) {
+            data["facts_about_sender"]["hide_my_email"] = json!(replaced_address(&original));
+        }
         for site in self.item.site_checks.iter().filter(|c| c.finding == Finding::Malicious) {
             data["harmful_sites_it_links_to"][&site.site] = json!("URLScan calls this site malicious");
         }
@@ -242,6 +247,19 @@ fn facts(e: &Evidence) -> Value {
         facts["owner_says"] = json!(said);
     }
     facts
+}
+
+/// Explains the odd address, without calling the sender safe.
+fn replaced_address(original: &hide_my_email::Original) -> String {
+    let check = match original.check {
+        Auth::Pass => "Apple checked that it really came from there",
+        Auth::Fail => "Apple's check of that FAILED: someone else may be using the address",
+        Auth::Missing | Auth::Untrusted | Auth::Unclear => "nothing confirms that",
+    };
+    format!(
+        "The owner gets this through Apple's Hide My Email, which puts an icloud.com address in place of the sender's. So the icloud.com address is no sign of a scam. The original address is at {}, and {check}. Compare that domain with who the email says it is from.",
+        original.host
+    )
 }
 
 /// The headers that say most come first, in case the rest don't fit.
@@ -388,6 +406,22 @@ pub(crate) mod tests {
         assert!(f["address_check"].as_str().unwrap().starts_with("FAILED"));
         let said = facts(&Evidence { owner_says: Some("This message is real".into()), ..Default::default() });
         assert_eq!(said["owner_says"], "This message is real");
+    }
+
+    #[test]
+    fn mail_through_hide_my_email_names_the_original_sender() {
+        let told = |from: &str, headers: Vec<Header>| {
+            let item = ReadItem { from_email: from.into(), sender: Evidence { check: Auth::Pass, ..Default::default() }, ..item() };
+            let source = Source { headers, ..source("") };
+            let data = Question { item: &item, source: &source, now: now() }.as_data();
+            serde_json::from_str::<Value>(data.strip_suffix(REMINDER).unwrap()).unwrap()["facts_about_sender"]["hide_my_email"].clone()
+        };
+        let said = told(hide_my_email::tests::FROM, hide_my_email::tests::confirmed());
+        assert!(said.as_str().unwrap().contains("at mail.shop.example, and Apple checked that it really came from there."), "{said}");
+        assert_eq!(told("ann@icloud.com", hide_my_email::tests::confirmed()), Value::Null);
+        assert_eq!(told(hide_my_email::tests::FROM, Vec::new()), Value::Null);
+        let failed = replaced_address(&hide_my_email::Original { host: "shop.example".into(), check: Auth::Fail });
+        assert!(failed.contains("FAILED"));
     }
 
     #[test]

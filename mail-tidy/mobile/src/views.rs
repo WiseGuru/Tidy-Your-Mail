@@ -151,6 +151,8 @@ pub struct Row {
     /// What an AI model wrote about it. Always shown as the AI's words.
     pub summary: Option<String>,
     pub cautions: Vec<String>,
+    /// What the sender of list mail writes about, such as "Recipes".
+    pub topic: Option<String>,
 }
 
 impl From<Listed> for Row {
@@ -177,6 +179,7 @@ impl From<Listed> for Row {
             checked: l.checked,
             summary: s.summary,
             cautions: s.cautions,
+            topic: s.theme,
         }
     }
 }
@@ -184,6 +187,8 @@ impl From<Listed> for Row {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Section {
     pub group: GroupName,
+    /// Only in `Rest`, which has a section for each topic with enough mail.
+    pub topic: Option<String>,
     pub rows: Vec<Row>,
     /// How many there are, which can be more than there are rows.
     pub total: u32,

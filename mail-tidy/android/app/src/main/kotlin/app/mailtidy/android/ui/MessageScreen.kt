@@ -127,6 +127,7 @@ private fun Top(opened: Opened) {
         val about = listOfNotNull(
             longDate(LocalContext.current, row.receivedAt) + ".",
             if (row.confirmed) "Your mail service confirmed this address." else "Nobody confirmed this address.",
+            row.topic?.let { "Topic: $it." },
             if (row.checked) null else "Its text hasn't been checked for signs of a scam yet.",
         )
         Text(about.joinToString(" "), style = MaterialTheme.typography.bodySmall, color = quiet)

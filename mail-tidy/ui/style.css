@@ -98,15 +98,18 @@ nav button, #open-settings {
   padding: .3rem .6rem; border: 0; border-radius: 8px; background: transparent; font-weight: 500;
 }
 /* In reach even if the window is too low for everything above it. */
-#open-settings { position: sticky; bottom: 0; background: var(--desk); }
+#open-settings { position: sticky; bottom: 0; margin: -.4rem 0 .5rem; background: var(--desk); }
 nav button:hover, #open-settings:hover { background: var(--nav-hover); }
 nav button[aria-current="true"] { background: var(--post-tint); color: var(--post); font-weight: 700; }
-.status { margin-top: auto; padding-bottom: .5rem; display: flex; flex-direction: column; gap: .4rem; }
+.status { margin-top: auto; display: flex; flex-direction: column; gap: .4rem; }
 .status .quiet, .status .main { padding: .35rem .5rem; }
-#account, #progress { padding-left: .6rem; font-size: .9rem; overflow-wrap: anywhere; }
-#account { color: var(--soft); }
-#progress:empty { display: none; }
-#progress progress { margin-top: 6px; }
+#account { padding-left: .6rem; font-size: .9rem; overflow-wrap: anywhere; color: var(--soft); }
+/* Across the bottom of the window. It takes its own room, so it covers nothing. */
+#progress { flex: none; display: flex; align-items: center; gap: 1rem; min-height: 2.6rem; padding: .3rem 1.2rem; border-top: 1px solid var(--line); font-size: .9rem; }
+#progress p { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#progress progress { flex: 1 1 0; min-width: 6rem; margin: 0; }
+#progress button { flex: none; padding: .2rem .8rem; }
+#progress-account { margin-left: .5rem; color: var(--soft); }
 /* Plain numbers, except the ones that warn. */
 nav b { font-variant-numeric: tabular-nums; font-size: .85rem; font-weight: 600; min-width: 1.6rem; padding: 1px 7px; border-radius: 99px; text-align: center; color: var(--soft); }
 nav b:empty { display: none; }
@@ -136,15 +139,22 @@ main { position: relative; container-type: inline-size; background: var(--sheet)
 .tone-keep { --tone: var(--keep); --tone-ink: var(--keep-ink); --tone-tint: var(--keep-tint); }
 .tone-unsure { --tone: var(--unsure); --tone-ink: var(--unsure-ink); --tone-tint: var(--unsure-tint); }
 .tone-aside { --tone: var(--post-fill); --tone-ink: var(--post); --tone-tint: var(--post-tint); }
-.head { display: flex; justify-content: space-between; gap: 18px; align-items: center; margin-bottom: 10px; }
-.badge { display: inline-flex; align-items: center; gap: 8px; background: var(--tone-tint); color: var(--tone-ink); font-size: .85rem; font-weight: 700; padding: 3px 12px; border-radius: 99px; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 18px; align-items: center; margin-bottom: 10px; }
+.badge { display: inline-flex; align-items: center; gap: 8px; background: var(--tone-tint); color: var(--tone-ink); font-size: .85rem; font-weight: 700; padding: 3px 12px; border-radius: 99px; white-space: nowrap; }
 .badge::before, .mail-row .name::before { content: ""; display: inline-block; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--tone); }
+.topic { padding: 0 8px; border-radius: 6px; background: var(--post-tint); color: var(--ink); font-size: .8rem; white-space: nowrap; }
+.topic-head { margin: 26px 0 10px; font-size: 1.1rem; }
+.senders { list-style: none; margin: 8px 0 0; padding: 0; }
+.senders li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.site-choice { margin-top: 14px; }
 .tick { display: inline-flex; align-items: center; gap: 14px; font-weight: 700; cursor: pointer; }
 .tick input { width: 1.4rem; height: 1.4rem; margin: 0; accent-color: var(--post); cursor: pointer; }
 
 .bulk { position: sticky; top: 12px; z-index: 1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 10px 18px; margin-bottom: 24px; box-shadow: 0 4px 14px var(--shadow); }
 .count { flex: 1; color: var(--soft); }
 .when { color: var(--soft); font-size: .9rem; white-space: nowrap; }
+.origin { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.place { padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--soft); font-size: .8rem; overflow-wrap: anywhere; }
 .addr { color: var(--soft); font-size: .9rem; overflow-wrap: anywhere; }
 .subject { font-weight: 600; margin-top: 8px; }
 .preview { overflow-wrap: anywhere; }
@@ -181,7 +191,8 @@ main.fit #view { flex: 1 0 auto; display: flex; flex-direction: column; }
 .mail-row .name::before { margin-right: 9px; }
 .mail-row .needs { font-weight: 700; color: var(--post); }
 .mail-row .name, .mail-row .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mail-row .about { grid-column: 1 / -1; padding-left: calc(.55rem + 9px); }
+.mail-row .second { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; padding-left: calc(.55rem + 9px); }
+.mail-row .place { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-row[aria-current="true"] .about { color: var(--ink); }
 .mail-detail .item { margin-bottom: 12px; }
 /* Within reach however long the message is. */
@@ -203,6 +214,7 @@ details { margin-top: 8px; }
 summary { cursor: pointer; color: var(--post); font-weight: 600; width: fit-content; }
 .samples { list-style: none; padding: 8px 0 0; font-size: .95rem; }
 .samples li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
+.samples .when { white-space: normal; text-align: right; }
 .choose { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
 .choose .choose { margin-top: 0; }
 .choose button { background: var(--sheet); color: var(--post); border-color: var(--input-line); }
@@ -256,6 +268,17 @@ dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); 
 .usage { width: 100%; margin-top: 18px; border-collapse: collapse; }
 .usage th, .usage td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .usage th { font-weight: 600; white-space: nowrap; }
+/* The menu under "Mark as…". Placed by openMarks. */
+.drop::after { content: ""; display: inline-block; margin-left: 8px; vertical-align: .15em; border: .3em solid transparent; border-top-color: currentColor; border-bottom: 0; }
+#mark-menu { position: fixed; margin: 0; width: min(21rem, calc(100% - 16px)); padding: 0; border: 1px solid var(--line); box-shadow: 0 6px 24px var(--shadow); }
+#mark-menu::backdrop { background: transparent; }
+#mark-choices { padding: 6px 6px 0; }
+#mark-choices button { display: block; width: 100%; padding: 7px 12px; border: 0; background: transparent; color: var(--post); text-align: left; overflow-wrap: anywhere; }
+#mark-choices button:hover, #mark-choices button:focus-visible { background: var(--post-tint); }
+#mark-choices button:focus-visible { outline-offset: -3px; }
+#mark-choices b { font-weight: 600; }
+#mark-choices small { display: block; color: var(--soft); font-weight: 400; }
+#mark-menu p { margin: 6px 0 0; padding: 10px 18px 12px; border-top: 1px solid var(--line); font-size: .8rem; color: var(--soft); }
 /* Buttons under each other, for choices with long names. */
 .stack { display: grid; gap: 8px; }
 .stack button { text-align: left; background: var(--sheet); color: var(--post); overflow-wrap: anywhere; }
@@ -282,6 +305,7 @@ dialog [type="range"] { display: block; width: 100%; accent-color: var(--post); 
 .error:empty { display: none; }
 #toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--toast); color: var(--on-fill); padding: 11px 20px; border-radius: 8px; visibility: hidden; }
 #toast.on { visibility: visible; }
+#progress:not([hidden]) ~ #toast { bottom: calc(2.6rem + 26px); }
 
 /* Too narrow for two panes, for the window or for the size of the text. The
    message goes under the list, and the page scrolls instead of the message. */

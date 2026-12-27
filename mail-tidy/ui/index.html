@@ -14,7 +14,7 @@
     <nav aria-label="Sections">
       <div role="group" aria-labelledby="nav-read">
         <p id="nav-read">Read</p>
-        <button data-view="read"><span>Client emails</span><b id="n-read"></b></button>
+        <button data-view="read"><span>Worth reading</span><b id="n-read"></b></button>
       </div>
       <div role="group" aria-labelledby="nav-delete">
         <p id="nav-delete">Delete</p>
@@ -32,15 +32,19 @@
     </nav>
     <div class="status">
       <p id="account">Opening…</p>
-      <div id="progress"></div>
       <button id="rescan" class="quiet" hidden>Check mail again</button>
       <button id="open-connect" class="main" hidden>Connect your mail</button>
-      <button id="open-settings">Settings</button>
     </div>
+    <button id="open-settings">Settings</button>
   </div>
   <main id="main" tabindex="-1">
     <div id="view"></div>
   </main>
+</div>
+<div id="progress" hidden>
+  <p><span id="progress-text"></span> <span id="progress-account"></span></p>
+  <progress id="progress-bar"></progress>
+  <button id="progress-stop" class="quiet" hidden>Stop reading</button>
 </div>
 
 <dialog id="connect-dialog" aria-labelledby="connect-title">
@@ -138,24 +142,26 @@
   <p id="file-error" class="error" role="alert"></p>
   <div class="row"><button type="button" id="file-cancel" class="quiet">Cancel</button></div>
 </dialog>
-<dialog id="flag-dialog" aria-labelledby="flag-title">
-  <h2 id="flag-title">What is this message?</h2>
-  <p id="flag-subject" class="subject"></p>
-  <div id="flag-choices" class="stack"></div>
-  <form id="flag-form">
-    <label class="field" for="flag-note">Something else</label>
-    <input id="flag-note" maxlength="200" autocomplete="off" required placeholder="Such as: from my landlord">
-    <div class="choose"><button type="submit">Save note</button></div>
+<dialog id="mark-menu" aria-label="Mark as" aria-describedby="mark-about">
+  <div id="mark-choices"></div>
+  <p id="mark-about">Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
+</dialog>
+<dialog id="note-dialog" aria-labelledby="note-title">
+  <h2 id="note-title">Your note</h2>
+  <p id="note-subject" class="subject"></p>
+  <form id="note-form">
+    <label class="field" for="note">What is this message?</label>
+    <input id="note" maxlength="200" autocomplete="off" required placeholder="Such as: from my landlord">
+    <p>Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your note.</p>
+    <div class="row"><button type="button" id="note-cancel" class="quiet">Cancel</button><button type="submit" class="main">Save note</button></div>
   </form>
-  <p>Nothing moves in your mail service, and the sender isn't told. If an AI model reads your mail, it is told your notes and which mail you called real.</p>
-  <div class="row"><button type="button" id="flag-cancel" class="quiet">Cancel</button></div>
 </dialog>
 <dialog id="rule-dialog" aria-labelledby="rule-title">
   <form id="rule-form" method="dialog">
     <h2 id="rule-title">Add a rule</h2>
     <fieldset class="pick">
       <legend>List it under</legend>
-      <label><input type="radio" name="rule-list" value="read" checked> Client emails</label>
+      <label><input type="radio" name="rule-list" value="read" checked> Worth reading</label>
       <label><input type="radio" name="rule-list" value="ads"> Ads</label>
     </fieldset>
     <p id="rule-about"></p>
@@ -167,6 +173,11 @@
     <label class="field" for="rule-from">Addresses or websites it comes from, one per line</label>
     <textarea id="rule-from" rows="3" spellcheck="false" autocapitalize="off" aria-describedby="rule-from-hint" placeholder="gardenclub.org"></textarea>
     <p id="rule-from-hint" class="hint">Only add a website you trust. A website covers every address there.</p>
+    <details id="rule-topics-box">
+      <summary>Topics</summary>
+      <p class="hint">What a sender of mailing list mail mostly writes about. The app only knows a topic if your mail service confirmed the address.</p>
+      <div id="rule-topics" class="pick" role="group" aria-label="Topics"></div>
+    </details>
     <p id="rule-error" class="error" role="alert"></p>
     <div class="row">
       <button type="button" id="rule-cancel" class="quiet">Cancel</button>
@@ -175,15 +186,33 @@
   </form>
 </dialog>
 
+<dialog id="topic-dialog" aria-labelledby="topic-title">
+  <form id="topic-choice" method="dialog">
+    <h2 id="topic-title">What does this sender write about?</h2>
+    <p id="topic-sender"></p>
+    <label class="field" for="topic-pick">Topic</label>
+    <select id="topic-pick"></select>
+    <div id="topic-new" hidden>
+      <label class="field" for="topic-name">Name of the new topic</label>
+      <input id="topic-name" maxlength="40" autocomplete="off" placeholder="Boats">
+    </div>
+    <p id="topic-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="topic-cancel" class="quiet">Cancel</button>
+      <button type="submit" id="topic-go" class="main">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="history-dialog" aria-labelledby="history-title">
   <form id="history-form" method="dialog">
     <h2 id="history-title">Tell the AI about your mail?</h2>
-    <p>To write rules or suggest folders, the AI needs to know what mail you get. It would be sent:</p>
+    <p>To write rules, suggest folders or sort senders by topic, the AI needs to know what mail you get. It would be sent:</p>
     <ul>
       <li>The names and addresses of people and companies that write to you</li>
       <li>How many messages each sent, and how many you deleted</li>
       <li>A few of their subjects</li>
-      <li>The names of your folders</li>
+      <li>The names of your folders and topics</li>
       <li>What you ask for, if you have it write rules</li>
     </ul>
     <p>The text of your messages isn't sent. Mail in Spam and possible scams that the app found are left out.</p>
@@ -333,7 +362,7 @@
   </section>
   <section>
     <h3>AI reading</h3>
-    <p>An AI model can sum up the mail under Client emails and Review, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
+    <p>An AI model can sum up the mail under Worth reading and Review, put what needs you first and suggest a folder. It never changes your mail. Now: <b id="ai-now"></b></p>
     <div class="choose"><button type="button" id="open-ai">Set up AI reading</button></div>
     <div id="ai-usage"></div>
     <div id="ai-keys"></div>
@@ -369,7 +398,7 @@
 <dialog id="ai-dialog" aria-labelledby="ai-title">
   <h2 id="ai-title">AI reading</h2>
   <form id="ai-form">
-    <p>The AI reads the full text and headers of the messages under Client emails and Review. Possible scams and likely spam are never sent to it. It can make mistakes, so open a message before you act on it.</p>
+    <p>The AI reads the full text and headers of the messages under Worth reading and Review. Possible scams and likely spam are never sent to it. It can make mistakes, so open a message before you act on it.</p>
     <fieldset class="pick">
       <legend>Who reads your mail</legend>
       <label><input type="radio" name="ai" value="off"> No AI</label>
@@ -463,6 +492,7 @@
 </dialog>
 <div id="toast" role="status"></div>
 <script src="sample-report.js"></script>
+<script src="filters.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

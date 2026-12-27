@@ -17,9 +17,11 @@ use mail_tidy_core::phone::tidy::{put_back, tidy, Tidied, To};
 use mail_tidy_core::phone::{self, is_program, number_in, recall, words_of, worth_reading, Changing, Content, Reading, Role, SignIn, PEOPLE_READ};
 use mail_tidy_core::problem::{Kind, Problem};
 use mail_tidy_core::review::{Choice, SetAside};
+use mail_tidy_core::themes::fill_by_lists;
 use mail_tidy_core::{Mailbox, People, Provider, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -31,6 +33,8 @@ const KEEP_TEXT_DAYS: i64 = 30;
 const KEEP_CHANGES_DAYS: i64 = 1;
 /// While a long sync goes on, the groups are brought up to date this often.
 const SORT_EVERY_SECONDS: u64 = 15;
+/// A topic with less mail than this stays in "Newsletters and the rest".
+const ENOUGH_FOR_A_TOPIC: usize = 3;
 const MAX_PICTURES: usize = 10;
 const MAX_PICTURE: u64 = 2 * 1024 * 1024;
 const PICTURES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -188,6 +192,7 @@ impl Engine {
         }
         let mut mailbox = self.mailbox(account, people)?;
         lists.compare(&mut mailbox);
+        fill_by_lists(&mut mailbox);
         let inbox: HashSet<String> = self.db.inbox_ids(&id)?.into_iter().collect();
         Ok(Some(sort(&mailbox, &inbox, Utc::now())))
     }
@@ -215,7 +220,7 @@ impl Engine {
                     clears_sender: i.clears_sender, cleared: i.cleared, can_say_not_spam: i.can_say_not_spam, later,
                     // Only its place in the inbox changes: a sender can write something that seems to need an answer.
                     needs_you: note.importance == Some(Importance::Act) && note.cautions.is_empty() && !matches!(s.group, Group::Contacts | Group::Rest),
-                    summary: note.summary, cautions: note.cautions.into_iter().map(String::from).collect(),
+                    theme: i.theme.map(|t| t.name), summary: note.summary, cautions: note.cautions.into_iter().map(String::from).collect(),
                 };
                 (s.id, (s.group as u8, shown))
             });
@@ -439,8 +444,26 @@ impl Engine {
 
     fn section(group: GroupName, all: Vec<Listed>, most: usize) -> Section {
         let unread = all.iter().filter(|l| l.marks.unread).count() as u32;
-        Section { group, total: all.len() as u32, unread, rows: all.into_iter().take(most).map(Row::from).collect() }
+        Section { group, topic: None, total: all.len() as u32, unread, rows: all.into_iter().take(most).map(Row::from).collect() }
     }
+}
+
+/// Takes out the mail of each topic that has enough of it, with the most first.
+fn take_topics(rest: &mut Vec<Listed>) -> Vec<(String, Vec<Listed>)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for theme in rest.iter().filter_map(|l| l.shown.theme.clone()) {
+        *counts.entry(theme).or_default() += 1;
+    }
+    let mut topics: Vec<(String, Vec<Listed>)> =
+        counts.into_iter().filter(|(_, n)| *n >= ENOUGH_FOR_A_TOPIC).map(|(name, _)| (name, Vec::new())).collect();
+    for l in std::mem::take(rest) {
+        match topics.iter_mut().find(|(name, _)| l.shown.theme.as_ref() == Some(name)) {
+            Some((_, all)) => all.push(l),
+            None => rest.push(l),
+        }
+    }
+    topics.sort_by_key(|(_, all)| Reverse(all.len()));
+    topics
 }
 
 fn is_suspected(listed: &Listed) -> bool {
@@ -601,11 +624,16 @@ impl Engine {
             all.sort_by_key(|l| !l.marks.unread);
             Self::section(name, all, most)
         };
+        let topics = take_topics(&mut groups[Group::Rest as usize]);
         let mut sections: Vec<_> = groups.into_iter().zip(GROUPS).map(|(all, (_, name))| section(name, all)).collect();
         // Right below the contacts.
         sections.insert(1, section(GroupName::NeedsYou, needs));
         let likely_spam = sections.pop().ok_or(refused(NOT_THERE))?;
         let possible_scams = sections.pop().ok_or(refused(NOT_THERE))?;
+        // What is in no topic comes last.
+        let rest = sections.pop().ok_or(refused(NOT_THERE))?;
+        sections.extend(topics.into_iter().map(|(name, all)| Section { topic: Some(name), ..section(GroupName::Rest, all) }));
+        sections.push(rest);
         Ok(Inbox { sections: sections.into_iter().filter(|s| s.total > 0).collect(), possible_scams, likely_spam, later, new })
     }
 

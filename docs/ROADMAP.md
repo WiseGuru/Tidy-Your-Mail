@@ -93,6 +93,8 @@ Current version: **0.3.0**.
 | FR-22 | [Flag what a message is](#fr-22-flag-what-a-message-is) | 2026-12-26 | Built; waits for a check with real accounts |
 | FR-23 | [Move secrets out of contacts](#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | Built; waits for a check with real accounts |
 | FR-24 | [Let the AI write rules and suggest folders](#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | Built; waits for a check with real accounts |
+| FR-25 | [One "Mark as…" menu](#fr-25-one-mark-as-menu) | 2026-12-27 | Built; waits for a look in the installed app |
+| FR-26 | [Sort senders by topic](#fr-26-sort-senders-by-topic) | 2026-12-27 | Built; waits for a check with real accounts, and the phone's screens for a build |
 
 ## Feature requests, closed: shipped, resolved or declined
 
@@ -274,9 +276,9 @@ Why it works as it does:
 
 ## FR-11: Say that a message isn't a scam or spam
 
-Give the person buttons to correct the app: "Not a scam" under "Possible scams" and "Not spam" under "Looks like spam".
+Give the person buttons to correct the app: "Not a scam" under "Possible scams" and "Not spam" under "Looks like spam". On the desktop, both are now Real in [the Mark as… menu](#fr-25-one-mark-as-menu).
 
-**Built.** What each one does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** press Not spam on real mail, and remove it. Nothing was listed as spam on the owner's accounts. Not a scam was pressed, undone and kept through a new check.
+**Built.** What each one does is in the [README](../mail-tidy/README.md#how-it-decides), the guards in [SECURITY.md](SECURITY.md). **Left to do:** choose Real on real mail under "Looks like spam", and remove it. Nothing was listed as spam on the owner's accounts. The same under Scams was chosen, undone and kept through a new check.
 
 - **"Not a scam" trusts less than "Mark as known".** Requests for money, password boxes and programs still count, because the sender's account could be broken into later.
 - **The sender is covered only if confirmed.** Otherwise one press on a forged message would clear the address it poses as.
@@ -406,7 +408,7 @@ Why it works as it does:
 - **A scam's sites are remembered as registered domains**, because scammers make up new names below one they own. The owner asked for this on 2026-12-26.
 - **Sites that many senders share are the risk.** Two things keep them out: a list of common ones (`MAILING_SERVICES`), and mail from companies the person has a history with, which shows that a site is shared. If a real newsletter is listed as a possible scam for its site, add the service it is sent with to that list.
 - **A friend's link to such a site is only a weaker sign.** Their account may be broken into, but they may also be passing the link on to ask about it.
-- **"Mark as scam" and "Mark as spam" stand beside the other buttons** under "Read these", because the owner looked for them there and didn't expect them behind Flag….
+- **Every choice is in one menu**, since [FR-25](#fr-25-one-mark-as-menu).
 
 ## FR-23: Move secrets out of contacts
 
@@ -435,7 +437,7 @@ Find contacts that hold passwords, Social Security numbers or other secrets, cop
 
 ## FR-24: Let the AI write rules and suggest folders
 
-**Built on 2026-12-27; waits for a check with real accounts and a real model.** What it does is in the README, under [Custom rules](../mail-tidy/README.md#custom-rules), [Suggested filters](../mail-tidy/README.md#suggested-filters) and [Rules and folders from AI](../mail-tidy/README.md#rules-and-folders-from-ai). "Keep it tidy" is now called "Suggested filters".
+**Built on 2026-12-27; waits for a check with real accounts and a real model.** What it does is in the README, under [Custom rules](../mail-tidy/README.md#custom-rules), [Suggested filters](../mail-tidy/README.md#suggested-filters) and [Rules, folders and topics from AI](../mail-tidy/README.md#rules-folders-and-topics-from-ai). "Keep it tidy" is now called "Suggested filters".
 
 The owner decided on 2026-12-26:
 
@@ -446,3 +448,40 @@ The owner decided on 2026-12-26:
 **Still to do:** the checks for rules and folders from AI in [TESTING.md](TESTING.md#by-hand). The folder suggestions are an experiment: run `folder_check` on a mailbox with folders, and decide from how often the model agrees whether to keep them.
 
 **For whoever changes it:** the prompts are `rules.txt` and `folders.txt` in `core/src/ai/`, and what a model is told comes from `history.rs` there. The limits keep a question within `CONTEXT` in `engine.rs`. How it is guarded is in [SECURITY.md](SECURITY.md#text-aimed-at-ai-assistants).
+
+## FR-25: One "Mark as…" menu
+
+Put everything the person can say about a message in one drop-down button. The owner asked for this on 2026-12-27, after wondering what "Flag…" did that "Mark as scam" and "Mark as spam" didn't.
+
+**Built, on the desktop.** What each choice does is in the [README](../mail-tidy/README.md#how-it-decides). **Left to do:** try it in the installed app, by the list in [TESTING.md](TESTING.md#by-hand).
+
+- **It takes the place of seven buttons:** Mark as scam, Mark as spam, Not a scam, Not spam, Mark as known, Flag… and Remove flag. Only the choices that fit the message are shown.
+- **This reverses a choice in [FR-22](#fr-22-flag-what-a-message-is).** "Mark as scam" and "Mark as spam" stood beside the other buttons because the owner looked for them there and didn't expect them behind "Flag…". The new name says what is inside. The cost, which the owner accepted, is a second click.
+- **Not a scam and Not spam became Real**, because all three did the same.
+- **The menu is a `<dialog>`, not a popover**, because the app supports macOS 12, whose web view has no popovers. A dialog also isn't cut off by the scrolling message it opens from.
+- **The phone app is unchanged.** It has its own buttons under More.
+
+## FR-26: Sort senders by topic
+
+"Newsletters" is too broad for a filter. The owner asked on 2026-12-27 for topics such as Recipes, Political and Groceries, sorted by the app's rules, by AI, or both.
+
+**Built on 2026-12-27; waits for a check with real accounts and a real model.** What it does is in the README, under [Topics](../mail-tidy/README.md#topics) and [Suggested filters](../mail-tidy/README.md#suggested-filters).
+
+The owner decided on 2026-12-27:
+
+- **The app's lists sort first, and AI only when a button is pressed.** The person's own choice beats both.
+- **A fixed list of topics, plus the person's own.**
+- **One filter for each topic,** which can name a whole website such as `amazon.com`.
+- **Topics also show** under Ads, in custom rules, on messages and in the Android app.
+
+**Left to do:**
+
+- The checks for topics in [TESTING.md](TESTING.md#by-hand). Whether a search for a website also finds its longer addresses rests on other people's accounts of Fastmail and Gmail.
+- **Build the phone's screens and try them.** The Rust side is tested, but the Kotlin was written on a computer without Java or the Android tools.
+- Topics from AI and of the person's own, on the phone.
+
+**For whoever changes it:**
+
+- In the code a topic is a `Theme`, because `Topic` in `filing.rs` is a folder to file into.
+- **The lists are in `themes.rs`.** Before adding a website, check that the company's own pages are there. About 40 of the first 257 refused to be read by a program, so those rest on their domain and mail records. A wrong entry puts mail in the wrong group and costs nothing more.
+- A filter is split at 1,000 characters, because Gmail's limit is said to be about 1,500 and Google doesn't document it.

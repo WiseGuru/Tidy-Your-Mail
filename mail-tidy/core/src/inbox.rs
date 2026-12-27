@@ -30,7 +30,7 @@ pub struct Sorted {
     pub id: String,
     pub group: Group,
     pub item: ReadItem,
-    /// The desktop would list it under Client emails or Review: unread, recent and not put aside.
+    /// The desktop would list it under Worth reading or Review: unread, recent and not put aside.
     pub is_new: bool,
 }
 

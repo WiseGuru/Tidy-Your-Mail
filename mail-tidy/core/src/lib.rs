@@ -20,6 +20,7 @@ pub mod filing;
 pub mod flags;
 pub mod gmail;
 pub mod google;
+mod hide_my_email;
 pub mod icloud;
 mod imap;
 pub mod inbox;
@@ -37,6 +38,7 @@ pub mod setup;
 pub mod sample;
 pub mod site_checks;
 pub mod source;
+pub mod themes;
 pub mod urlscan;
 mod web;
 
@@ -48,6 +50,7 @@ use flags::Flag;
 use phishing::{Auth, Body, ListedSite};
 use review::SetAside;
 use site_checks::SiteCheck;
+use themes::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -82,6 +85,10 @@ pub struct Message {
     /// Which of the person's own folders it is in, as `Mailbox.folders` names them.
     #[serde(default)]
     pub folders: Vec<String>,
+    /// The names of every folder or label it is in, to show. Only text, so nothing is decided
+    /// by it. Empty if the last check was before the app kept them.
+    #[serde(default)]
+    pub places: Vec<String>,
     /// In Spam now. Kept out of everything except the search for real mail there.
     pub spam: bool,
     pub auth: Auth,
@@ -103,6 +110,9 @@ pub struct Message {
     /// She is done with it, or wants it later. Filled in from her choices.
     #[serde(skip)]
     pub set_aside: Option<SetAside>,
+    /// What its sender writes about. Filled in by `themes::fill`.
+    #[serde(skip)]
+    pub theme: Option<Theme>,
 }
 
 impl Message {
@@ -230,6 +240,9 @@ pub struct Report {
     /// Other mail from organizations she knows or has a history with.
     pub read_services: Vec<ReadItem>,
     pub read_check: Vec<ReadItem>,
+    /// Recent list mail that would be in `new_list_mail`, but that nothing confirms the
+    /// sender of. That alone makes it neither advertising nor a scam.
+    pub read_unverified: Vec<ReadItem>,
     /// Several signs of a scam. Never shown as mail from someone she knows.
     pub read_suspicious: Vec<ReadItem>,
     /// Mail in Spam that looks genuine.
@@ -241,6 +254,9 @@ pub struct Report {
     pub likely_spam: Vec<ReadItem>,
     /// Unread mail that her own rules list under Ads. Never what is in `likely_spam`.
     pub ads_by_rule: Vec<ReadItem>,
+    /// Unread list mail that is too new to suggest deleting, and that no other list has.
+    /// Any reason on it is a caution.
+    pub new_list_mail: Vec<ReadItem>,
     pub rules: Vec<RuleIdea>,
 }
 
@@ -258,6 +274,8 @@ pub struct ReadItem {
     pub subject: String,
     pub preview: String,
     pub received_at: DateTime<Utc>,
+    /// Where it was at the last check, such as Inbox or Spam.
+    pub places: Vec<String>,
     pub reasons: Vec<String>,
     /// The mail service confirmed the sender's address. Not a promise that it's safe.
     pub confirmed: bool,
@@ -299,6 +317,8 @@ pub struct ReadItem {
     pub last_topic: Option<String>,
     /// What it may be about, in the app's own words.
     pub topic: Option<&'static str>,
+    /// What its sender writes about. None for a possible scam.
+    pub theme: Option<Theme>,
     /// May be from a person, so it goes above automated mail.
     #[serde(skip)]
     pub personal: bool,
@@ -376,6 +396,7 @@ pub struct DeleteGroup {
     pub basis: Basis,
     pub held_back: usize,
     pub held_reasons: Vec<String>,
+    pub theme: Option<Theme>,
     pub samples: Vec<Sample>,
 }
 
@@ -383,6 +404,7 @@ pub struct DeleteGroup {
 pub struct Sample {
     pub subject: String,
     pub received_at: DateTime<Utc>,
+    pub places: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -404,6 +426,31 @@ pub struct RuleIdea {
     pub reason: String,
     /// Where to file the mail. Only with `RuleAction::Folder`.
     pub folder: Option<FolderIdea>,
+    pub theme: Option<Theme>,
+    /// One of her folders that is named like the theme.
+    pub theme_folder: Option<String>,
+    /// The whole website, where one filter for all of it could stand in for this address.
+    pub site: Option<SiteIdea>,
+}
+
+/// A website that a filter could name instead of one address. Only ever for filing mail:
+/// a new address there could send something that must not be deleted unseen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SiteIdea {
+    pub site: String,
+    /// Every address there that wrote to her.
+    pub addresses: Vec<String>,
+    /// What else would leave the inbox. Empty if all of its mail is about the same theme
+    /// and none of it looks important.
+    pub others: Vec<SiteSender>,
+}
+
+/// Mail from a website that a filter for all of it shouldn't take along unasked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SiteSender {
+    pub from_name: String,
+    pub from_email: String,
+    pub why: String,
 }
 
 /// One of the person's own folders, and why it is the one.

@@ -3,6 +3,7 @@
 use crate::always::{self, Always};
 use crate::automated::{is_newsletter, is_organization, Senders};
 use crate::phishing::{self, domain_of, Known, Sign, PERSONAL_PROVIDERS};
+use crate::themes::own_site;
 use crate::*;
 use chrono::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,7 @@ const RULE_MIN_RECENT: usize = 3;
 /// Real newsletters often show one of these signs, such as being new here.
 const MIN_SPAM_SIGNS: usize = 2;
 const NEW_SENDER_DAYS: i64 = 30;
+const UNCONFIRMED: &str = "Your mail service couldn't confirm who sent it";
 
 /// Wording of prizes and miracle offers. Easy to reword, so it's only one sign.
 const TOO_GOOD: &[&str] = &[
@@ -41,7 +43,7 @@ const DELIVERIES: &str = "an order, booking or delivery";
 const SENSITIVE: &[(&str, &[&str])] = &[
     ("a bill, payment or bank account", &[
         "invoice", "receipt", "your bill", "bill is", "payment due", "payment received",
-        "your payment", "autopay", "past due", "your statement", "e statement", "estatement",
+        "your payment", "payment reminder", "payment profile", "monthly statement", "autopay", "past due", "your statement", "e statement", "estatement",
         "statement is ready", "statement is available", "refund", "bank account", "credit card statement",
         "direct deposit", "wire transfer", "mortgage", "loan", "escrow", "pension", "social security",
         "did you make", "did you authorize", "this purchase", "this transaction", "this charge", "recent transaction",
@@ -266,6 +268,8 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             .unwrap_or(email)
             .to_string();
 
+        let theme = messages.iter().find_map(|m| m.theme.clone());
+
         // Before the group-size check: someone who deletes everything promptly
         // has nothing left to clean up, but gains the most from a rule.
         let recent_count = messages
@@ -298,6 +302,9 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
                 reason: why.to_string(),
                 folder: folder_of_most(&messages, &mailbox.folders).filter(|_| action == RuleAction::Folder)
                     .map(|f| FolderIdea { path: f.path.clone(), reason: "Most of the mail you kept from this sender is there.".into(), by_ai: false }),
+                theme: theme.clone(),
+                theme_folder: None,
+                site: None,
             });
         }
         if go.len() < MIN_GROUP {
@@ -315,14 +322,16 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
             basis,
             held_back: kept - go.len(),
             held_reasons: held_reasons.into_iter().collect(),
+            theme,
             samples: go
                 .iter()
                 .take(6)
-                .map(|m| Sample { subject: m.subject.clone(), received_at: m.received_at })
+                .map(|m| Sample { subject: m.subject.clone(), received_at: m.received_at, places: m.places.clone() })
                 .collect(),
         });
     }
     delete_groups.sort_by_key(|g| (g.basis as u8, std::cmp::Reverse(g.count)));
+    name_sites(&mut rules, &messages, &senders, &mailbox.people);
     rules.sort_by_key(|r| (r.basis as u8, std::cmp::Reverse(r.recent_count)));
 
     let known = Known::new(&mailbox.messages, &mailbox.people, now);
@@ -330,6 +339,11 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
     let mut lists = reading_lists(&sorter, &messages, &spam, now);
     let (mut likely_spam, is_spam) = likely_spam(&sorter, &messages, &delete_groups, now);
     let mut ads_by_rule = one_per_sender(std::mem::take(&mut lists.ads).into_iter().filter(|(id, _)| !is_spam.contains(id)).map(|(_, item)| item).collect());
+    let mut new_list_mail = fold_new_list_mail(std::mem::take(&mut lists.new_list_mail).into_iter().filter(|(id, _)| !is_spam.contains(id)).map(|(_, item)| item).collect());
+    let unverified = std::mem::take(&mut lists.unverified).into_iter().filter(|(id, _)| !is_spam.contains(id)).map(|(_, item)| item);
+    let (aside, mut unverified): (Vec<_>, Vec<_>) = unverified.partition(|item| item.set_aside.is_some());
+    lists.set_aside.extend(aside);
+    lists.set_aside.sort_by_key(|item| std::cmp::Reverse(item.received_at));
     let scanned = messages.iter().filter(|m| !m.trashed).count();
     let mut notices = mailbox.notices.clone();
     for (list, limit, what) in [
@@ -337,11 +351,13 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         (&mut lists.urgent, MAX_REVIEW_ITEMS, "alerts to act on soon"),
         (&mut lists.services, MAX_REVIEW_ITEMS, "messages from services you use"),
         (&mut lists.check, MAX_REVIEW_ITEMS, "messages the app isn't sure about"),
+        (&mut unverified, MAX_REVIEW_ITEMS, "messages with an unverified sender"),
         (&mut lists.suspicious, MAX_READ_ITEMS, "possible scams"),
         (&mut lists.rescues, MAX_REVIEW_ITEMS, "messages in Spam that look genuine"),
         (&mut lists.set_aside, MAX_REVIEW_ITEMS, "messages you cleared"),
         (&mut likely_spam, MAX_READ_ITEMS, "senders that look like spam"),
         (&mut ads_by_rule, MAX_READ_ITEMS, "senders your rules list under Ads"),
+        (&mut new_list_mail, MAX_REVIEW_ITEMS, "senders of new list mail"),
     ] {
         if list.len() > limit {
             notices.push(format!("Showing {limit} of {} {what}.", list.len()));
@@ -366,17 +382,64 @@ pub fn analyze(mailbox: &Mailbox, now: DateTime<Utc>, sample: bool) -> Report {
         read_urgent: lists.urgent,
         read_services: lists.services,
         read_check: lists.check,
+        read_unverified: unverified,
         read_suspicious: lists.suspicious,
         spam_rescues: lists.rescues,
         set_aside: lists.set_aside,
         delete_groups,
         likely_spam,
         ads_by_rule,
+        new_list_mail,
         rules,
     }
 }
 
 /// Fewer could be there by accident.
+/// Finds the website for each filter that files mail about one theme, and what else a
+/// filter for the whole site would file.
+fn name_sites(rules: &mut [RuleIdea], messages: &[&Message], senders: &Senders, people: &People) {
+    let mut sites: BTreeMap<String, BTreeMap<&str, Vec<&Message>>> = rules.iter().filter(|r| r.action == RuleAction::Folder && r.theme.is_some())
+        .filter_map(|r| own_site(&r.from_email)).map(|site| (site.to_string(), BTreeMap::new())).collect();
+    for &m in messages {
+        if let Some(there) = own_site(&m.from_email).and_then(|site| sites.get_mut(site)) {
+            there.entry(&m.from_email).or_default().push(m);
+        }
+    }
+    for rule in rules.iter_mut().filter(|r| r.action == RuleAction::Folder) {
+        let (Some(theme), Some((site, there))) = (&rule.theme, own_site(&rule.from_email).and_then(|site| sites.get_key_value(site))) else { continue };
+        let others = there.iter().filter_map(|(email, mail)| Some(SiteSender {
+            from_name: mail.iter().map(|m| m.from_name.trim()).find(|n| !n.is_empty()).unwrap_or(email).to_string(),
+            from_email: email.to_string(),
+            why: why_not_along(email, mail, &theme.name, senders, people)?,
+        }));
+        rule.site = Some(SiteIdea { site: site.clone(), addresses: there.keys().map(|a| a.to_string()).collect(), others: others.collect() });
+    }
+}
+
+/// Why a filter for this theme shouldn't take along everything from this sender.
+fn why_not_along(email: &str, mail: &[&Message], theme: &str, senders: &Senders, people: &People) -> Option<String> {
+    if people.know(email) {
+        return Some("You know this sender".into());
+    }
+    if mail.iter().any(|m| m.pinned || m.answered) {
+        return Some("You pinned or answered some of it".into());
+    }
+    if let Some(topic) = mail.iter().find_map(|m| sensitive_topic(m)) {
+        return Some(format!("Some may be about {topic}"));
+    }
+    if mail.iter().any(|m| always::why(m, &people.rules).is_some()) {
+        return Some("Some is about something you always want to see".into());
+    }
+    if !mail.iter().all(|m| senders.automated(m)) {
+        return Some("Some doesn't look like mailing list mail".into());
+    }
+    match mail.iter().find_map(|m| m.theme.as_ref()) {
+        Some(its) if its.name == theme => None,
+        Some(its) => Some(format!("Topic: {}", its.name)),
+        None => Some("No topic".into()),
+    }
+}
+
 const MIN_IN_FOLDER: usize = 3;
 
 /// The folder with more than half of the mail that she kept from one sender.
@@ -399,6 +462,11 @@ struct Lists<'a> {
     set_aside: Vec<ReadItem>,
     /// What her rules list under Ads, with the ids of the messages.
     ads: Vec<(&'a str, ReadItem)>,
+    /// Recent list mail that no other list has, from a sender that nothing confirms, with
+    /// the ids of the messages. Also what she set aside.
+    unverified: Vec<(&'a str, ReadItem)>,
+    /// The same from confirmed senders.
+    new_list_mail: Vec<(&'a str, ReadItem)>,
 }
 
 impl Lists<'_> {
@@ -488,7 +556,7 @@ fn sender_is_spam(people: &People, m: &Message) -> bool {
 /// Her rule that lists this message under Ads. Not if anything says that the message
 /// matters: who sent it, what she did with it, or what it is about.
 pub(crate) fn ads_rule_for<'a>(people: &'a People, m: &Message) -> Option<&'a CustomRule> {
-    let rule = always::ads_rule(m, &people.rules)?;
+    let rule = always::ads_rule(m, &people.rules, sensitive_topic(m).is_some())?;
     let matters = people.know(&m.from_email) || m.pinned || m.answered || m.filed || m.cleared || is_critical(m) || always::why(m, &people.rules).is_some();
     (!matters).then_some(rule)
 }
@@ -565,6 +633,7 @@ impl<'a> Sorter<'a> {
         item.personal = place == Place::Personal;
         // Marking someone known again would change nothing, and a possible scam isn't worth keeping.
         item.can_mark = stranger && !matches!(place, Place::Known | Place::Suspicious);
+        item.theme = item.theme.filter(|_| place != Place::Suspicious);
         item.can_file = place != Place::Suspicious;
         item.can_set_aside = place != Place::Suspicious;
         item.can_clear = place == Place::Suspicious;
@@ -700,6 +769,10 @@ fn reading_lists<'a>(sorter: &Sorter, messages: &[&'a Message], spam: &[&Message
                 // Out of the way already, and a list the AI doesn't read.
                 lists.ads.push((&m.id, ReadItem { can_set_aside: false, ..item }));
             }
+            // Real senders may lack what the check needs, so it isn't called advertising.
+            Place::Rest if item.rule.is_none() && m.auth != Auth::Pass && !is_old(m, now) => lists.unverified.push((&m.id, item)),
+            // Too new to suggest deleting, so without this it would be nowhere.
+            Place::Rest if item.set_aside.is_none() && !is_old(m, now) => lists.new_list_mail.push((&m.id, new_list_item(item))),
             Place::Rest => {}
         }
     }
@@ -713,13 +786,27 @@ fn reading_lists<'a>(sorter: &Sorter, messages: &[&'a Message], spam: &[&Message
     lists
 }
 
+/// List mail to look at, not to act on. Any reason on it is a caution.
+fn new_list_item(item: ReadItem) -> ReadItem {
+    ReadItem { can_set_aside: false, can_file: false, ..item }
+}
+
+/// One entry for each sender, except that mail with a caution stands by itself, so that
+/// it can't hide under mail without one.
+fn fold_new_list_mail(items: Vec<ReadItem>) -> Vec<ReadItem> {
+    let (plain, mut all): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.reasons.is_empty());
+    all.extend(one_per_sender(plain));
+    all.sort_by_key(|item| std::cmp::Reverse(item.received_at));
+    all
+}
+
 /// Folds each sender's messages into the first, so a busy one can't crowd out
 /// the rest. One that wasn't confirmed can't hide under one that was.
 fn one_per_sender(items: Vec<ReadItem>) -> Vec<ReadItem> {
     let mut out: Vec<ReadItem> = Vec::new();
     for item in items {
         match out.iter_mut().find(|first| first.from_email == item.from_email && first.confirmed == item.confirmed && first.rule == item.rule) {
-            Some(first) => first.more.push(Sample { subject: item.subject, received_at: item.received_at }),
+            Some(first) => first.more.push(Sample { subject: item.subject, received_at: item.received_at, places: item.places }),
             None => out.push(item),
         }
     }
@@ -836,7 +923,7 @@ impl<'a> SpamSigns<'a> {
         }
         let text = normalized(&format!("{} {}", m.subject, m.preview));
         let found: Vec<String> = [
-            (m.auth != Auth::Pass, "Your mail service couldn't confirm who sent it"),
+            (m.auth != Auth::Pass, UNCONFIRMED),
             (m.bulk && !m.can_unsubscribe, "It's a mailing list with no standard way to unsubscribe"),
             (self.can_tell_new && !self.not_new.contains(organization(&m.from_email)), "The first mail from this sender came in the last month"),
             (!m.reply_to.is_empty() && domain_of(&m.reply_to) != domain_of(&m.from_email), "Answers would go to a different address"),
@@ -871,7 +958,7 @@ fn likely_spam<'a>(sorter: &Sorter, messages: &[&'a Message], groups: &[DeleteGr
 /// The mail outside Spam that this rule lists. It has to be among those in `mailbox`.
 pub(crate) fn listed_by<'a>(mailbox: &'a Mailbox, rule: &CustomRule, now: DateTime<Utc>) -> Vec<&'a Message> {
     let only = [rule.clone()].into();
-    let matches = |m: &Message| always::ads_rule(m, &only).is_some() || always::why(m, &only).is_some_and(|a| a.rule.is_some());
+    let matches = |m: &Message| always::ads_rule(m, &only, false).is_some() || always::why(m, &only).is_some_and(|a| a.rule.is_some());
     let messages: Vec<&Message> = mailbox.messages.iter().filter(|m| !m.spam).collect();
     let (senders, known) = (Senders::new(&messages), Known::new(&mailbox.messages, &mailbox.people, now));
     let sorter = Sorter::new(mailbox, &messages, &known, &senders, habits_since(&messages, now));
@@ -969,6 +1056,7 @@ fn read_item(mailbox: &Mailbox, known: &Known, m: &Message, reason: Option<Strin
         subject: m.subject.clone(),
         preview: m.preview.clone(),
         received_at: m.received_at,
+        places: m.places.clone(),
         reasons: reason.into_iter().chain(flag_reason(m)).chain(cleared).chain(signs.iter().map(|s| s.reason().to_string())).collect(),
         confirmed: m.auth == Auth::Pass,
         contact: mailbox.people.contacts.contains(&m.from_email),
@@ -990,6 +1078,7 @@ fn read_item(mailbox: &Mailbox, known: &Known, m: &Message, reason: Option<Strin
         last_topic: None,
         // Text in passing says little, so only the subject counts.
         topic: topic_in(m, &m.subject),
+        theme: m.theme.clone(),
         personal: false,
         always: false,
         rule: None,
@@ -1741,7 +1830,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_ads_rule_lists_mail_that_nothing_speaks_for() {
-        let rule = |name: &str, words: &[&str], from: &[&str], list| CustomRule { name: name.into(), words: words.iter().map(|w| w.to_string()).collect(), from: from.iter().map(|w| w.to_string()).collect(), list };
+        let rule = |name: &str, words: &[&str], from: &[&str], list| CustomRule { name: name.into(), words: words.iter().map(|w| w.to_string()).collect(), from: from.iter().map(|w| w.to_string()).collect(), list, ..Default::default() };
         let mail = |id: &str, from: &str, subject: &str| Message { id: id.into(), subject: subject.into(), unread: true, bulk: false, auth: Auth::Pass, body: Some(Default::default()), ..promo(from, 3) };
         let report = |messages: Vec<Message>, more: Option<CustomRule>| {
             let mut mb = mailbox(messages);
@@ -1786,6 +1875,141 @@ pub(crate) mod tests {
         for (subject, rescued) in [("Lunch on Friday", 1), ("Double points today", 0)] {
             assert_eq!(report(kept.iter().cloned().chain([in_spam(subject)]).collect(), None).spam_rescues.len(), rescued, "{subject}");
         }
+    }
+
+    /// With the mail service's word for every address, and topics filled in.
+    fn themed(mut mb: Mailbox) -> Report {
+        mb.messages.iter_mut().for_each(|m| m.auth = Auth::Pass);
+        crate::themes::fill(&mut mb, &Default::default(), &Default::default());
+        analyze(&mb, now(), false)
+    }
+
+    #[test]
+    fn a_topic_in_a_rule_moves_only_mail_that_mentions_nothing_important() {
+        let mail = |subject: &str| Message { subject: subject.into(), from_name: "Ann for Congress".into(), unread: true, ..promo("news@ann.example", 1) };
+        let with = |list, subject: &str| {
+            let mut mb = mailbox(vec![mail(subject)]);
+            mb.people.rules = [CustomRule { name: "Politics".into(), themes: vec!["Political".into()], list, ..Default::default() }].into();
+            themed(mb)
+        };
+        let ads = with(RuleList::Ads, "Chip in tonight");
+        assert_eq!((ads.ads_by_rule.len(), ads.ads_by_rule[0].theme.as_ref().unwrap().name.as_str()), (1, "Political"));
+        let receipt = with(RuleList::Ads, "Your receipt");
+        assert_eq!((receipt.ads_by_rule.len(), receipt.read_check.len()), (0, 1));
+        let read = with(RuleList::Read, "Chip in tonight");
+        assert!(read.read_check[0].always && read.read_check[0].rule.as_deref() == Some("Politics"));
+    }
+
+    #[test]
+    fn a_possible_scam_has_no_topic() {
+        let mut mb = mailbox(vec![Message { from_name: "Best Recipes".into(), unread: true, body: Some(Body { password_box: true, ..Default::default() }), ..promo("news@ann.example", 1) }]);
+        mb.messages[0].flag = Some(Flag::Scam);
+        let r = themed(mb);
+        assert_eq!((r.read_suspicious.len(), r.read_suspicious[0].theme.clone()), (1, None));
+    }
+
+    #[test]
+    fn a_whole_website_is_offered_with_everything_else_it_would_file() {
+        let list = |email: &str, name: &str, subject: &str| (0..30).map(|i| Message { id: format!("{email}{i}"), from_name: name.into(), subject: subject.into(), trashed: i % 2 == 0, ..promo(email, i) }).collect::<Vec<_>>();
+        let site_with = |more: Vec<Message>, contact: Option<&str>| {
+            let mut mb = mailbox([list("weekly@meadow.example", "Meadow Recipes", "This week"), more].concat());
+            mb.people.contacts.extend(contact.map(String::from));
+            let r = themed(mb);
+            let rule = r.rules.into_iter().find(|r| r.from_email.starts_with("weekly@")).unwrap();
+            assert_eq!(rule.action, RuleAction::Folder);
+            let site = rule.site?;
+            Some((site.site, site.addresses.len(), site.others.into_iter().map(|o| o.why).collect::<Vec<_>>()))
+        };
+        let expect = |addresses, why: &[&str]| Some(("meadow.example".to_string(), addresses, why.iter().map(|w| w.to_string()).collect::<Vec<_>>()));
+        assert_eq!(site_with(vec![], None), expect(1, &[]));
+        assert_eq!(site_with(list("tips@mail.meadow.example", "Meadow Recipes", "Tips"), None), expect(2, &[]));
+        assert_eq!(site_with(list("orders@meadow.example", "Meadow Recipes", "Your order has shipped"), None), expect(2, &["Some may be about an order, booking or delivery"]));
+        assert_eq!(site_with(list("pets@meadow.example", "Meadow Pets", "This week"), None), expect(2, &["Topic: Pets"]));
+        assert_eq!(site_with(list("hello@meadow.example", "Meadow", "This week"), None), expect(2, &["No topic"]));
+        assert_eq!(site_with(list("ann@meadow.example", "Ann", "Hello"), Some("ann@meadow.example")), expect(2, &["You know this sender"]));
+
+        let shared = themed(mailbox(list("weekly@substack.com", "Meadow Recipes", "This week")));
+        assert!(shared.rules[0].theme.is_some() && shared.rules[0].site.is_none(), "many write from there");
+        let unsorted = themed(mailbox(list("weekly@meadow.example", "Meadow", "This week")));
+        assert!(unsorted.rules[0].theme.is_none() && unsorted.rules[0].site.is_none());
+        let deleted = themed(mailbox((0..30).map(|i| Message { trashed: true, from_name: "Meadow Recipes".into(), ..promo("weekly@meadow.example", i) }).collect()));
+        assert!(deleted.rules[0].action == RuleAction::Trash && deleted.rules[0].site.is_none(), "deleting goes by address only");
+    }
+
+    #[test]
+    fn a_bill_whose_sender_is_not_confirmed_is_not_among_the_ads() {
+        // Real lenders may publish no DMARC record, and then only the subject counts.
+        for subject in ["Payment Reminder", "Payment Profile Updated", "Monthly Statement Notification"] {
+            let bill = |days| Message { subject: subject.into(), preview: "Your payment is due".into(), bulk: false, unread: days == 1, auth: Auth::Unclear, ..promo("do_not_reply@lender.example", days) };
+            let r = analyze(&mailbox(vec![bill(1), bill(30), bill(60)]), now(), false);
+            assert_eq!((r.read_check.len(), r.new_list_mail.len()), (1, 0), "{subject}");
+            assert_eq!(r.read_check[0].topic, Some("a bill, payment or bank account"), "{subject}");
+        }
+    }
+
+    #[test]
+    fn new_list_mail_is_listed_when_nothing_else_lists_it() {
+        let new = |id: &str, days| Message { id: id.into(), unread: true, auth: Auth::Pass, can_unsubscribe: true, body: Some(Body::default()), thread_id: "T1".into(), ..promo(A, days) };
+        let ids = |r: &Report| r.new_list_mail.iter().map(|i| i.id.clone().unwrap()).collect::<Vec<_>>();
+        let report = |messages: Vec<Message>| analyze(&knowing_friend(messages), now(), false);
+
+        // Even from a sender whose mail she nearly always deletes, but never as something to delete.
+        let r = report([vec![new("1", 0), new("2", 1)], sender(A, 0, 10)].concat());
+        assert_eq!((ids(&r), r.new_list_mail[0].more.len()), (vec!["1".to_string()], 1), "one entry for each sender");
+        assert!(r.delete_groups.is_empty() && r.read_check.is_empty() && r.likely_spam.is_empty());
+        let item = &r.new_list_mail[0];
+        assert_eq!((item.reasons.len(), item.can_set_aside, item.can_file), (0, false, false));
+
+        type Change = fn(&mut Message);
+        let elsewhere: [(&str, Change); 9] = [
+            ("opened", |m| m.unread = false),
+            ("in Trash", |m| m.trashed = true),
+            ("in Spam", |m| m.spam = true),
+            ("two weeks old", |m| m.received_at = now() - Duration::days(14)),
+            ("from someone she knows", |m| m.from_email = FRIEND.into()),
+            ("important", |m| m.subject = "Your invoice".into()),
+            ("flagged as a scam", |m| m.flag = Some(Flag::Scam)),
+            ("flagged as spam", |m| m.flag = Some(Flag::Spam)),
+            ("said to be real", |m| m.cleared = true),
+        ];
+        for (what, change) in elsewhere {
+            let mut m = new("1", 1);
+            change(&mut m);
+            assert!(ids(&report(vec![m])).is_empty(), "{what}");
+        }
+    }
+
+    #[test]
+    fn doubtful_list_mail_cannot_hide_under_the_rest() {
+        let new = |id: &str, days| Message { id: id.into(), unread: true, auth: Auth::Pass, can_unsubscribe: true, body: Some(Body::default()), thread_id: "T1".into(), ..promo(A, days) };
+        let doubtful = Message { auth: Auth::Unclear, ..new("2", 2) };
+        // Older mail from the sender, so that it isn't called spam for being new here too.
+        let r = analyze(&knowing_friend(vec![new("1", 1), doubtful, new("3", 3), promo(A, 50)]), now(), false);
+        let shown = |list: &[ReadItem]| list.iter().map(|i| (i.id.clone().unwrap(), i.more.len())).collect::<Vec<_>>();
+        assert_eq!((shown(&r.new_list_mail), shown(&r.read_unverified)), (vec![("1".into(), 1)], vec![("2".into(), 0)]));
+    }
+
+    #[test]
+    fn list_mail_from_an_unverified_sender_is_neither_an_ad_nor_a_scam() {
+        // Older mail from the sender, so that it isn't called spam for being new here too.
+        let report = |change: fn(&mut Message)| {
+            let mut m = Message { id: "1".into(), unread: true, auth: Auth::Unclear, can_unsubscribe: true, body: Some(Body::default()), ..promo(A, 2) };
+            change(&mut m);
+            analyze(&knowing_friend(vec![m, promo(A, 50)]), now(), false)
+        };
+        let places = |r: &Report| (r.read_unverified.len(), r.new_list_mail.len(), r.read_suspicious.len(), r.likely_spam.len(), r.set_aside.len());
+        for auth in [Auth::Unclear, Auth::Untrusted, Auth::Missing, Auth::Fail] {
+            let mut m = Message { id: "1".into(), unread: true, can_unsubscribe: true, body: Some(Body::default()), ..promo(A, 2) };
+            m.auth = auth;
+            let r = analyze(&knowing_friend(vec![m, promo(A, 50)]), now(), false);
+            assert_eq!(places(&r), (1, 0, 0, 0, 0), "{auth:?}");
+            assert!(!r.read_unverified[0].confirmed && r.read_unverified[0].can_set_aside);
+        }
+        assert_eq!(places(&report(|m| m.auth = Auth::Pass)), (0, 1, 0, 0, 0));
+        assert_eq!(places(&report(|m| m.flag = Some(Flag::Scam))), (0, 0, 1, 0, 0));
+        assert_eq!(places(&report(|m| m.flag = Some(Flag::Spam))), (0, 0, 0, 1, 0));
+        assert_eq!(places(&report(|m| m.set_aside = Some(SetAside::Done))), (0, 0, 0, 0, 1));
+        assert_eq!(places(&report(|m| m.received_at = now() - Duration::days(14))), (0, 0, 0, 0, 0));
     }
 
     #[test]

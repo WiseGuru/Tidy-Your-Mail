@@ -7,14 +7,15 @@ use crate::ai::folders::FolderChoices;
 use crate::ai::question::Importance;
 use crate::ai::reading::{Note, Readings};
 use crate::ai::settings::Choice;
-use crate::analyze::{analyze, listed_by};
+use crate::analyze::{analyze, listed_by, normalized};
 use crate::custom_rules::{CustomRule, RuleList};
 use crate::filing::{Filing, Topic};
 use crate::flags::Flag;
 use crate::marks::Mark;
 use crate::phishing::MAX_SITES;
 use crate::site_checks::{any_malicious, SiteChecks, MALICIOUS};
-use crate::{sample, DeleteGroup, FolderIdea, Mailbox, People, Provider, ReadItem, Report, RuleAction, RuleIdea};
+use crate::themes::{self, Themes};
+use crate::{sample, DeleteGroup, FolderIdea, KnownFolder, Mailbox, People, Provider, ReadItem, Report, RuleAction, RuleIdea};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -30,11 +31,13 @@ pub struct Overview {
     pub read_urgent: Vec<ReadItem>,
     pub read_services: Vec<ReadItem>,
     pub read_check: Vec<ReadItem>,
+    pub read_unverified: Vec<ReadItem>,
     pub read_suspicious: Vec<ReadItem>,
     pub spam_rescues: Vec<ReadItem>,
     pub set_aside: Vec<ReadItem>,
     pub likely_spam: Vec<ReadItem>,
     pub ads_by_rule: Vec<ReadItem>,
+    pub new_list_mail: Vec<ReadItem>,
     /// Addresses she marked as known, so the window can offer to remove one.
     pub marked_known: BTreeSet<String>,
     /// The same for senders she said aren't scams, and ones that aren't spam.
@@ -46,6 +49,10 @@ pub struct Overview {
     pub flagged_sites: BTreeSet<String>,
     /// Her own rules for where mail is listed.
     pub custom_rules: BTreeSet<CustomRule>,
+    /// Themes of her own, and what she chose for senders.
+    pub themes: Themes,
+    /// Every theme there is.
+    pub theme_names: Vec<String>,
 }
 
 /// What belongs to one account. Empty until it has been checked.
@@ -64,6 +71,8 @@ pub struct AccountReport {
     pub changes: bool,
     /// She allowed the app to take secrets out of this account's contacts.
     pub contact_changes: bool,
+    /// Senders of list mail that nothing has a theme for, which an AI model could sort.
+    pub unsorted: usize,
     pub topics: Vec<Topic>,
 }
 
@@ -74,11 +83,13 @@ impl Overview {
             (&mut self.read_urgent, report.read_urgent),
             (&mut self.read_services, report.read_services),
             (&mut self.read_check, report.read_check),
+            (&mut self.read_unverified, report.read_unverified),
             (&mut self.read_suspicious, report.read_suspicious),
             (&mut self.spam_rescues, report.spam_rescues),
             (&mut self.set_aside, report.set_aside),
             (&mut self.likely_spam, report.likely_spam),
             (&mut self.ads_by_rule, report.ads_by_rule),
+            (&mut self.new_list_mail, report.new_list_mail),
         ] {
             all.extend(list.into_iter().map(|item| for_window(item, &account, filing, found)));
             all.sort_by_key(|item| (turn(item), !item.personal, Reverse(item.received_at)));
@@ -144,10 +155,19 @@ fn for_window(item: ReadItem, account: &AccountReport, filing: &Filing, found: &
 
 /// Names a folder for each filter that needs one, where the mail itself didn't show it.
 fn name_folders(report: &mut Report, mailbox: &Mailbox, filing: &Filing, by_ai: &FolderChoices) {
-    for rule in report.rules.iter_mut().filter(|r| r.action == RuleAction::Folder && r.folder.is_none()) {
+    for rule in report.rules.iter_mut().filter(|r| r.action == RuleAction::Folder) {
+        if let Some(theme) = &rule.theme {
+            let named = |f: &&KnownFolder| normalized(f.path.rsplit(" > ").next().unwrap_or_default()) == normalized(&theme.name);
+            rule.theme_folder = mailbox.folders.iter().find(named).map(|f| f.path.clone());
+        }
+        if rule.folder.is_some() {
+            continue;
+        }
         let path = |id: &str| mailbox.folders.iter().find(|f| f.id == id).map(|f| f.path.clone());
         let last = filing.last_topic(&rule.from_email).and_then(|id| path(&id)).map(|path| FolderIdea { path, reason: "You last filed this sender's mail there.".into(), by_ai: false });
-        rule.folder = last.or_else(|| by_ai.get(&rule.from_email).and_then(|id| path(id)).map(|path| FolderIdea { path, reason: "Suggested by AI.".into(), by_ai: true }));
+        // The theme names a folder that all of its senders can share.
+        let by_ai = rule.theme.is_none().then_some(by_ai);
+        rule.folder = last.or_else(|| by_ai?.get(&rule.from_email).and_then(|id| path(id)).map(|path| FolderIdea { path, reason: "Suggested by AI.".into(), by_ai: true }));
     }
 }
 
@@ -174,6 +194,7 @@ pub fn overview(store: &Store, now: DateTime<Utc>) -> Result<Option<Overview>, S
             continue;
         };
         let found = Found { readings: if reads { store.readings(&account) } else { Readings::new() }, sites: store.site_checks(&account) };
+        let heading = AccountReport { unsorted: themes::unsorted(&mailbox, &all.themes).len(), ..heading };
         let mut report = analyze(&mailbox, now, false);
         name_folders(&mut report, &mailbox, &filing, &if reads { store.folder_choices(&account) } else { FolderChoices::new() });
         all.add(heading, checked_at, report, &filing, &found);
@@ -212,6 +233,11 @@ pub(crate) fn recall(store: &Store, now: DateTime<Utc>) -> Result<Option<(Overvi
         all.notices.push(why);
         Default::default()
     });
+    all.themes = store.themes().unwrap_or_else(|why| {
+        all.notices.push(why);
+        Default::default()
+    });
+    all.theme_names = all.themes.names();
     let (mut set_aside_problem, mut filing_problem) = (None, None);
     let saved: Vec<_> = accounts.into_iter().map(|a| (store.saved_mailbox(&a), a)).collect();
     let mut everyone = People {
@@ -245,6 +271,7 @@ pub(crate) fn recall(store: &Store, now: DateTime<Utc>) -> Result<Option<(Overvi
                 m.recall(cleared.contains(&m.id), flagged.remove(&m.id));
                 m.set_aside = set_aside.get(&m.id).cloned();
             }
+            themes::fill(&mut saved.mailbox, &all.themes, &store.theme_choices(&account));
             (saved.checked_at, saved.mailbox)
         });
         recalled.push(Recalled { account, filing, saved });
@@ -307,10 +334,11 @@ fn describe(account: &Account, filing: &Filing) -> AccountReport {
 
 /// The practice mailbox, for when no account is connected.
 pub fn practice(now: DateTime<Utc>) -> Overview {
-    let mailbox = sample::mailbox(now);
+    let mut mailbox = sample::mailbox(now);
+    themes::fill(&mut mailbox, &Themes::default(), &Default::default());
     let filing = sample::filing();
     let account = AccountReport { id: "practice".into(), ..describe(&Account { provider: mailbox.provider, address: mailbox.account.clone() }, &filing) };
-    let mut all = Overview { sample: true, custom_rules: mailbox.people.rules.clone(), ..Default::default() };
+    let mut all = Overview { sample: true, custom_rules: mailbox.people.rules.clone(), theme_names: Themes::default().names(), ..Default::default() };
     let mut report = analyze(&mailbox, now, true);
     name_folders(&mut report, &mailbox, &filing, &FolderChoices::new());
     all.add(account, now, report, &filing, &Found::default());
@@ -395,7 +423,7 @@ mod tests {
         let club = |id: &str, days| Message { bulk: true, unread: false, subject: "Seed swap".into(), ..message(id, CLUB, days) };
         let mail = vec![club("1", 2), Message { trashed: true, ..club("2", 3) }, Message { spam: true, ..club("3", 1) }, Message { flag: None, ..message("4", FRIEND, 1) }];
         let account = connect(&store, "a@one.example", &[FRIEND], mail);
-        let rule = |list, from: &str| CustomRule { name: "Club".into(), words: vec!["Seed swap".into()], from: vec![from.into()], list };
+        let rule = |list, from: &str| CustomRule { name: "Club".into(), words: vec!["Seed swap".into()], from: vec![from.into()], list, ..Default::default() };
         let count = |rule: CustomRule| rule_matches(&store, rule, None, now()).unwrap().count;
         let all = rule_matches(&store, rule(RuleList::Ads, "x.example"), None, now()).unwrap();
         assert_eq!((all.count, all.examples[0].from_email.as_str()), (2, CLUB));

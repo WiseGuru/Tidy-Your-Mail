@@ -107,6 +107,18 @@ impl Folders {
         shown(self.names(id))
     }
 
+    /// The names of these folders, as `Message.places` has them: the inbox first, then
+    /// in alphabetical order.
+    pub(crate) fn places<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut found: Vec<(bool, String)> = ids.into_iter().filter_map(|id| self.get(id)).map(|f| match f.role {
+            // Gmail and iCloud call it INBOX.
+            Role::Inbox => (false, "Inbox".to_string()),
+            _ => (true, self.path(&f.id)),
+        }).collect();
+        found.sort_by_key(|(after, path)| (*after, path.to_lowercase()));
+        found.into_iter().map(|(_, path)| path).collect()
+    }
+
     fn inside<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Folder> + 'a {
         self.0.iter().filter(move |f| f.role == Role::Folder && f.parent.as_deref() == Some(parent))
     }
@@ -533,6 +545,17 @@ mod tests {
         assert_eq!(folders.topics(["b25d", "in", "b26", "sh"]), ["b", "sh"], "each once");
         let known: Vec<String> = folders.known().into_iter().map(|f| f.path).collect();
         assert_eq!(known, ["Bills", "Bills > 2026 > Car", "Shopping", "Shopping > May"]);
+    }
+
+    #[test]
+    fn a_message_is_shown_with_every_folder_it_is_in() {
+        let mut all = Fake::with_message_in(&[]).folders;
+        all[0].name = "INBOX".into();
+        all.push(plain_folder("x", None, "Odd\u{202e}\r\nname"));
+        let folders = Folders(all);
+        assert_eq!(folders.places(["sh", "b26-11", "in", "gone"]), ["Inbox", "Bills > 2026 > 11", "Shopping"]);
+        assert_eq!((folders.places(["ar"]), folders.places(["tr"]), folders.places(["x"])), (vec!["Archive".to_string()], vec!["Trash".to_string()], vec!["Odd name".to_string()]));
+        assert!(folders.places([]).is_empty());
     }
 
     /// Bills has 2025, by name, and 2026, by number. One message, wherever `here` says.

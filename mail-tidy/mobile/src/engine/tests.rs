@@ -44,6 +44,13 @@ impl Mail {
         };
         self.folders.get_mut(folder).unwrap().insert(self.next, Letter { message, html: format!("<p>Text of {subject}</p>") });
     }
+    /// Mail from a mailing list.
+    fn deliver_list(&mut self, from: &str, subject: &str, days: i64) {
+        self.deliver("inbox", from, subject, days);
+        let sent = self.folders.get_mut("inbox").unwrap().get_mut(&self.next).unwrap();
+        sent.message.bulk = true;
+        sent.message.from_name = "Weekly".into();
+    }
     fn with_html(&mut self, subject: &str, html: &str) {
         self.folders.values_mut().flat_map(BTreeMap::values_mut).find(|l| l.message.subject == subject).unwrap().html = html.into();
     }
@@ -268,6 +275,26 @@ fn ordinary(mail: &mut Mail) {
     mail.deliver("inbox", "ann@stranger.example", "hello", 2);
     mail.deliver("inbox", "bo@stranger.example", "trick", 3);
     mail.with_html("trick", "<p>Your password: <a href='https://evil.example'>here</a></p>");
+}
+
+#[test]
+fn a_topic_with_enough_list_mail_gets_its_own_section() {
+    let app = App::synced(|mail| {
+        for n in 1..=3 {
+            mail.deliver_list("news@allrecipes.com", &format!("dish {n}"), n);
+        }
+        for n in 4..=5 {
+            mail.deliver_list("news@nytimes.com", &format!("paper {n}"), n);
+        }
+        mail.deliver_list("news@plain.example", "other", 6);
+        mail.deliver("sent", FRIEND, "to a friend", 9);
+        mail.deliver("inbox", FRIEND, "recipes for dinner", 7);
+    });
+    let inbox = app.engine.inbox(2).unwrap();
+    let lists: Vec<_> = inbox.sections.iter().filter(|s| s.group == GroupName::Rest).map(|s| (s.topic.as_deref(), s.total, s.rows.len())).collect();
+    assert_eq!(lists, [(Some("Recipes"), 3, 2), (None, 3, 2)]);
+    assert_eq!(app.row("paper 4").topic.as_deref(), Some("News"));
+    assert_eq!((app.row("other").topic, app.row("recipes for dinner").topic), (None, None));
 }
 
 #[test]

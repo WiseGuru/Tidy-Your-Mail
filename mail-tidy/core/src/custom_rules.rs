@@ -1,8 +1,8 @@
-//! Rules the person makes for where mail is listed: under "Client emails", for mail they
-//! always want to see, or under Ads. A rule has words to look for and addresses or
-//! websites that mail comes from.
+//! Rules the person makes for where mail is listed: under "Worth reading", for mail they
+//! always want to see, or under Ads. A rule has words to look for, addresses or websites
+//! that mail comes from, and topics that its senders write about (see `themes`).
 //!
-//! A rule changes only where mail is listed. One for "Client emails" also keeps its mail
+//! A rule changes only where mail is listed. One for "Worth reading" also keeps its mail
 //! from being suggested for deletion, and one for Ads never makes mail deletable. Neither
 //! makes a possible scam look safe.
 
@@ -18,6 +18,8 @@ const WHAT: &str = "custom rules";
 const MAX_RULES: usize = 50;
 /// Words in one rule, and senders in one rule.
 const MAX_ENTRIES: usize = 30;
+/// More than there can be: the app's own and hers.
+const MAX_THEMES: usize = 40;
 const MAX_NAME: usize = 40;
 const MAX_WORDS: usize = 60;
 /// A single letter would match half of all mail.
@@ -27,7 +29,7 @@ const SHORTEST_WORD: usize = 2;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuleList {
-    /// "Client emails".
+    /// "Worth reading".
     #[default]
     Read,
     Ads,
@@ -42,7 +44,10 @@ pub struct CustomRule {
     /// Whole addresses, or domains such as `club.example`.
     #[serde(default)]
     pub from: Vec<String>,
-    /// Rules saved before there was a choice are all for "Client emails".
+    /// Names of themes. One that is gone matches nothing.
+    #[serde(default)]
+    pub themes: Vec<String>,
+    /// Rules saved before there was a choice are all for "Worth reading".
     #[serde(default)]
     pub list: RuleList,
 }
@@ -55,6 +60,8 @@ pub(crate) enum Match {
     Address,
     /// The address is confirmed, and belongs to the website in the rule.
     Website,
+    /// The address is confirmed, and its mail is about a theme in the rule.
+    Theme,
 }
 
 impl CustomRule {
@@ -72,6 +79,7 @@ impl CustomRule {
             }
         }
         self.words.iter().any(|w| texts.iter().any(|text| text.contains(&format!(" {w} ")))).then_some(Match::Words)
+            .or_else(|| m.theme.as_ref().filter(|t| self.themes.contains(&t.name)).map(|_| Match::Theme))
     }
 
     /// The rule in the form the app saves, or what to tell the person about it.
@@ -96,13 +104,14 @@ impl CustomRule {
                 from.push(sender);
             }
         }
-        if words.is_empty() && from.is_empty() {
-            return Err("Add a word to look for, or an address or website that the mail comes from.".into());
+        let themes: Vec<String> = self.themes.iter().map(|t| clean_text(t, MAX_NAME).trim().to_string()).filter(|t| !t.is_empty()).collect::<BTreeSet<_>>().into_iter().collect();
+        if words.is_empty() && from.is_empty() && themes.is_empty() {
+            return Err("Add a word to look for, an address or website that the mail comes from, or a topic.".into());
         }
-        if words.len() > MAX_ENTRIES || from.len() > MAX_ENTRIES {
+        if words.len() > MAX_ENTRIES || from.len() > MAX_ENTRIES || themes.len() > MAX_THEMES {
             return Err(format!("A rule can have up to {MAX_ENTRIES} words and {MAX_ENTRIES} addresses. Make a second rule for the rest."));
         }
-        Ok(CustomRule { name, words, from, list: self.list })
+        Ok(CustomRule { name, words, from, themes, list: self.list })
     }
 
     fn is_called(&self, name: &str) -> bool {
@@ -135,7 +144,7 @@ pub(crate) struct Rules(pub BTreeSet<CustomRule>);
 impl Default for Rules {
     fn default() -> Self {
         let words = ["porsche club", "porsche clubs", "porche club"];
-        Rules([CustomRule { name: "Porsche Club".into(), words: words.map(String::from).into(), from: vec!["pca.org".into()], list: RuleList::Read }].into())
+        Rules([CustomRule { name: "Porsche Club".into(), words: words.map(String::from).into(), from: vec!["pca.org".into()], ..Default::default() }].into())
     }
 }
 
@@ -202,7 +211,7 @@ mod tests {
 
     fn rule(name: &str, words: &[&str], from: &[&str]) -> CustomRule {
         let all = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
-        CustomRule { name: name.into(), words: all(words), from: all(from), list: RuleList::Read }
+        CustomRule { name: name.into(), words: all(words), from: all(from), ..Default::default() }
     }
     fn names(store: &Store) -> Vec<String> {
         store.custom_rules().unwrap().into_iter().map(|r| r.name).collect()
@@ -259,6 +268,9 @@ mod tests {
         let ads = CustomRule { list: RuleList::Ads, ..rule("Coupons", &["coupon"], &[]) };
         store.save_rule(ads.clone(), None).unwrap();
         assert!(store.custom_rules().unwrap().contains(&ads));
+        let topic = CustomRule { name: "Politics".into(), themes: vec!["Political".into()], ..Default::default() };
+        store.save_rule(topic.clone(), None).unwrap();
+        assert!(store.custom_rules().unwrap().contains(&topic), "a topic is enough");
         let all = store.all_rules().unwrap();
         assert_eq!(all.clone().checked(), all, "a setup file keeps the choice");
     }

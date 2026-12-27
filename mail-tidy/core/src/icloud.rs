@@ -191,8 +191,11 @@ impl Client {
 
         let all: Vec<Entry> = [trash, spam, kept].concat();
         let mut messages = self.summaries(&folders, &all, &progress)?;
-        for m in messages.iter_mut().filter(|m| m.filed) {
-            m.folders = own.topics(folder_of(&m.id));
+        for m in &mut messages {
+            m.places = own.places(folder_of(&m.id));
+            if m.filed {
+                m.folders = own.topics(folder_of(&m.id));
+            }
         }
         let missing = all.len() - messages.len();
         if missing > 0 {
@@ -469,6 +472,8 @@ pub(crate) mod tests {
         assert!(lunch.answered && lunch.body.is_some() && lunch.auth == Auth::Missing);
         assert!(from("gone@list.example").trashed && from("deals@list.example").trashed && from("prize@spam.example").spam);
         assert!(from("club@list.example").filed && !from("club@list.example").trashed);
+        assert_eq!((from("nora@whitfield.example").places.join(", "), from("prize@spam.example").places.join(", ")), ("Inbox".into(), "Junk".into()));
+        assert!(found.messages.iter().all(|m| m.places.len() == 1));
         assert!(!found.folders.is_empty() && found.messages.iter().filter(|m| m.filed).all(|m| m.folders.len() == 1 && found.folders.iter().any(|f| f.id == m.folders[0])));
         for known in ["ann@friend.example", "bob@friend.example", "carl@friend.example", "pat@icloud.com"] {
             assert!(found.people.written_to.contains(known), "{known}");

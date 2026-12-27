@@ -75,7 +75,7 @@ private fun ScreenOf(screen: Screen, model: MailModel) = when (screen) {
     Screen.Later -> LaterScreen(model)
     Screen.Ai -> AiScreen(model)
     Screen.MarkedSenders -> MarkedSendersScreen(model)
-    is Screen.Group -> GroupScreen(model, screen.name)
+    is Screen.Group -> GroupScreen(model, screen.name, screen.topic)
     is Screen.Message -> MessageScreen(model, screen)
     is Screen.Headers -> HeadersScreen(model, screen)
     is Screen.Folder -> FolderScreen(model, screen)
