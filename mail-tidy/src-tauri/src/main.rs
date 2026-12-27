@@ -122,7 +122,7 @@ impl Listed {
     }
 
     fn replace(&self, all: Option<&Overview>) {
-        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam, &a.ads_by_rule]).flatten();
+        let items = all.into_iter().flat_map(|a| [&a.read_known, &a.read_urgent, &a.read_services, &a.read_check, &a.read_suspicious, &a.spam_rescues, &a.set_aside, &a.likely_spam, &a.ads_by_rule, &a.new_list_mail]).flatten();
         let mut listed = self.lock();
         let before = std::mem::take(&mut *listed);
         *listed = items
@@ -549,6 +549,24 @@ async fn remove_rule(app: AppHandle, name: String) -> Result<(), String> {
     background(move || store(&app)?.remove_rule(&name)).await
 }
 
+/// What a sender writes about, in every account. `auto` lets the app decide again, and
+/// otherwise no `topic` means that it has none.
+#[tauri::command]
+async fn set_sender_topic(app: AppHandle, email: String, auto: bool, topic: Option<String>) -> Result<(), String> {
+    background(move || store(&app)?.set_theme(&email, (!auto).then_some(topic))).await
+}
+
+/// Returns the name as it was saved.
+#[tauri::command]
+async fn add_sender_topic(app: AppHandle, name: String) -> Result<String, String> {
+    background(move || store(&app)?.add_theme(&name)).await
+}
+
+#[tauri::command]
+async fn remove_sender_topic(app: AppHandle, name: String) -> Result<(), String> {
+    background(move || store(&app)?.remove_theme(&name)).await
+}
+
 fn open_page(address: &str) -> Result<(), String> {
     open::that_detached(address).map_err(|_| "Couldn't open your browser.".to_string())
 }
@@ -703,6 +721,9 @@ fn main() {
             unmark_sender,
             save_rule,
             remove_rule,
+            set_sender_topic,
+            add_sender_topic,
+            remove_sender_topic,
             set_aside,
             file_message,
             allow_changes,
@@ -732,7 +753,7 @@ fn main() {
             ai::save_ai,
             ai::turn_off_ai,
             ai::remove_ai_key,
-            ai::read_with_ai, ai::agree_to_history, ai::draft_rules, ai::try_rule, ai::suggest_folders,
+            ai::read_with_ai, ai::agree_to_history, ai::draft_rules, ai::try_rule, ai::suggest_folders, ai::sort_senders,
             ai::stop_ai,
             ai::message_headers,
             setup::save_setup,

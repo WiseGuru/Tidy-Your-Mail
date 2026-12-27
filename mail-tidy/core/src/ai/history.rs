@@ -1,10 +1,10 @@
 //! What a model may be told about a person's mail as a whole: who writes, how often,
 //! how much of it they deleted, a few subjects, and the names of their folders. Never a
-//! message's text.
+//! message's text. The names of her topics may go along too.
 //!
 //! It comes from the last check, without contacting a mail service. Nothing is put
-//! together for a model that may not have it, and `History` and `FolderHistory` say
-//! which model they were made for.
+//! together for a model that may not have it, and `History`, `FolderHistory` and
+//! `SenderHistory` say which model they were made for.
 
 use super::folders::FolderChoices;
 use super::question::escaped;
@@ -12,7 +12,9 @@ use super::settings::{Choice, Settings};
 use crate::accounts::{Account, Store};
 use crate::analyze::{fit_to_describe, folder_of_most, normalized};
 use crate::overview::{overview, recall, Recalled};
-use crate::{clean_text, DateTime, KnownFolder, Message, RuleAction, Utc};
+use crate::themes::{sorted_by_lists, unsorted, Themes};
+use super::themes::ThemeChoices;
+use crate::{clean_text, DateTime, KnownFolder, Mailbox, Message, RuleAction, Utc};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -65,6 +67,7 @@ impl Sender {
 #[derive(Debug)]
 pub struct History {
     pub(super) made_for: Choice,
+    pub(super) themes: Vec<String>,
     /// The likeliest to be meant come first.
     pub(super) senders: Vec<Sender>,
 }
@@ -87,7 +90,7 @@ impl History {
         let mut senders = senders(&mail);
         senders.sort_by_key(|s| (Reverse(matched(s)), Reverse(s.messages)));
         let senders = fitting(senders, MAX_SENDERS_SIZE, |i, s| s.as_data(i + 1));
-        Ok(History { made_for: settings.choice, senders })
+        Ok(History { made_for: settings.choice, themes: store.themes()?.names(), senders })
     }
 }
 
@@ -142,6 +145,53 @@ impl FolderHistory {
     /// Whether there is anything to ask.
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty() || self.senders.is_empty()
+    }
+}
+
+/// One account's senders without a theme, and the themes to choose from.
+#[derive(Debug)]
+pub struct SenderHistory {
+    pub(super) made_for: Choice,
+    pub(super) themes: Vec<String>,
+    /// Whoever sent the most comes first.
+    pub(super) senders: Vec<Sender>,
+}
+
+impl SenderHistory {
+    /// Of senders whose mail goes to many people, only those that nothing has sorted yet.
+    pub fn gather(store: &Store, account: &Account, now: DateTime<Utc>) -> Result<Self, String> {
+        let said = store.themes()?;
+        Self::made_of(store, account, &said, now, |mailbox| unsorted(mailbox, &said).into_iter().map(String::from).collect()).map(|(history, _)| history)
+    }
+
+    /// The senders that the app's own lists sorted, and those themes, to find out how often
+    /// a model chooses the same.
+    pub fn with_known_themes(store: &Store, account: &Account, now: DateTime<Utc>) -> Result<(Self, ThemeChoices), String> {
+        let mut known = ThemeChoices::new();
+        let (history, mail) = Self::made_of(store, account, &Themes::default(), now, |mailbox| {
+            known = sorted_by_lists(mailbox).into_iter().map(|(email, theme)| (email.to_string(), theme.to_string())).collect();
+            known.keys().cloned().collect()
+        })?;
+        known.retain(|email, _| mail.contains(email));
+        Ok((history, known))
+    }
+
+    /// Also the addresses of the senders in it.
+    fn made_of(store: &Store, account: &Account, said: &Themes, now: DateTime<Utc>, wanted: impl FnOnce(&Mailbox) -> HashSet<String>) -> Result<(Self, HashSet<String>), String> {
+        let settings = store.ai_settings()?;
+        check_consent(&settings)?;
+        let accounts = accounts(store, now)?;
+        let this = accounts.iter().find(|a| a.account == *account);
+        let Some((_, mailbox)) = this.and_then(|a| a.saved.as_ref()) else { return Err("That account hasn't been checked yet.".into()) };
+        let wanted = wanted(mailbox);
+        let senders: Vec<Sender> = senders(&fit_to_describe(mailbox, now)).into_iter().filter(|s| wanted.contains(&s.email)).collect();
+        let addresses = senders.iter().map(|s| s.email.clone()).collect();
+        Ok((SenderHistory { made_for: settings.choice, themes: said.names(), senders }, addresses))
+    }
+
+    /// Whether there is anything to ask.
+    pub fn is_empty(&self) -> bool {
+        self.senders.is_empty()
     }
 }
 
@@ -225,7 +275,7 @@ pub(crate) mod tests {
     use crate::ai::settings::Service;
     use crate::flags::Flag;
     use crate::phishing::{Auth, Body};
-    use crate::{Mailbox, People, Provider};
+    use crate::{People, Provider};
     use chrono::Duration;
 
     pub(crate) const REMOTE: &str = "https://ai.example/v1";

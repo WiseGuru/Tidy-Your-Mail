@@ -8,7 +8,7 @@
 > is a row that should have been deleted, and this file is not where the history of its own
 > reconciliations belongs (that is git history).
 >
-> Ordering proposed **2026-12-24**, not yet agreed with the owner; last reconciled **2026-12-26**.
+> Ordering proposed **2026-12-24**, not yet agreed with the owner; last reconciled **2026-12-27**.
 >
 > **Reading this file top to bottom should be reading every open thread in the project**, including
 > items that live in a sprint doc or another register, because an item nobody schedules is an item
@@ -48,7 +48,7 @@ what it still waits on.
 | 6 | [FR-3](ROADMAP.md#fr-3-flag-possible-phishing) | 2026-12-24 | "Possible scams" has no real mail, and one URLScan check works. Sender checks are mostly passes on both services |
 | 7 | [FR-2](ROADMAP.md#fr-2-find-real-mail-in-spam) | 2026-12-24 | Everything under "Found in Spam" is genuine |
 | 8 | [FR-9](ROADMAP.md#fr-9-list-mail-that-looks-like-spam) | 2026-12-24 | "Looks like spam" lists no wanted mail |
-| 9 | [FR-11](ROADMAP.md#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Not spam works on real mail, survives a new check, and can be removed |
+| 9 | [FR-11](ROADMAP.md#fr-11-say-that-a-message-isnt-a-scam-or-spam) | 2026-12-24 | Real, chosen under "Looks like spam", works on real mail, survives a new check, and can be removed |
 | 10 | [FR-12](ROADMAP.md#fr-12-file-a-message-into-a-chosen-folder) | 2026-12-24 | The filing checks in [TESTING.md](TESTING.md#by-hand) pass on Fastmail and Gmail |
 | 11 | [FR-1](ROADMAP.md#fr-1-separate-keys-for-reading-and-changing-mail) | 2026-12-24 | Fastmail's token page offers Email without read-only access, and the app accepts that token |
 | 12 | [FR-10](ROADMAP.md#fr-10-check-qr-codes-and-known-bad-sites) | 2026-12-25 | A picture from a stranger is read in Fastmail, and Phishing.Database downloads on several days in a row |
@@ -58,3 +58,5 @@ what it still waits on.
 | 16 | [FR-22](ROADMAP.md#fr-22-flag-what-a-message-is) | 2026-12-26 | The flag checks in [TESTING.md](TESTING.md#by-hand) pass on a real account, and with an AI model on, a note has only that message read again |
 | 17 | [FR-23](ROADMAP.md#fr-23-move-secrets-out-of-contacts) | 2026-12-26 | `contact_check` gives few false alarms on real contacts, and the checks for contacts in [TESTING.md](TESTING.md#by-hand) pass with 1Password on each service |
 | 18 | [FR-24](ROADMAP.md#fr-24-let-the-ai-write-rules-and-suggest-folders) | 2026-12-26 | The checks for rules and folders from AI in [TESTING.md](TESTING.md#by-hand) pass on a real account, and `folder_check` shows whether the AI's folders are worth keeping |
+| 19 | [FR-25](ROADMAP.md#fr-25-one-mark-as-menu) | 2026-12-27 | The check of the Mark as… menu in [TESTING.md](TESTING.md#by-hand) passes in the installed app |
+| 20 | [FR-26](ROADMAP.md#fr-26-sort-senders-by-topic) | 2026-12-27 | The checks for topics in [TESTING.md](TESTING.md#by-hand) pass on each service, and the phone's screens build and show them |

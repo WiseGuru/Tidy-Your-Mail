@@ -76,6 +76,9 @@ pub struct Shown {
     /// The model says that the person has to do something, and nothing speaks against it.
     #[serde(default)]
     pub needs_you: bool,
+    /// What the sender of list mail writes about. The screens call it a topic.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 /// One message in a list.

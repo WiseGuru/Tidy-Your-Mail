@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use mail_tidy_core::accounts::{Account, Store};
 use mail_tidy_core::ai::client::server_address;
 use mail_tidy_core::ai::engine;
-use mail_tidy_core::ai::history::{FolderHistory, History};
+use mail_tidy_core::ai::history::{FolderHistory, History, SenderHistory};
 use mail_tidy_core::ai::models::{offers, readable_name, Offer};
 use mail_tidy_core::ai::prices::Prices;
 use mail_tidy_core::ai::rules::{Drafts, RuleQuestion};
@@ -407,6 +407,32 @@ pub async fn suggest_folders(app: AppHandle, account: String, senders: Vec<Strin
         progress(0, 0);
         let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(0) };
         let found = model.choose_folders(&store, &account, &history, &Watch { progress: &progress, cancelled: &|| reader.stopped() });
+        model.save_usage(&store, None, now)?;
+        found
+    })
+    .await
+}
+
+/// Has the model choose topics for one account's senders that have none. Returns how many
+/// it found one for.
+#[tauri::command]
+pub async fn sort_senders(app: AppHandle, account: String) -> Result<usize, String> {
+    background(move || {
+        let reader = app.state::<Reader>();
+        let _guard = reader.start()?;
+        let (store, now) = (store(&app)?, Utc::now());
+        let settings = store.ai_settings()?;
+        let account = store.find(&account)?;
+        let history = SenderHistory::gather(&store, &account, now)?;
+        if history.is_empty() {
+            return Ok(0);
+        }
+        let progress = |done, of| {
+            let _ = app.emit("topic-progress", Progress { done, of });
+        };
+        progress(0, 0);
+        let Some(model) = open(&app, &store, &settings, &reader, now)? else { return Ok(0) };
+        let found = model.choose_themes(&store, &account, &history, &Watch { progress: &progress, cancelled: &|| reader.stopped() });
         model.save_usage(&store, None, now)?;
         found
     })

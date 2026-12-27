@@ -352,7 +352,7 @@ impl Client {
         let mut among = |search: &str| -> Result<HashSet<String>, String> {
             Ok(self.ids(&[("q", &format!("{mail} {search}"))], limit)?.0.into_iter().collect())
         };
-        let (unread, starred, filed) = (among("is:unread")?, among("is:starred")?, among("has:userlabels")?);
+        let (unread, starred, filed, inbox) = (among("is:unread")?, among("is:starred")?, among("has:userlabels")?, among("in:inbox")?);
         let (folders, labeled) = if filed.is_empty() { (Folders(Vec::new()), HashMap::new()) } else { self.labeled(limit, &mut notices, &progress)? };
 
         progress("Reading your contacts", 0, 0);
@@ -373,6 +373,14 @@ impl Client {
             .iter()
             .filter_map(|id| {
                 let h = self.cache.file.messages.get(*id)?;
+                let labels = || labeled.get(*id).filter(|_| filed.contains(*id)).into_iter().flatten().map(String::as_str);
+                let places = if trash.contains(*id) {
+                    vec!["Trash".to_string()]
+                } else if spam.contains(*id) {
+                    vec!["Spam".to_string()]
+                } else {
+                    inbox.contains(*id).then(|| "Inbox".to_string()).into_iter().chain(folders.places(labels())).collect()
+                };
                 Some(Message {
                     id: id.to_string(),
                     from_name: h.from_name.clone(),
@@ -388,7 +396,9 @@ impl Client {
                     padded: h.padded,
                     trashed: trash.contains(*id),
                     filed: filed.contains(*id),
-                    folders: labeled.get(*id).filter(|_| filed.contains(*id)).map(|labels| folders.topics(labels.iter().map(String::as_str))).unwrap_or_default(),
+                    folders: folders.topics(labels()),
+                    // Archived mail without a label is only there.
+                    places: if places.is_empty() { vec!["All Mail".to_string()] } else { places },
                     spam: spam.contains(*id),
                     auth: h.auth,
                     reply_to: h.reply_to.clone(),
@@ -916,6 +926,7 @@ pub(crate) mod tests {
                 list((0..sent_to.len()).rev().filter(|i| matches(&sent_to[*i])).map(|i| format!("s{i}")).collect())
             }
             "/g/messages" if search.contains("is:unread") => list(named("k", 2)),
+            "/g/messages" if search.contains("in:inbox") => list(named("k", 5)),
             "/g/messages" if search.contains("is:starred") => list(vec!["k3".into()]),
             "/g/messages" if search.contains("has:userlabels") => list(vec!["k4".into()]),
             "/g/messages" if q("labelIds") == "Label_2" => list(vec!["k4".into(), "k9".into()]),
@@ -983,6 +994,8 @@ pub(crate) mod tests {
         let paths: Vec<&str> = mb.folders.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["Bills", "Home/Garden"], "a label for a year counts as the one it is in");
         assert!(mb.messages.iter().all(|m| m.folders == if m.id == "k4" { vec!["Label_1".to_string()] } else { vec![] }));
+        let places = |id: &str| mb.messages.iter().find(|m| m.id == id).unwrap().places.join(", ");
+        assert_eq!([places("k1"), places("k4"), places("k5"), places("t1"), places("j1")], ["Inbox", "Inbox, Bills > 2026", "All Mail", "Trash", "Spam"]);
         assert!(mb.people.contacts.contains("nora@family.example"));
         assert!(mb.people.written_to.contains("friend@x.example") && mb.people.written_to.contains("me@gmail.example"));
         assert!(!mb.people.written_to.contains("news@shop.example"));

@@ -166,11 +166,12 @@ private fun LazyListScope.groups(
     }
     for (section in inbox.sections) {
         val unread = if (section.unread > 0u) " (${section.unread} unread)" else ""
-        item(key = "heading ${section.group}") { Heading(section.group.title + unread) }
-        mail(section.rows, section.group.name, names, open)
+        val key = "${section.group} ${section.topic.orEmpty()}"
+        item(key = "heading $key") { Heading((section.topic ?: section.group.title) + unread) }
+        mail(section.rows, key, names, open)
         if (section.total.toInt() > section.rows.size) {
-            item(key = "all ${section.group}") {
-                TextButton({ go(Screen.Group(section.group)) }) {
+            item(key = "all $key") {
+                TextButton({ go(Screen.Group(section.group, section.topic)) }) {
                     Text("Show all ${"%,d".format(section.total.toInt())}")
                 }
             }
@@ -249,14 +250,15 @@ fun Question(title: String, text: String, no: Pair<String, () -> Unit>, yes: Pai
 }
 
 @Composable
-fun GroupScreen(model: MailModel, group: GroupName) {
+fun GroupScreen(model: MailModel, group: GroupName, topic: String?) {
     val section by remember {
         model.watch {
             val inbox = inbox(MANY)
-            (inbox.sections + inbox.possibleScams + inbox.likelySpam).find { it.group == group }?.rows.orEmpty()
+            val sections = inbox.sections + inbox.possibleScams + inbox.likelySpam
+            sections.find { it.group == group && it.topic == topic }?.rows.orEmpty()
         }
     }.collectAsStateWithLifecycle(null)
-    MailScreen(model, group.title, section, group.advice, "Nothing here any more.")
+    MailScreen(model, topic ?: group.title, section, group.advice, "Nothing here any more.")
 }
 
 @Composable

@@ -60,7 +60,7 @@ pub(crate) const SHORTENERS: &[&str] = &[
 
 /// Services that send mail for thousands of others, and lead every link through a
 /// site of their own. A scam sent with one says nothing about the rest of its mail.
-const MAILING_SERVICES: &[&str] = &[
+pub(crate) const MAILING_SERVICES: &[&str] = &[
     "list-manage.com", "mailchimp.com", "mailchi.mp", "mandrillapp.com", "sendgrid.net", "sendgrid.com", "mailgun.org", "mailgun.net", "awstrack.me",
     "amazonses.com", "constantcontact.com", "rs6.net", "createsend.com", "hubspotlinks.com", "klclick.com", "exacttarget.com",
     "sparkpostmail.com", "mailerlite.com", "beehiiv.com", "substack.com", "sendibt2.com", "sendibt3.com", "mjt.lu",

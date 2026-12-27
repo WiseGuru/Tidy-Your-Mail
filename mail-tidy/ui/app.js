@@ -31,7 +31,7 @@ const SERVICES = {
     stop: STOP_SECOND_SIGN_IN,
     stopped: "To end the sign-in itself, remove it in Fastmail too.",
     makeRule: "Click Create rule beside the search bar and choose the action shown here.",
-    actions: { trash: "Delete to trash", folder: "Move to, then pick a folder such as Newsletters", known: "Move to, then pick the folder below" },
+    actions: { trash: "Delete to trash", folder: "Move to, then pick a folder", known: "Move to, then pick the folder below" },
   },
   gmail: {
     name: "Gmail", open: "Open in Gmail",
@@ -41,7 +41,7 @@ const SERVICES = {
     stop: STOP_SECOND_SIGN_IN,
     stopped: "To end the sign-in itself, remove it in your Google Account too.",
     makeRule: "Open the search options in the search bar, click Create filter and choose the action shown here.",
-    actions: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label, such as Newsletters", known: "Skip the Inbox, and Apply the label below" },
+    actions: { trash: "Delete it", folder: "Skip the Inbox, and Apply the label you want", known: "Skip the Inbox, and Apply the label below" },
   },
   icloud: {
     name: "iCloud Mail", open: "Open iCloud Mail",
@@ -50,7 +50,7 @@ const SERVICES = {
     noRules: "This version can't add rules to iCloud Mail, so you add the ones you like yourself.",
     stop: "Mail Tidy will only read this mail again. Your folder choices are kept.",
     stopped: "It still reads it.",
-    actions: { trash: "Move it to Trash", folder: "Move it to a folder, such as Newsletters", known: "Move it to the folder below" },
+    actions: { trash: "Move it to Trash", folder: "Move it to a folder", known: "Move it to the folder below" },
   },
 };
 const serviceOf = (account) => SERVICES[account.provider];
@@ -136,23 +136,56 @@ async function changeMark(command, args, done) {
   toast(typeof done === "function" ? done(answer) : done);
   return true;
 }
-/* What the person can say about a message or its sender. */
-function markButtons(item, kind) {
-  if (!item.id) return [];
-  const which = { account: item.account, id: item.id };
-  const about = item.subject || "(no subject)";
-  const button = (label, name, act) => el("button", { "aria-label": `${label}: ${name}`, onclick: act }, label);
-  const toRead = REVIEW.some((r) => r.kind === kind);
-  return [
-    toRead ? button("Mark as scam", about, () => flag(item, { kind: "scam" })) : null,
-    toRead ? button("Mark as spam", about, () => flag(item, { kind: "spam" })) : null,
-    item.can_clear && !item.flag ? button("Not a scam", about, () => sayReal(item)) : null,
-    item.can_say_not_spam && !item.flag ? button("Not spam", item.from_email, () => sayReal(item)) : null,
-    item.can_mark ? button("Mark as known", item.from_email, () => changeMark("mark_known", which, `${item.from_email} now counts as known`)) : null,
-    button("Flag…", about, () => openFlag(item)),
-    item.flag || item.cleared ? button("Remove flag", about, () => removeFlag(item)) : null,
-  ];
+/* What the person can say about a message or its sender, in one menu. */
+function markButton(item) {
+  if (!item.id) return null;
+  return el("button", { class: "drop", "aria-label": `Mark as: ${item.subject || "(no subject)"}`, "aria-haspopup": "dialog",
+    onclick: (event) => openMarks(item, event.currentTarget) }, "Mark as…");
 }
+/* The button that the menu is beside, and how far down it was then. */
+let markedFrom = null;
+function openMarks(item, opener) {
+  const menu = $("mark-menu");
+  const said = item.flag?.kind;
+  // Closed first, so that the focus is back on the page before anything else opens or is drawn.
+  const choice = (label, about, act) => el("button", { type: "button", onclick: () => { menu.close(); act(); } }, el("b", {}, label), el("small", {}, about));
+  $("mark-choices").replaceChildren(...[
+    said !== "scam" ? choice("Scam", "Someone is trying to trick you. It goes to Scams.", () => flag(item, { kind: "scam" })) : null,
+    said !== "spam" ? choice("Spam", "Unwanted, but not dangerous. It goes to Ads.", () => flag(item, { kind: "spam" })) : null,
+    item.can_say_real || item.can_say_not_spam ? choice("Real", "It's genuine. The app stops doubting it.", () => sayReal(item)) : null,
+    item.can_mark ? choice("Known sender", `Treat ${item.from_email} like one of your contacts.`,
+      () => changeMark("mark_known", { account: item.account, id: item.id }, `${item.from_email} now counts as known`)) : null,
+    choice(said === "other" ? "Change your note…" : "Add a note…", "Say something else about it. It stays where it is.", () => openNote(item)),
+    item.flag || item.cleared ? choice("Remove flag", "Take back what you said. The app judges it again.", () => removeFlag(item)) : null,
+  ].filter(Boolean));
+  menu.showModal();
+  // Under the button, or over it if there is more room there, and always inside the window.
+  const at = opener.getBoundingClientRect();
+  const gap = 4, edge = 8;
+  const below = innerHeight - at.bottom - gap - edge;
+  const above = at.top - gap - edge;
+  menu.style.maxHeight = "";
+  const under = menu.offsetHeight <= below || below >= above;
+  menu.style.maxHeight = `${Math.max(under ? below : above, 160)}px`;
+  const top = under ? at.bottom + gap : at.top - gap - menu.offsetHeight;
+  menu.style.top = `${Math.max(edge, Math.min(top, innerHeight - edge - menu.offsetHeight))}px`;
+  menu.style.left = `${Math.max(edge, Math.min(at.left, innerWidth - edge - menu.offsetWidth))}px`;
+  menu.scrollTop = 0;
+  markedFrom = { opener, top: at.top };
+}
+$("mark-menu").addEventListener("click", (event) => { if (event.target === $("mark-menu")) $("mark-menu").close(); }); // Beside it.
+$("mark-menu").addEventListener("keydown", (event) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const choices = [...$("mark-choices").children];
+  choices[(choices.indexOf(document.activeElement) + step + choices.length) % choices.length].focus();
+});
+// It would no longer be beside its button. The end of an earlier scroll, which moves nothing, leaves it open.
+addEventListener("resize", () => $("mark-menu").close());
+document.addEventListener("scroll", () => {
+  if ($("mark-menu").open && Math.abs(markedFrom.opener.getBoundingClientRect().top - markedFrom.top) > 1) $("mark-menu").close();
+}, true);
 
 /* What the person says a message is. The AI is told too, so it may read the message again. */
 async function changeFlag(command, args, done) {
@@ -178,29 +211,23 @@ function flag(item, chosen) {
     });
 }
 
-let flagging = null;
-function openFlag(item) {
-  flagging = item;
-  const choice = (label, about, act) => el("button", { type: "button", onclick: () => { $("flag-dialog").close(); act(); } }, el("b", {}, label), el("small", {}, about));
-  $("flag-subject").textContent = item.subject || "(no subject)";
-  $("flag-choices").replaceChildren(...[
-    item.can_say_real || item.can_say_not_spam ? choice("Real", "You're sure it's genuine. The app stops doubting it.", () => sayReal(item)) : null,
-    choice("Scam", "Someone is trying to trick you. It goes to Scams.", () => flag(item, { kind: "scam" })),
-    choice("Spam", "Unwanted, but not dangerous. It goes to Ads.", () => flag(item, { kind: "spam" })),
-  ].filter(Boolean));
-  $("flag-note").value = item.flag?.kind === "other" ? item.flag.note : "";
-  $("flag-dialog").showModal();
+let noting = null;
+function openNote(item) {
+  noting = item;
+  $("note-subject").textContent = item.subject || "(no subject)";
+  $("note").value = item.flag?.kind === "other" ? item.flag.note : "";
+  $("note-dialog").showModal();
 }
-$("flag-form").addEventListener("submit", (event) => {
+$("note-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const item = flagging;
-  const note = $("flag-note").value.trim();
+  const item = noting;
+  const note = $("note").value.trim();
   if (!note) return;
-  $("flag-dialog").close();
+  $("note-dialog").close();
   flag(item, { kind: "other", note });
 });
-$("flag-cancel").addEventListener("click", () => $("flag-dialog").close());
-$("flag-dialog").addEventListener("close", () => { flagging = null; });
+$("note-cancel").addEventListener("click", () => $("note-dialog").close());
+$("note-dialog").addEventListener("close", () => { noting = null; });
 /* Addresses or sites, each with a button to remove it. */
 function removableList(title, lede, names, remove, about = () => "") {
   if (!names.length) return [];
@@ -263,7 +290,14 @@ function siteCheck(item, site) {
 
 function samples(list) {
   return el("ul", { class: "samples" }, ...list.map((s) =>
-    el("li", {}, el("span", {}, s.subject || "(no subject)"), el("span", { class: "when" }, day(s.received_at)))));
+    el("li", {}, el("span", {}, s.subject || "(no subject)"), el("span", { class: "when" }, [...s.places, day(s.received_at)].join(" · ")))));
+}
+
+/* The folder a message is in, or several with labels. Nothing if the last check was before the app kept it. */
+function placeTag(item) {
+  const filed = item.set_aside?.state === "filed" && !item.set_aside.pending;
+  const text = filed ? item.set_aside.path : item.places.join(", ");
+  return text ? el("span", { class: "place", title: text }, text) : null;
 }
 
 /* Each color comes with words, for anyone who can't tell the colors apart. */
@@ -282,6 +316,7 @@ const TONES = {
   scam: { tone: "trash", label: "Possible scam" },
   spam: { tone: "unsure", label: "Looks like spam" },
   ads: { tone: "aside", label: "Your rule" },
+  "new-list": { tone: "aside", label: "New list mail" },
 };
 const GROUP_TONES = {
   usually: { tone: "trash", label: "Likely trash" },
@@ -342,6 +377,7 @@ function headersOf(item) {
 /* An AI caution or a malicious site takes away the green and the neutral color, but nothing here adds any. */
 const DOUBTFUL_LATER = ["contact", "known", "urgent", "service", "rescue", "real"];
 function toneOf(item, kind) {
+  if (kind === "new-list" && item.reasons.length) return { tone: "unsure", label: "Look carefully" };
   const shown = kind === "check" && item.cleared ? "real" : kind;
   return inDoubt(item) && DOUBTFUL_LATER.includes(shown) ? { tone: "unsure", label: "Look carefully" } : TONES[shown];
 }
@@ -350,10 +386,11 @@ function readItem(item, kind) {
   const { tone, label, pending } = toneOf(item, kind);
   const filed = item.set_aside?.state === "filed" ? item.set_aside : null;
   const when = kind === "rescue" ? `${plural(days(item.received_at), "day")} old` : day(item.received_at);
-  const actions = [...setAsideButtons(item, kind), openButton(item), ...markButtons(item, kind)].filter(Boolean);
+  const actions = [...setAsideButtons(item, kind), openButton(item), markButton(item), kind === "new-list" ? topicButton(item) : null].filter(Boolean);
   const more = item.more.length ? el("details", {}, el("summary", {}, `${item.more.length} more from this sender`), samples(item.more)) : null;
   return el("article", { class: `item tone-${tone}` },
-    el("div", { class: "head" }, el("span", { class: "badge" }, item.set_aside?.pending ? pending : label), el("span", { class: "when" }, when)),
+    el("div", { class: "head" }, el("span", { class: "badge" }, item.set_aside?.pending ? pending : label),
+      el("span", { class: "origin" }, topicTag(item), filed ? null : placeTag(item), el("span", { class: "when" }, when))),
     filed ? el("p", { class: "why" }, `${filed.pending ? "Going to" : "In"} ${filed.path}`) : null,
     ...sender(item.from_name, item.from_email),
     hasSeveral() ? el("p", { class: "addr" }, `In your account ${accountOf(item).address}`) : null,
@@ -576,7 +613,7 @@ $("file-dialog").addEventListener("close", () => { filing = null; });
 const ago = (iso) => ["today", "yesterday"][days(iso)] || `${days(iso)} days ago`;
 
 const FOLDERS = {
-  read: { title: "Client emails", empty: "Nothing left to read" },
+  read: { title: "Worth reading", empty: "Nothing left to read" },
   review: { title: "Review", empty: "Nothing left to review" },
 };
 function summary(all) {
@@ -615,7 +652,7 @@ function reviewList(mail) {
     class: `mail-row tone-${toneOf(item, kind).tone}`, "aria-current": String(keyOf(item) === selected.key), "data-focus": `row ${keyOf(item)}`,
     onclick: () => choose(mail, at),
   }, el("span", { class: "name" }, item.from_name || item.from_email), el("span", { class: "when" }, day(item.received_at)),
-  el("span", { class: "about" }, item.ai?.importance === "act" && group !== NEEDS_YOU ? el("span", { class: "needs" }, "Needs you: ") : null, item.subject || "(no subject)")));
+  el("span", { class: "second" }, el("span", { class: "about" }, item.ai?.importance === "act" && group !== NEEDS_YOU ? el("span", { class: "needs" }, "Needs you: ") : null, item.subject || "(no subject)"), placeTag(item))));
   const rows = mail.map(row);
   const titles = filter === ASIDE ? [["Cleared", rows]]
     : GROUPS.map(({ id, title }) => [title, rows.filter((_, at) => mail[at].group === id)]);
@@ -665,7 +702,7 @@ function scamView() {
   return [
     el("h2", {}, suspicious.length ? plural(suspicious.length, "possible scam") : "No possible scams found"),
     el("p", { class: "lede" }, suspicious.length
-      ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Not a scam. This app can't delete mail: open the others in your mail service and delete them there, without clicking anything inside them."
+      ? "Don't reply to these, click their links or open their attachments. If one seems to be from someone you know, call them on a number you already have. If you're sure one is real, press Mark as… and choose Real. This app can't delete mail: open the others in your mail service and delete them there, without clicking anything inside them."
       : "That doesn't prove every message is safe. If one asks for money, a password or a quick decision, check with the company or person first."),
     cards(suspicious.map((i) => readItem(i, "scam"))),
     ...markedSenders("Senders you marked as known", "Their mail is listed under Others you know, or under Services you use if a company sent it. It is never suggested for deletion.", report.marked_known, "known"),
@@ -713,7 +750,7 @@ function goItem(account, group, changed) {
       ? el("p", { class: "held" }, `Not counted: ${group.held_back} more from this sender that ${group.held_reasons.join(", or ")}.`) : null,
     el("details", {}, el("summary", {}, "Show the newest few"),
       samples(group.samples)),
-    el("div", { class: "choose" }, buttons.go, buttons.keep));
+    el("div", { class: "choose" }, buttons.go, buttons.keep, topicButton(group)));
   const show = (choice) => {
     const { tone, label } = CHOSEN_TONES[choice] || GROUP_TONES[group.basis];
     node.className = `item tone-${tone}`;
@@ -773,9 +810,19 @@ function copyChoices() {
 }
 
 function goView() {
-  return [...groupsView(), ...spamView(report.likely_spam), ...adsView(report.ads_by_rule),
+  return [...groupsView(), ...newListView(report.new_list_mail), ...spamView(report.likely_spam), ...adsView(report.ads_by_rule),
     ...markedSenders("Senders you said aren't spam", "Their mail is never listed as spam. The app still checks it for scams.", report.marked_not_spam, "not-spam"),
     ...flaggedSenders("Senders you flagged as spam", "Their new mail is listed under Looks like spam, unless it may be a scam.", "spam")];
+}
+
+/* Only to look at: mail this new is never suggested for deletion. */
+function newListView(items) {
+  if (!items.length) return [];
+  return [
+    el("h3", { class: "sub" }, "New list mail"),
+    el("p", { class: "lede" }, "Unread mailing list mail from the last 14 days that isn't on another page. It's too new for the app to suggest deleting it."),
+    ...topicParts(items, (i) => i.theme, (part) => cards(part.map((i) => readItem(i, "new-list")))),
+  ];
 }
 
 function spamView(items) {
@@ -800,6 +847,11 @@ function groupsView() {
   const changed = () => {
     items.forEach((i) => i.show(choices(i.account)[i.group.from_email]));
     tickedSenders = new Set(items.filter((i) => i.box.checked).map(senderKey));
+    for (const { box, part } of new Set(items.map((i) => i.topicBox).filter(Boolean))) {
+      const ticked = part.filter((i) => i.box.checked).length;
+      box.checked = ticked === part.length;
+      box.indeterminate = ticked > 0 && !box.checked;
+    }
     bar.show();
     updateFoot();
     showCounts();
@@ -815,27 +867,41 @@ function groupsView() {
   return [
     el("h2", {}, habit.length ? `${plural(total, "email")} like ones you usually delete` : "Do you still want these?"),
     el("p", { class: "lede" }, `Mark each sender Trash or Keep, or tick several and mark them together. This version can't delete mail, so nothing changes in ${mailNames()}.`),
+    ...topicHelp(),
     bar.node,
     habit.length ? el("div", { class: "key", "aria-hidden": "true" },
       el("span", {}, el("span", { class: "strip" }, el("i", { class: "deleted" })), "You deleted it"),
       el("span", {}, el("span", { class: "strip" }, el("i")), "You kept it")) : null,
-    ...report.accounts.flatMap((a) => accountGroups(a, items.filter((i) => i.account === a), habit.length > 0)),
+    ...report.accounts.flatMap((a) => accountGroups(a, items.filter((i) => i.account === a), habit.length > 0, changed)),
     foot,
   ].filter(Boolean);
 }
 
 /* One account's senders. `askHeading`: the page's own heading doesn't already ask. */
-function accountGroups(account, items, askHeading) {
+function accountGroups(account, items, askHeading, changed) {
   if (!items.length) return [];
   const habit = items.filter((i) => i.group.basis !== "volume");
   const ask = items.filter((i) => i.group.basis === "volume");
-  const out = [accountHeading(account), cards(habit.map((i) => i.node))];
+  const themeOf = (i) => i.group.theme;
+  const draw = (part) => cards(part.map((i) => i.node));
+  const out = [accountHeading(account), ...topicParts(habit, themeOf, draw, changed)];
   if (ask.length) out.push(askHeading ? el("h3", { class: "sub" }, "Do you still want these?") : null,
     el("p", { class: "lede" }, account.habits_since
       ? "These send a lot, but you don't usually delete them. Keep the ones you enjoy."
       : "These send a lot. Keep the ones you enjoy."),
-    cards(ask.map((i) => i.node)));
+    ...topicParts(ask, themeOf, draw, changed));
   return out;
+}
+/* A heading for each topic. With `changed`, its box ticks every sender in it. None if nothing has a topic. */
+function topicParts(entries, themeOf, draw, changed) {
+  const parts = byTopic(entries, themeOf);
+  if (parts.length === 1 && parts[0][0] === NO_TOPIC) return [draw(entries)];
+  return parts.flatMap(([name, part]) => {
+    if (!changed) return [el("h4", { class: "topic-head" }, name), draw(part)];
+    const box = el("input", { type: "checkbox", "aria-label": `Select ${plural(part.length, "sender")} in ${name}`, onchange: () => { part.forEach((i) => { i.box.checked = box.checked; }); changed(); } });
+    part.forEach((i) => { i.topicBox = { box, part }; });
+    return [el("h4", { class: "topic-head" }, el("label", { class: "tick" }, box, `${name} (${part.length})`)), draw(part)];
+  });
 }
 const accountHeading = (account) => (hasSeveral() ? el("h3", { class: "account" }, `${mailName(account)}: ${account.address}`) : null);
 
@@ -845,47 +911,190 @@ function wantedRules(account) {
   return account.rules.filter((r) => c[r.from_email] !== "keep" && (r.basis !== "volume" || c[r.from_email] === "go"));
 }
 
-const needsFolder = (r) => r.action === "folder" && !r.folder;
+const needsFolder = (r) => r.action === "folder" && !r.folder && !r.theme;
+/* Whole websites that the person chose to use in a filter, or not to. Kept until the window closes. */
+const siteChoices = new Map();
+/* Filters whose senders are shown, so that they stay open when the page is drawn again. */
+const openFilters = new Set();
+function filtersOf(account) {
+  return topicFilters({
+    wanted: wantedRules(account), all: account.rules, choices: choices(account),
+    bySite: account.provider !== "icloud", // Its rules go by a whole address.
+    useSite: (key, site) => siteChoices.get(`${account.id} ${key} ${site}`),
+  });
+}
+const countFilters = (account) => { const { joined, single } = filtersOf(account); return joined.length + single.length; };
 function rulesView() {
-  const count = report.accounts.reduce((n, a) => n + wantedRules(a).length, 0);
+  const count = report.accounts.reduce((n, a) => n + countFilters(a), 0);
   if (!count) return [el("h2", {}, "No filters to suggest"),
-    el("p", { class: "empty" }, "Filters show up here for senders you often delete, and for ones you mark Trash.")];
+    el("p", { class: "empty" }, "Filters show up here for senders you often delete, and for ones you mark Trash."), ...topicHelp(), ...ownTopics()];
   return [
     el("h2", {}, `${plural(count, "filter")} would keep new mail tidy`),
+    ...topicHelp(),
     ...folderHelp(),
-    ...report.accounts.flatMap((a) => accountRules(a, wantedRules(a))),
+    ...report.accounts.flatMap((a) => accountRules(a, filtersOf(a))),
+    ...ownTopics(),
   ];
 }
 
 /* Rules are made inside each mail service, so each account has its own steps. */
-function accountRules(account, rules) {
-  if (!rules.length) return [];
+function accountRules(account, { joined, single }) {
+  if (!joined.length && !single.length) return [];
   const service = serviceOf(account);
   // Only iCloud makes its rules from an address, not from a search.
   const bySender = account.provider === "icloud";
   const what = bySender ? "address" : "search";
   const steps = bySender
-    ? ["Click Copy address next to a rule below.", "On icloud.com/mail, click the Settings button at the top of the mailbox list, then Settings, then Rules. Click Add.",
+    ? ["Click Copy address next to a sender below. Each address needs a rule of its own.", "On icloud.com/mail, click the Settings button at the top of the mailbox list, then Settings, then Rules. Click Add.",
       "Choose that the rule is for mail from this sender, and paste the address.", "Choose the action shown here, and add the rule."]
-    : ["Click Copy search next to a rule below.", `Paste it into the search bar in ${service.name} and check the results.`, service.makeRule];
+    : ["Click Copy search next to a filter below.", `Paste it into the search bar in ${service.name} and check the results.`, service.makeRule];
+  const copyRow = (text, about) => el("div", { class: "choose" }, el("span", { class: "search" }, text),
+    el("button", { "aria-label": `Copy ${what} for ${about}`, onclick: () => copy(text, bySender ? "Address copied" : "Search copied") }, `Copy ${what}`));
+  const folderLine = (folder) => (folder ? el("p", { class: "rule-line" }, "Folder: ", el("span", { class: "search" }, folder.path), ` ${folder.reason}`) : null);
   return [
     accountHeading(account),
     el("p", { class: "lede" }, service.noRules),
     el("ol", { class: "steps" }, ...steps.map((step) => el("li", {}, step))),
-    cards(rules.map((r) => el("article", { class: "item" },
+    cards(joined.map((f) => topicCard(account, f, { bySender, copyRow, folderLine }))),
+    joined.length && single.length ? el("h3", { class: "sub" }, "Without a topic") : null,
+    cards(single.map((r) => el("article", { class: "item" },
       ...sender(r.from_name, r.from_email),
       el("p", { class: "subject" }, `Action to choose: ${service.actions[r.folder ? "known" : r.action]}`),
-      r.folder ? el("p", { class: "rule-line" }, "Folder: ", el("span", { class: "search" }, r.folder.path), ` ${r.folder.reason}`) : null,
+      folderLine(r.folder),
       el("p", {}, `${r.reason} ${plural(r.recent_count, "email")} came in the last 90 days.`),
-      el("div", { class: "choose" }, el("span", { class: "search" }, bySender ? r.from_email : r.search),
-        el("button", { "aria-label": `Copy ${what} for ${r.from_name}`, onclick: () => copy(bySender ? r.from_email : r.search, bySender ? "Address copied" : "Search copied") }, `Copy ${what}`))))),
+      copyRow(bySender ? r.from_email : r.search, r.from_name),
+      el("div", { class: "choose" }, topicButton(r))))),
+  ].filter(Boolean);
+}
+
+/* One filter for all senders of a topic. */
+function topicCard(account, filter, { bySender, copyRow, folderLine }) {
+  const { key, topic, action, folder, rules, sites, searches, recent } = filter;
+  const { actions } = serviceOf(account);
+  const id = `${account.id} ${key}`;
+  // Beside the first sender from there.
+  const siteBeside = (r) => sites.find((s) => s.site === r.site?.site && rules.find((other) => other.site?.site === s.site) === r);
+  return el("article", { class: "item" },
+    el("h3", {}, topic),
+    el("p", { class: "addr" }, `${plural(rules.length, "sender")}, ${plural(recent, "email")} in the last 90 days`),
+    el("p", { class: "subject" }, `Action to choose: ${actions[folder ? "known" : action]}`),
+    folderLine(folder),
+    action === "trash" ? el("p", {}, `You delete nearly all mail from ${rules.length === 1 ? "this sender" : "these senders"}, and none of it looked important.`) : null,
+    ...(bySender ? [] : searches.map((search, i) => copyRow(search, searches.length > 1 ? `${topic}, part ${i + 1}` : topic))),
+    searches.length > 1 && !bySender ? el("p", { class: "about" }, `This is too long for one search, so make ${searches.length} filters.`) : null,
+    sites.some((s) => s.used) ? el("p", { class: "about" }, "A whole website also covers addresses there that haven't written to you yet.") : null,
+    sites.some((s) => !s.used) ? el("p", { class: "about" }, `${plural(sites.filter((s) => !s.used).length, "website")} can be used whole. See the senders.`) : null,
+    el("details", { ...(bySender || openFilters.has(id) ? { open: "" } : {}), ontoggle: (event) => { if (event.target.open) openFilters.add(id); else openFilters.delete(id); } }, el("summary", {}, `Show ${rules.length === 1 ? "the sender" : "senders"}`),
+      el("ul", { class: "senders" }, ...rules.map((r) => el("li", {},
+        el("div", {}, el("strong", {}, r.from_name), ` ${r.from_email}`),
+        el("p", { class: "about" }, `${r.theme.by_ai ? "AI chose this topic. " : ""}${r.reason}`),
+        bySender ? copyRow(r.from_email, r.from_name) : null,
+        siteBeside(r) ? siteChoice(account, key, siteBeside(r)) : null,
+        el("div", { class: "choose" }, topicButton(r)))))));
+}
+
+/* Whether the filter names a whole website, and what else that would file. */
+function siteChoice(account, key, { site, others, isSafe, used }) {
+  const choose = (value) => { siteChoices.set(`${account.id} ${key} ${site}`, value); render(); focusOn(`site ${account.id} ${key} ${site}`); };
+  const focus = { "data-focus": `site ${account.id} ${key} ${site}` };
+  if (used) return el("div", { class: "site-choice" },
+    el("p", { class: "about" }, `Files everything from ${site}, also from addresses that haven't written to you yet.`),
+    el("div", { class: "choose" }, el("button", { type: "button", ...focus, onclick: () => choose(false) }, `Use only the addresses at ${site}`)));
+  const useAll = `Use all of ${site}`;
+  // Only when something else would go along is there anything to think over.
+  const { box, first } = isSafe ? { box: el("div", { class: "choose" }, el("button", { type: "button", ...focus, onclick: () => choose(true) }, useAll)) }
+    : askFirst(useAll, "File all of it, orders and sign-in codes too?", "Use all", () => choose(true));
+  first?.setAttribute("data-focus", focus["data-focus"]);
+  return el("div", { class: "site-choice" },
+    others.length ? el("p", { class: "about" }, `All of ${site} would also file mail from:`) : isSafe ? null
+      : el("p", { class: "about" }, `Some mail from ${site} looks important, so this filter names only single addresses.`),
+    others.length ? el("ul", { class: "matches" }, ...others.map((o) => el("li", {}, `${o.from_name === o.from_email ? "" : `${o.from_name}, `}${o.from_email}. `, el("span", { class: "about" }, o.why)))) : null,
+    box);
+}
+
+/* Topics: what a sender writes about. */
+const NO_TOPIC = "No topic";
+const topicTag = ({ theme }) => (theme ? el("span", { class: "topic", title: theme.by_ai ? "The AI chose this topic" : "Topic" }, theme.by_ai ? `${theme.name} (AI)` : theme.name) : null);
+function topicButton({ from_name: name, from_email: email, theme }) {
+  const button = el("button", { type: "button", class: "quiet", "aria-label": `${theme ? "Change" : "Choose a"} topic: ${name || email}`, "data-focus": `topic ${email}`, onclick: () => openTopic(name, email, theme) },
+    theme ? "Change topic" : "Choose a topic");
+  button.disabled = !isConnected();
+  return button;
+}
+/* Entries in one part for each topic, with the largest first and those without one last. */
+function byTopic(entries, themeOf) {
+  const parts = new Map();
+  for (const entry of entries) {
+    const name = themeOf(entry)?.name ?? NO_TOPIC;
+    if (!parts.has(name)) parts.set(name, []);
+    parts.get(name).push(entry);
+  }
+  return [...parts].sort(([a, x], [b, y]) => (a === NO_TOPIC) - (b === NO_TOPIC) || y.length - x.length);
+}
+function sortSenders() {
+  runAiTask("topics", "Sorting senders…", async () => {
+    let found = 0;
+    for (const { id } of report.accounts.filter((a) => a.unsorted)) {
+      if (aiTask.stopping) break;
+      found += await invoke("sort_senders", { account: id });
+    }
+    const said = found ? `The AI found a topic for ${plural(found, "sender")}.` : "The AI found no topic that fits.";
+    return aiTask.stopping ? `Stopped. ${found ? said : ""}` : said;
+  });
+}
+function topicHelp() {
+  const waiting = report.accounts.reduce((n, a) => n + a.unsorted, 0);
+  if (!waiting && aiTask?.kind !== "topics" && aiTaskSaid.kind !== "topics") return [];
+  return [
+    waiting ? el("p", { class: "lede" }, `${plural(waiting, "sender")} of list mail ${waiting === 1 ? "has" : "have"} no topic yet. AI can sort them, up to 100 in each account at a time.`) : null,
+    aiIsOn() ? null : howToTurnOnAi("have AI sort senders"),
+    aiTaskRow("topics", "Sort senders with AI", sortSenders, aiIsOn() && waiting > 0),
   ];
 }
+const ownTopics = () => removableList("Your topics", "Senders in a topic you remove are sorted by the app again.", report.themes.own,
+  (name) => changeTopic("remove_sender_topic", { name }, `The topic ${name} was removed`));
+async function changeTopic(command, args, done) {
+  try { await changeRule(command, args, done); } catch (e) { toast(String(e)); }
+}
+
+let topicFor = null;
+const AUTO = "auto", NONE = "none", NEW = "new", NAMED = "topic ";
+function openTopic(name, email, theme) {
+  topicFor = email;
+  $("topic-sender").textContent = name && name !== email ? `${name}, ${email}` : email;
+  $("topic-error").textContent = $("topic-name").value = "";
+  const own = report.themes.senders;
+  const option = (value, text) => el("option", { value }, text);
+  $("topic-pick").replaceChildren(option(AUTO, "Let the app decide"), option(NONE, NO_TOPIC), ...report.theme_names.map((t) => option(NAMED + t, t)), option(NEW, "Add a topic…"));
+  $("topic-pick").value = !(email in own) ? (theme ? NAMED + theme.name : AUTO) : own[email] === null ? NONE : NAMED + own[email];
+  showNewTopic();
+  $("topic-dialog").showModal();
+}
+function showNewTopic() {
+  const isNew = $("topic-pick").value === NEW;
+  $("topic-new").hidden = !isNew;
+  $("topic-name").required = isNew;
+}
+$("topic-pick").addEventListener("change", () => { showNewTopic(); if (!$("topic-new").hidden) $("topic-name").focus(); });
+$("topic-cancel").addEventListener("click", () => $("topic-dialog").close());
+$("topic-choice").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const [email, picked] = [topicFor, $("topic-pick").value];
+  $("topic-error").textContent = "";
+  $("topic-go").disabled = true;
+  try {
+    const topic = picked === NEW ? await invoke("add_sender_topic", { name: $("topic-name").value }) : picked.startsWith(NAMED) ? picked.slice(NAMED.length) : null;
+    await changeRule("set_sender_topic", { email, auto: picked === AUTO, topic }, picked === AUTO ? "The app will choose the topic" : topic ? `Topic: ${topic}` : "This sender has no topic");
+    $("topic-dialog").close();
+    focusOn(`topic ${email}`);
+  } catch (e) { $("topic-error").textContent = String(e); }
+  finally { $("topic-go").disabled = false; }
+});
 
 /* Her own rules for where mail is listed. */
 const RULE_LISTS = {
-  read: { name: "Client emails", about: "Mail that matches any line below is always listed under Client emails, unless it may be a scam." },
-  ads: { name: "Ads", about: "Mail that matches any line below is listed under Ads. Possible scams, alerts, medical mail and mail from people you know stay where they are." },
+  read: { name: "Worth reading", about: "Mail that matches any line below is always listed under Worth reading, unless it may be a scam." },
+  ads: { name: "Ads", about: "Mail that matches any line below is listed under Ads. Possible scams, alerts, medical mail and mail from people you know stay where they are. A topic also leaves out mail about a bill, an order or anything else that may matter." },
 };
 async function changeRule(command, args, done) {
   await invoke(command, args);
@@ -905,7 +1114,7 @@ function customRule(rule) {
   edit.disabled = first.disabled = !isConnected();
   return el("article", { class: "item" }, el("h3", {}, rule.name),
     el("p", { class: "about" }, `Listed under ${RULE_LISTS[rule.list].name}`),
-    line("Has the words", rule.words), line("Comes from", rule.from),
+    line("Has the words", rule.words), line("Comes from", rule.from), line("Has the topic", rule.themes),
     el("p", { class: "about" }, listed ? `${plural(listed, "message")} listed now` : "Nothing listed now"),
     el("div", { class: "choose" }, edit, box));
 }
@@ -915,13 +1124,13 @@ function customView() {
   const rules = report.custom_rules;
   return [
     el("h2", {}, "Custom rules"),
-    el("p", { class: "lede" }, "A rule lists mail under Client emails or under Ads while it's unread and recent. Mail that a rule lists under Client emails is never suggested for deletion. Possible scams still go to Scams."),
+    el("p", { class: "lede" }, "A rule lists mail under Worth reading or under Ads while it's unread and recent. Mail that a rule lists under Worth reading is never suggested for deletion. Possible scams still go to Scams."),
     isConnected() ? null : el("p", { class: "notice" }, "This is practice mail. Connect your mail to change the rules."),
     rules.length ? cards(rules.map(customRule)) : el("p", { class: "empty" }, "You have no rules yet."),
     add,
     ...describeRules(),
     el("h3", { class: "sub" }, "Always on"),
-    el("p", { class: "lede" }, "The USPS daily digest and medical mail are always listed under Client emails too. You don't need a rule for them."),
+    el("p", { class: "lede" }, "The USPS daily digest and medical mail are always listed under Worth reading too. You don't need a rule for them."),
   ];
 }
 
@@ -939,6 +1148,13 @@ function openRule(rule, draft = null) {
   $("rule-name").value = rule?.name ?? "";
   $("rule-words").value = (rule?.words ?? []).join("\n");
   $("rule-from").value = (rule?.from ?? []).join("\n");
+  const chosen = rule?.themes ?? [];
+  $("rule-topics").replaceChildren(...[...new Set([...report.theme_names, ...chosen])].map((name) => {
+    const box = el("input", { type: "checkbox", value: name });
+    box.checked = chosen.includes(name);
+    return el("label", {}, box, name);
+  }));
+  $("rule-topics-box").open = chosen.length > 0;
   document.querySelector(`input[name="rule-list"][value="${rule?.list ?? "read"}"]`).checked = true;
   showRuleList();
   $("rule-error").textContent = "";
@@ -947,7 +1163,8 @@ function openRule(rule, draft = null) {
 $("rule-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const lines = (id) => $(id).value.split("\n").map((l) => l.trim()).filter(Boolean);
-  const rule = { name: $("rule-name").value.trim(), words: lines("rule-words"), from: lines("rule-from"), list: chosenList() };
+  const themes = [...$("rule-topics").querySelectorAll("input:checked")].map((box) => box.value);
+  const rule = { name: $("rule-name").value.trim(), words: lines("rule-words"), from: lines("rule-from"), themes, list: chosenList() };
   $("rule-error").textContent = "";
   $("rule-go").disabled = true;
   try {
@@ -1040,7 +1257,7 @@ $("history-dialog").addEventListener("close", () => { answerHistory?.resolve(fal
 /* Rules that the AI writes from a description. They are only drafts until she saves one. */
 let description = "";
 let drafts = { possible: "", rules: [] };
-const WHAT_RULES_DO = "A rule can only list mail under Client emails or Ads, by its words and by who sent it.";
+const WHAT_RULES_DO = "A rule can only list mail under Worth reading or Ads, by its words, its topic and who sent it.";
 const POSSIBLE = { partly: `These rules do only part of what you asked. ${WHAT_RULES_DO}`, no: `Rules can't do that. ${WHAT_RULES_DO}` };
 function dropDraft(draft) {
   drafts.rules = drafts.rules.filter((d) => d !== draft);
@@ -1073,7 +1290,7 @@ function draftCard(draft) {
     el("div", { class: "head" }, el("span", { class: "badge" }, "Written by AI, not saved")),
     el("h3", {}, rule.name),
     el("p", { class: "about" }, `Would list mail under ${RULE_LISTS[rule.list].name}`),
-    line("Has the words", rule.words), line("Comes from", rule.from),
+    line("Has the words", rule.words), line("Comes from", rule.from), line("Has the topic", rule.themes),
     rule.from.some((from) => !from.includes("@")) ? el("p", { class: "about" }, "Only add a website you trust. A website covers every address there.") : null,
     problem ? el("p", { class: "error" }, problem) : el("p", {}, matches.count ? `It would have matched ${plural(matches.count, "earlier message")}${matches.count > matches.examples.length ? ", such as:" : ":"}` : "It would have matched none of your earlier mail."),
     matches?.count ? el("ul", { class: "matches" }, ...matches.examples.map((m) => el("li", {}, `${m.from_name || m.from_email}: ${m.subject || "(no subject)"} `, el("span", { class: "about" }, day(m.received_at))))) : null,
@@ -1092,7 +1309,7 @@ function describeRules() {
   return [
     el("h3", { class: "sub" }, "Have AI write a rule"),
     aiIsOn() ? null : howToTurnOnAi("have AI write rules"),
-    el("label", { class: "describe", for: "describe" }, "Describe the mail, and whether you want it under Client emails or Ads"),
+    el("label", { class: "describe", for: "describe" }, "Describe the mail, and whether you want it under Worth reading or Ads"),
     text,
     el("p", { id: "describe-hint", class: "about" }, "You see each rule first, and nothing changes until you save it."),
     row,
@@ -1129,10 +1346,10 @@ function showCounts() {
   $("n-read").textContent = count(() => mailIn("read"));
   $("n-review").textContent = count(() => mailIn("review"));
   $("n-scams").textContent = count(() => report.read_suspicious);
-  $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam, ...report.ads_by_rule]);
+  $("n-go").textContent = count(() => [...report.accounts.flatMap((a) => a.delete_groups), ...report.likely_spam, ...report.ads_by_rule, ...report.new_list_mail]);
   $("n-contacts").textContent = isConnected() && !secrets.checked ? "" : contactFinds().length;
   $("n-custom").textContent = count(() => report.custom_rules);
-  $("n-rules").textContent = count(() => report.accounts.flatMap(wantedRules));
+  $("n-rules").textContent = count(() => report.accounts.flatMap((a) => Array(countFilters(a)).fill(0)));
   const alerts = hasResults() ? notices() : [];
   $("n-alerts").textContent = alerts.length || "";
   $("n-alerts").classList.toggle("warn", alerts.some((a) => a.warn));
@@ -1218,26 +1435,30 @@ function failureView() {
     el("button", { class: "main", onclick: start }, "Try again")];
 }
 
-/* At the bottom left, or on the whole page when there are no earlier results to look at. */
+/* The bar across the bottom of the window. It goes away when mail is checked and the AI is done. */
+let hidingProgress = 0;
 function showProgress() {
-  if (!checking && aiReading) {
-    const { done, of, stopping } = aiReading;
-    return $("progress").replaceChildren(el("p", {}, of ? `AI reading, ${done.toLocaleString()} of ${of.toLocaleString()}` : "Starting the AI"),
-      el("progress", { "aria-label": "AI reading", ...(of ? { max: of, value: done } : {}) }),
-      el("button", { class: "quiet", onclick: stopAi, ...(stopping ? { disabled: "" } : {}) }, stopping ? "Stopping…" : "Stop reading"));
-  }
-  if (!checking) return $("progress").replaceChildren();
-  const { address, label, done, of } = checking;
-  const bar = el("progress", { "aria-label": label, ...(of ? { max: of, value: done } : {}) });
-  const count = of ? `${done.toLocaleString()} of ${of.toLocaleString()}` : "";
-  if (hasResults()) {
-    $("progress").replaceChildren(...[el("p", {}, `${label}${count && `, ${count}`}`), bar, hasSeveral() ? el("p", {}, address) : null].filter(Boolean));
-  } else {
-    $("progress").replaceChildren();
-    $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, label),
-      el("p", { class: "lede" }, count || "The first time takes longest."), hasSeveral() ? el("p", {}, address) : null, bar));
+  clearTimeout(hidingProgress);
+  const reading = !checking && aiReading;
+  $("progress-stop").hidden = !reading;
+  // The AI starts right after a check. Waiting a moment keeps the bar from blinking in between.
+  if (!checking && !reading) { hidingProgress = setTimeout(() => { $("progress").hidden = true; }, 500); return; }
+
+  const { done, of } = checking || reading;
+  const label = checking ? checking.label : of ? "AI reading" : "Starting the AI";
+  $("progress-text").textContent = of ? `${label}, ${done.toLocaleString()} of ${of.toLocaleString()}` : label;
+  $("progress-account").textContent = checking && hasSeveral() ? checking.address : "";
+  const bar = $("progress-bar");
+  bar.setAttribute("aria-label", label);
+  if (of) { bar.max = of; bar.value = done; } else bar.removeAttribute("value");
+  $("progress-stop").disabled = Boolean(reading?.stopping);
+  $("progress-stop").textContent = reading?.stopping ? "Stopping…" : "Stop reading";
+  $("progress").hidden = false;
+  if (checking && !hasResults()) {
+    $("view").replaceChildren(el("div", { class: "working" }, el("h2", {}, "Checking your mail"), el("p", { class: "lede" }, "The first time takes longest.")));
   }
 }
+$("progress-stop").addEventListener("click", stopAi);
 
 /* Reads the saved results and draws them, without losing the person's place. */
 async function refresh() {
@@ -1843,7 +2064,7 @@ const AI_SERVICES = {
   fireworks: { name: "Fireworks", place: "api.fireworks.ai", model: "accounts/fireworks/models/glm-5p3-flash" },
   claude: { name: "Claude (Anthropic)", place: "api.anthropic.com", model: "claude-haiku-5-5" },
 };
-const sendsMailTo = (service) => `Send the full text and headers of the mail under Client emails and Review, and what you said about it, to ${service}. It may keep them for as long as its own rules allow.`;
+const sendsMailTo = (service) => `Send the full text and headers of the mail under Worth reading and Review, and what you said about it, to ${service}. It may keep them for as long as its own rules allow.`;
 const placeName = (place) => Object.values(AI_SERVICES).find((s) => s.place === place)?.name || place;
 
 const dollars = (amount) => (amount < .01 ? "less than $0.01" : `about $${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -1907,7 +2128,7 @@ function showAiForm() {
   // Whether a typed address is on the home network is for the app to say, so a server always gets the question.
   $("ai-agree-box").hidden = !["server", "remote"].includes(kind);
   $("ai-agree-text").textContent = kind === "server"
-    ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Client emails and Review."
+    ? "If this server isn't on my home network, I agree to send it the full text and headers of the mail under Worth reading and Review."
     : sendsMailTo(known ? known.name : "this service");
   $("ai-save").textContent = kind === "off" ? "Save" : "Try it and save";
 }
@@ -2084,11 +2305,11 @@ function showSetup() {
   $("use-setup-found").hidden = !setupFound;
   $("use-setup-go").textContent = setupFound ? "Add to this computer" : "Open";
   if (!setupFound) return;
-  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, flagged, rules, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
+  const { made_at: made, accounts, known, not_scam: notScam, not_spam: notSpam, cleared, flagged, rules, topics: sorted, folders: topics, urlscan_key: key, ai_place: place } = setupFound;
   const signIns = ({ sign_in: reads, changes }) => (reads ? changes ? "with sign-ins for reading and changing mail" : "with its sign-in" : "you'll need to sign in");
   const counts = [[known, "sender marked as known", "senders marked as known"], [notScam, "sender marked as not a scam", "senders marked as not a scam"],
     [notSpam, "sender marked as not spam", "senders marked as not spam"], [cleared, "message you cleared", "messages you cleared"],
-    [flagged, "message you flagged", "messages you flagged"], [rules, "custom rule", "custom rules"], [topics, "folder to file into", "folders to file into"]];
+    [flagged, "message you flagged", "messages you flagged"], [rules, "custom rule", "custom rules"], [sorted, "topic or sender you sorted", "topics and senders you sorted"], [topics, "folder to file into", "folders to file into"]];
   $("setup-made").textContent = `Saved on ${moment(made)}. It holds:`;
   $("setup-list").replaceChildren(...accounts.map((a) => el("li", {}, `${a.address}, ${signIns(a)}`)),
     ...counts.filter(([n]) => n).map(([n, one, many]) => el("li", {}, plural(n, one, many))), key ? el("li", {}, "Your URLScan key") : "");
@@ -2194,11 +2415,13 @@ window.addEventListener("focus", () => {
     showProgress();
     if (isTime && !checking) refresh();
   });
-  await tauri.event.listen("folder-progress", ({ payload }) => {
-    if (aiTask?.kind !== "folders" || !payload.of) return;
-    aiTask.status = `Choosing folders: ${payload.done} of ${payload.of} senders…`;
-    if ($("ai-task") && !aiTask.stopping) $("ai-task").textContent = aiTask.status;
-  });
+  for (const [event, kind, doing] of [["folder-progress", "folders", "Choosing folders"], ["topic-progress", "topics", "Sorting senders"]]) {
+    await tauri.event.listen(event, ({ payload }) => {
+      if (aiTask?.kind !== kind || !payload.of) return;
+      aiTask.status = `${doing}: ${payload.done} of ${payload.of} senders…`;
+      if ($("ai-task") && !aiTask.stopping) $("ai-task").textContent = aiTask.status;
+    });
+  }
   await tauri.event.listen("sign-in-link", ({ payload }) => {
     signInLink = payload;
     const [waiting, link, cancel] = allowingContacts ? ["contacts-waiting", "contacts-copy-link", "contacts-cancel"] : allowing ? ["changes-waiting", "changes-copy-link", "changes-cancel"] : ["waiting", "copy-link", "connect-cancel"];

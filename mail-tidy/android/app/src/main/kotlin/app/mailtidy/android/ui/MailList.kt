@@ -116,7 +116,8 @@ private fun MailLine(row: MailRow, account: String?, onOpen: () -> Unit) {
         if (about.isNotBlank()) {
             OneLine(about, style = MaterialTheme.typography.bodyMedium.copy(color = quiet))
         }
-        account?.let { OneLine(it, style = MaterialTheme.typography.labelMedium.copy(color = quiet)) }
+        val from = listOfNotNull(row.topic, account).joinToString(" · ")
+        if (from.isNotEmpty()) OneLine(from, style = MaterialTheme.typography.labelMedium.copy(color = quiet))
     }
 }
 

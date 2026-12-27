@@ -14,6 +14,7 @@ use crate::flags;
 use crate::marks::Mark;
 use crate::moved;
 use crate::review;
+use crate::themes;
 use crate::{write_private, Mailbox, People, Provider};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -104,12 +105,13 @@ impl Store {
         delete(&self.gmail_cache(account))?;
         delete(&self.readings_file(account))?;
         delete(&self.folder_choices_file(account))?;
+        delete(&self.theme_choices_file(account))?;
         delete(&self.site_checks_file(account))?;
         if left.is_empty() {
             for name in bad_sites::files() {
                 delete(&self.folder.join(name))?;
             }
-            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
+            for name in Mark::ALL.map(Mark::file).into_iter().chain([review::FILE, flags::FILE, custom_rules::FILE, themes::FILE, filing::FILE, moved::FILE, settings::FILE, prices::FILE, usage::FILE, DAMAGED_LIST, OLD_GMAIL_CACHE, LIST]) {
                 delete(&self.folder.join(name))?;
             }
             return Ok(());

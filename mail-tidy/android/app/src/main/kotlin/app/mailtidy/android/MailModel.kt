@@ -35,7 +35,8 @@ sealed interface Screen {
     /** The ones in the bar at the bottom. */
     enum class Main : Screen { INBOX, FOLDERS, SEARCH, ALERTS, SETTINGS }
 
-    data class Group(val name: GroupName) : Screen
+    /** `topic` is one part of the group, or null for what is in no topic. */
+    data class Group(val name: GroupName, val topic: String? = null) : Screen
     data object Later : Screen
 
     /** `place` is the kind of folder it was opened from, or null if nobody knows, as in a search. */

@@ -3,7 +3,8 @@
 //! person allowed the app to change its mail and the service has separate sign-ins
 //! for that. A third is only for taking secrets out of contacts. The dashboard
 //! can save or remove them but has no way to read them back. The URLScan key and the keys
-//! for AI services are kept the same way.
+//! for AI services are kept the same way. On a Mac, all of these are inside one
+//! Keychain entry: see `together`.
 
 use keyring::{Entry, Error};
 use mail_tidy_core::google::Credentials;
@@ -66,20 +67,104 @@ fn explain(e: Error) -> String {
 fn entry(name: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, name).map_err(explain)
 }
-fn read(name: &str) -> Result<Option<String>, String> {
+fn read_entry(name: &str) -> Result<Option<String>, String> {
     match entry(name)?.get_password() {
         Ok(v) => Ok(Some(v)),
         Err(Error::NoEntry) => Ok(None),
         Err(e) => Err(explain(e)),
     }
 }
-fn write(name: &str, secret: &str) -> Result<(), String> {
+fn write_entry(name: &str, secret: &str) -> Result<(), String> {
     entry(name)?.set_password(secret).map_err(explain)
 }
-fn remove(name: &str) -> Result<(), String> {
+fn remove_entry(name: &str) -> Result<(), String> {
     match entry(name)?.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
         Err(e) => Err(explain(e)),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+use {read_entry as read, remove_entry as remove, write_entry as write};
+#[cfg(target_os = "macos")]
+use together::{read, remove, write};
+
+/// After every update, macOS asks the person about each Keychain entry the app
+/// reads, because the app isn't signed by a known developer. So everything is in
+/// one entry, read once and then kept in memory until the app closes. Other
+/// systems don't ask like that, and Windows limits how long an entry can be.
+#[cfg(target_os = "macos")]
+mod together {
+    use super::{read_entry, remove_entry, write_entry};
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    pub const ALL: &str = "all-sign-ins";
+    type Secrets = BTreeMap<String, String>;
+
+    /// Held while macOS asks, so that two reads at once don't ask twice.
+    static KNOWN: Mutex<Option<Secrets>> = Mutex::new(None);
+
+    fn known() -> MutexGuard<'static, Option<Secrets>> {
+        KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn saved() -> Result<Secrets, String> {
+        let Some(all) = read_entry(ALL)? else { return Ok(Secrets::new()) };
+        serde_json::from_str(&all).map_err(|_| {
+            format!("The saved sign-ins are damaged. In Keychain Access, delete the \"Mail Tidy\" entry named {ALL}, then sign in again.")
+        })
+    }
+
+    /// Starts from what is saved, not from memory, in case another copy of the
+    /// app has saved something since.
+    fn change(known: &mut Option<Secrets>, change: impl FnOnce(&mut Secrets)) -> Result<(), String> {
+        let mut all = saved()?;
+        change(&mut all);
+        if all.is_empty() {
+            remove_entry(ALL)?;
+        } else {
+            write_entry(ALL, &serde_json::to_string(&all).map_err(|e| e.to_string())?)?;
+        }
+        *known = Some(all);
+        Ok(())
+    }
+
+    /// Something saved in an entry of its own by an earlier version is moved in.
+    pub fn read(name: &str) -> Result<Option<String>, String> {
+        let mut known = known();
+        if known.is_none() {
+            *known = Some(saved()?);
+        }
+        if let Some(secret) = known.as_ref().and_then(|all| all.get(name)) {
+            return Ok(Some(secret.clone()));
+        }
+        let Some(secret) = read_entry(name)? else { return Ok(None) };
+        // If it can't be moved, it stays where it was and still works.
+        if change(&mut known, |all| drop(all.insert(name.into(), secret.clone()))).is_ok() {
+            let _ = remove_entry(name);
+        }
+        Ok(Some(secret))
+    }
+
+    pub fn write(name: &str, secret: &str) -> Result<(), String> {
+        change(&mut known(), |all| drop(all.insert(name.into(), secret.into())))?;
+        // The new one is saved and comes first, so an old one left behind isn't used.
+        let _ = remove_entry(name);
+        Ok(())
+    }
+
+    /// The old entry goes first, or `read` could bring it back.
+    pub fn remove(name: &str) -> Result<(), String> {
+        let mut known = known();
+        remove_entry(name)?;
+        change(&mut known, |all| drop(all.remove(name)))
+    }
+
+    /// As if the app had been closed and opened again.
+    #[cfg(test)]
+    pub fn reopen() {
+        *known() = None;
     }
 }
 
@@ -271,5 +356,31 @@ mod tests {
         assert!(ai_key("http://localhost:11434/v1/").unwrap().is_none());
         remove_ai_key("api.fireworks.ai").unwrap();
         assert!(ai_key("api.fireworks.ai").unwrap().is_none());
+
+        #[cfg(target_os = "macos")]
+        {
+            use together::{reopen, ALL};
+            assert!(read_entry(ALL).unwrap().is_none(), "nothing is left once everything is removed");
+
+            write_entry(&entry_name(&fastmail), "fmu1-old").unwrap();
+            write_entry(URLSCAN, "old-key").unwrap();
+            reopen();
+            assert!(is_token("fmu1-old") && urlscan_key().unwrap().as_deref() == Some("old-key"));
+            assert!(read_entry(&entry_name(&fastmail)).unwrap().is_none() && read_entry(URLSCAN).unwrap().is_none(), "moved, not copied");
+            reopen();
+            assert!(is_token("fmu1-old") && urlscan_key().unwrap().as_deref() == Some("old-key"));
+
+            write_entry(URLSCAN, "left-behind").unwrap();
+            assert_eq!(urlscan_key().unwrap().as_deref(), Some("old-key"));
+            remove_urlscan_key().unwrap();
+            assert!(urlscan_key().unwrap().is_none(), "an old one doesn't come back");
+
+            write_entry(ALL, "damaged").unwrap();
+            reopen();
+            assert!(load(&fastmail).is_err() && save_urlscan_key("new").is_err());
+            assert_eq!(read_entry(ALL).unwrap().as_deref(), Some("damaged"), "not written over");
+            remove_entry(ALL).unwrap();
+            reopen();
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! Mail the person asked to always see under "Client emails": the USPS daily digest,
+//! Mail the person asked to always see under "Worth reading": the USPS daily digest,
 //! anything medical, and what matches a rule of theirs in `custom_rules`.
 //!
 //! This decides only which page lists a message, and that it isn't suggested for
@@ -67,9 +67,9 @@ impl Texts {
     }
 }
 
-fn matching<'a>(m: &Message, texts: &Texts, rules: &'a BTreeSet<CustomRule>, list: RuleList) -> Option<(&'a CustomRule, Match)> {
+fn matching<'a>(m: &Message, texts: &Texts, rules: &'a BTreeSet<CustomRule>, list: RuleList, counts: impl Fn(Match) -> bool) -> Option<(&'a CustomRule, Match)> {
     let looked_at = [texts.name.as_str(), texts.subject.as_str(), texts.first_lines(m)];
-    rules.iter().filter(|r| r.list == list).find_map(|r| Some((r, r.matches(m, &looked_at)?)))
+    rules.iter().filter(|r| r.list == list).find_map(|r| Some((r, r.matches(m, &looked_at).filter(|how| counts(*how))?)))
 }
 
 pub(crate) fn matches_rule(name: &str) -> String {
@@ -77,12 +77,14 @@ pub(crate) fn matches_rule(name: &str) -> String {
 }
 
 /// The rule that lists this message under Ads. Whether it may is for the caller to check:
-/// `why` counts for more, and so does everything that shows the mail matters.
-pub(crate) fn ads_rule<'a>(m: &Message, rules: &'a BTreeSet<CustomRule>) -> Option<&'a CustomRule> {
+/// `why` counts for more, and so does everything that shows the mail matters. A theme says
+/// what the sender's mail is mostly about, so it is no reason to hide a message that
+/// `may_matter` by what it says itself.
+pub(crate) fn ads_rule<'a>(m: &Message, rules: &'a BTreeSet<CustomRule>, may_matter: bool) -> Option<&'a CustomRule> {
     if m.auth == Auth::Fail || !rules.iter().any(|r| r.list == RuleList::Ads) {
         return None;
     }
-    matching(m, &Texts::of(m), rules, RuleList::Ads).map(|(rule, _)| rule)
+    matching(m, &Texts::of(m), rules, RuleList::Ads, |how| how != Match::Theme || !may_matter).map(|(rule, _)| rule)
 }
 
 /// Why she always wants to see a message, or None if nothing says so.
@@ -101,7 +103,7 @@ pub(crate) fn why(m: &Message, rules: &BTreeSet<CustomRule>) -> Option<Always> {
     }
 
     let first_lines = texts.first_lines(m);
-    if let Some((rule, how)) = matching(m, &texts, rules, RuleList::Read) {
+    if let Some((rule, how)) = matching(m, &texts, rules, RuleList::Read, |_| true) {
         return Some(Always { reason: matches_rule(&rule.name), from_them: how == Match::Website, rule: Some(rule.name.clone()) });
     }
 

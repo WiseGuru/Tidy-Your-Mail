@@ -45,7 +45,7 @@ Gradle builds the Rust library and writes the Kotlin that calls it (`android/app
 ## The inbox
 
 - **Every message in the inbox has a group.** The desktop's lists hold only recent unread mail, and ordinary newsletters are in none of them. In a mail client that would hide mail.
-- **The order** is Your contacts, Needs you, Others you know, Act soon, Found in Spam, Not sure, Services you use, and last a new group, Newsletters and the rest.
+- **The order** is Your contacts, Needs you, Others you know, Act soon, Found in Spam, Not sure, Services you use, and last a new group, Newsletters and the rest. Each [topic](../mail-tidy/README.md#topics) with three or more messages there has a section of its own just before it.
 - **Possible scams and Looks like spam** have screens of their own, with a count at the top of the inbox.
 - **Read mail stays in its group**, under the unread. A button switches to one list by date.
 - **How:** `Sorter` in `analyze.rs` decides about one message, for both apps.
@@ -78,7 +78,7 @@ Each is a session of its own and ends with something to try.
 1. **IMAP, groups and sync, without a phone.** Built, except that `read_auth` doesn't know the name that Yahoo uses for its sender check. Until then nothing from Yahoo counts as confirmed, as at an unknown service, and Alerts says so.
 2. **First usable version.** Built: accounts, inbox, open message, folders, search, the changes with Undo, marks, Later, Alerts and all scam checks. [What was tried](TESTING.md#state-on-android) was in the emulator, so it stays open until it works with real accounts on a phone.
 3. **New mail at once, and notifications.**
-4. **AI reading and the rest of the desktop's features.** AI reading is built, with the list of models, prices and costs. Left are URLScan, flagging a message, folders for topics, "Could go" and "Suggested filters", with searches for rules in Fastmail and Gmail only.
+4. **AI reading and the rest of the desktop's features.** AI reading is built, with the list of models, prices and costs. Left are URLScan, flagging a message, folders to file into, topics from AI and of the person's own, "Could go" and "Suggested filters", with searches for rules in Fastmail and Gmail only.
 5. **Writing and sending.** New, Reply, Reply all, Forward, drafts, attachments, signature, and 10 seconds to undo. Answering a possible scam, or an address that isn't the sender's, asks first. If the connection drops while sending, the app says that the message may have been sent, and never sends it again by itself. `mail-builder` (MIT or Apache-2.0) could write the messages, but wasn't tried.
 6. **Public release.** "Sign in with Fastmail", which [needs no registration for native apps](https://www.fastmail.com/dev/). Opening a setup file from the desktop. A signed download on GitHub, a setup guide and a security review.
 

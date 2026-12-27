@@ -11,7 +11,7 @@ Update this when a test layer, a check or a known Linux problem changes.
 | Phone tests, core (`--features phone,stand-in`) | The exact form of every change that only the phone may ask for, in JMAP, IMAP and Gmail's labels, and that a refusal or a cut connection loses no mail | No |
 | Phone tests, `mobile/` | Sync, groups, the queue of changes, undo, cleaning of HTML, what each button may do, and which mail an AI model gets, against a mail service in memory and an AI service on this computer | No |
 | Phone tests, `android/` | Names of attachments, numbers of links, code style, Android's own checks, and what the manifest may ask for | No |
-| Keyring test | Every sign-in of an account, the URLScan key and an AI key can be saved, replaced and removed | No |
+| Keyring test | Every sign-in of an account, the URLScan key and an AI key can be saved, replaced and removed. On a Mac, also that they share one Keychain entry and that entries from earlier versions are moved into it | No |
 | Script tests (`npm run test:scripts`) | The engine download keeps the right files and refuses a changed one, and the AI benchmark scores correctly | No |
 | [AI benchmark](AI_BENCHMARK.md) | How well each model reads mail with the app's own prompt and checks | No, unless you add your own |
 | [Live check](../mail-tidy/README.md#check-a-real-account-from-the-terminal) | The mail code works with the real service, without the window. With `saved`, how the rules sort everything the app last read | Yes, prints counts only |
@@ -83,24 +83,27 @@ Use a built app (`npm run build -- --debug --no-bundle`, then `src-tauri/target/
 For each service:
 
 - The app connects, shows progress and finishes a scan with the right account name.
-- One Ads sender, one person under Client emails and one copied search all look right in the mail service.
+- One Ads sender, one person under Worth reading and one copied search all look right in the mail service.
 - The unread count in the mail service hasn't changed, allowing for new mail.
 - Open works for a message in the inbox, one in a folder and one in Spam: the right message, in the right account.
+- Each message shows the folder it is in, in the list and beside its date: one in the inbox, one in a folder and one in Spam. In Gmail, one with a label shows Inbox and the label, and an archived one without a label shows All Mail.
 - Under Ads, tick several senders and press Trash in the bar: all of them turn red, and nothing moves in the mail service.
 - Scams and "Looks like spam" have no wanted mail in them, and everything under "Found in Spam" is genuine.
 - Open works for a message under "Looks like spam".
-- Under Client emails, press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
+- Unread list mail that came today is on some page, most of it under Ads, New list mail. Open and Mark as… work there, and there is no Trash button.
+- Under Worth reading, press Done on one message and Later on another: the next one comes up each time, and neither changes in the mail service. Undo and Put back return them. After reopening, both are still cleared, and the next day the Later one is back.
 - Where changes aren't allowed, the button says Done, and there is no File button.
 - With many messages, the list and the chosen message scroll, and Done stays in view. When the message is under the list, the page scrolls instead.
-- Mark a person as known under Review: they move to Others you know, under Client emails, at once. Remove the mark, and they move back. A company moves to Services you use instead.
-- Under Client emails, no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
-- The USPS daily digest, medical mail and mail that matches a custom rule are under Client emails, and none of it is under Ads or Review. Advertising isn't there. Fake USPS mail is under Scams or Review.
-- Under Custom rules, add a rule with a word from the subject of a message under Review: it moves to Client emails, under Your rules, at once. Edit the rule so that it no longer matches, and the message moves back. Remove the Porsche Club rule, reopen the app, and it stays gone.
-- Edit the rule to list under Ads: its messages move to Ads, under Your rules, and Open and Flag… work there. A message from a contact, an alert and a possible scam that match it stay where they are.
-- Press Done under Review, go to Client emails and press Undo: Review comes back with the message chosen.
-- Press Not a scam and Not spam: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
-- Under Client emails, press Mark as scam: the message moves to Scams with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under Ads.
+- Under Review, press Mark as… and choose Known sender for a person: they move to Others you know, under Worth reading, at once. Remove the mark, and they move back. A company moves to Services you use instead.
+- Under Worth reading, no company is among Your contacts or Others you know, and no person is under Services you use. "Act soon" has only real alerts, and no newsletter.
+- The USPS daily digest, medical mail and mail that matches a custom rule are under Worth reading, and none of it is under Ads or Review. Advertising isn't there. Fake USPS mail is under Scams or Review.
+- Under Custom rules, add a rule with a word from the subject of a message under Review: it moves to Worth reading, under Your rules, at once. Edit the rule so that it no longer matches, and the message moves back. Remove the Porsche Club rule, reopen the app, and it stays gone.
+- Edit the rule to list under Ads: its messages move to Ads, under Your rules, and Open and Mark as… work there. A message from a contact, an alert and a possible scam that match it stay where they are.
+- Press Done under Review, go to Worth reading and press Undo: Review comes back with the message chosen.
+- Under Scams and "Looks like spam", press Mark as… and choose Real: each message leaves its list at once. Check mail again, and it stays that way. Remove flag or Remove brings it back. Nothing moves in the mail service.
+- Under Worth reading, press Mark as… and choose Scam: the message moves to Scams with the reason, and so does the sender's other mail if the app says it counts for them. Undo brings all of it back. Spam does the same under Ads.
 - After marking a scam with a link, its site is at the bottom of Scams, and other mail that leads there is a possible scam too. No newsletter service or real company is in that list. Remove takes the site back.
+- Mark as… opens beside its button, all of it inside the window, also in a small window and with large text. The Up and Down keys move through it. Esc, a click beside it and scrolling close it, and nothing changes.
 - Flag a contact's message as a scam: only that message moves. Real isn't offered for one the app doesn't doubt.
 - With an AI model on, save a note on a message: the AI reads that one again, and only that one.
 - After closing and reopening, it shows the last results with their date, then checks again without asking to sign in. The page doesn't jump when the check ends.
@@ -152,7 +155,7 @@ Moving the setup, once, with a second computer or a second user on this one:
 The layout, once:
 
 - Drag the window from large to its smallest and back, at 70%, 100% and 140% text. Nothing is cut off or scrolls sideways, and Settings stays in view. Text shrinks only once the window is small, and grows back.
-- During a check, its progress is at the bottom left, and the lists don't move.
+- During a check, its progress is in a bar across the bottom of the window, and the lists don't move. The bar stays while the AI reads, then goes away. It doesn't cover Settings or a message's buttons.
 - With the network off, Check mail again turns the number beside Alerts red, and the page gives the reason.
 
 After updating from a version that could only connect one account, once:
@@ -170,20 +173,30 @@ In the live check's output:
 AI reading, once with each of the three choices:
 
 - "Try it and save" reports the practice message. A wrong key, a wrong address and a file that isn't a model each give a reason, and nothing is saved.
-- After saving, messages under Client emails get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
+- After saving, messages under Worth reading get summaries, those that need you are under "Needs you" in their own color (from your contacts, first in that group), and Stop reading works.
 - Possible scams and "Looks like spam" have no AI summary.
 - With a model file, close the app while it reads, and once end it from the system monitor (Activity Monitor on a Mac): no `llama-server` is left running. The monitor shows the app twice then, because a second copy watches the model. On Linux, end each of them once.
 - With a remote service, Find models lists models with prices. Typing part of a name shortens the list, and picking one fills in the Model box.
 - After a run, Settings shows its messages and cost. The next day, the cost for the day before is close to what the service's own page says.
 - No AI removes every summary, and the `ai-*.json` files in the app's data folder are gone. The AI use in Settings stays.
-- Show headers works on a message under Client emails and on a possible scam, with AI reading off.
+- Show headers works on a message under Worth reading and on a possible scam, with AI reading off.
 
-Rules and folders from AI, with a remote service and with a model on the computer:
+Topics, on each service:
 
-- With a remote service, the first press of Write rules or Suggest folders with AI asks for a yes with a box to tick. Cancel sends nothing. After the yes, neither asks again. Remove key and add it again: it asks again. A model on the computer never asks.
+- Most list mail under Ads and Suggested filters has a topic that fits. `topic_check` counts how much does, and with `--ai` how often a model agrees with the app's lists. Its counts are safe to share: `cargo run --manifest-path core/Cargo.toml --example topic_check -- <app data folder>`, and with `--ai` the service's key on standard input.
+- Change topic, No topic and a topic of your own each count at once, stay after reopening, and Let the app decide undoes them.
+- **Paste a search that has a whole website** into Fastmail and into Gmail. It finds mail from that website, also from a longer address such as `mail.example.com`, and nothing else. Neither service's help pages settle this.
+- On icloud.com, look whether a rule can go by a whole website. The app assumes it can't.
+- A rule for a topic under Worth reading, and one under Ads, list what they should. No order or bill moves to Ads.
+- On the phone, a topic with three or more messages has its own section, Show all opens only that topic, and a list message shows its topic.
+
+Rules, folders and topics from AI, with a remote service and with a model on the computer:
+
+- With a remote service, the first press of Write rules, Suggest folders with AI or Sort senders with AI asks for a yes with a box to tick. Cancel sends nothing. After the yes, none of them asks again. Remove key and add it again: it asks again. A model on the computer never asks.
 - Under Custom rules, ask for mail from a club that writes to you, for a shop's mail under Ads, and for something rules can't do, such as deleting old mail. The rules and the examples fit, and the last one is explained. Save, Edit and Dismiss work. Nothing is in the list of rules before Save.
 - Under Suggested filters, after a new check, senders whose mail is mostly in one folder have that folder, with folders for years and months counted as the one they are in. Suggest folders with AI fills in others, Stop works, and the choices are still there after reopening.
-- No AI and disconnecting the account remove the folders that the AI chose.
+- Sort senders with AI gives topics to senders that had none, Stop works, and the topics are marked as the AI's and still there after reopening.
+- No AI and disconnecting the account remove the folders and topics that the AI chose.
 - `folder_check` shows how often the model chooses the folder that a sender's mail is already in. Its counts are safe to share: `cargo run --manifest-path core/Cargo.toml --example folder_check -- <app data folder>`, with the service's key on standard input.
 
 URLScan, once:
@@ -252,7 +265,7 @@ Tested on Ubuntu 26.04, KDE on Wayland, NVIDIA, WebKitGTK 2.52.6.
 | Disconnect | Passed | Passed |
 | Sign-in carried over from a version with one account | Passed | Passed |
 | Two accounts together | Passed | Passed |
-| Open a message | Not run | Passed for Client emails; Spam not tried |
+| Open a message | Not run | Passed for Worth reading; Spam not tried |
 | Automated mail under "Not sure" is about something important, not advertising | Not run | Not run in the app since the [TR-1](closed/tr-1.md) fix |
 | Possible scams, "Looks like spam" | Counted; nobody has judged the messages | Counted; nobody has judged the messages |
 | Done, Later, Undo and Put back | Passed | Passed |

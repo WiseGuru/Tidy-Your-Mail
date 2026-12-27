@@ -1,14 +1,15 @@
-//! Has the chosen model read the mail that is listed under Client emails and Review.
+//! Has the chosen model read the mail that is listed under Worth reading and Review.
 
 use super::client::{Client, Found, Problem, Said};
 use super::engine::Engine;
 use super::folders::{self, FolderChoices, FolderQuestion};
-use super::history::FolderHistory;
+use super::history::{FolderHistory, Sender, SenderHistory};
 use super::question::{Question, Reading, PROMPT};
 use super::reading::Read;
 use super::rules::{self, Drafts, RuleQuestion};
 use super::settings::{Choice, Service};
 use super::sites::{self, SiteQuestion};
+use super::themes::{self, ThemeChoices, ThemeQuestion};
 use super::usage::Tally;
 use crate::accounts::{Account, Store};
 use crate::custom_rules::CustomRule;
@@ -20,9 +21,12 @@ use crate::{DateTime, ReadItem, Utc};
 use reqwest::Url;
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// What was chosen for each sender's address: a `FolderChoices` or a `ThemeChoices`.
+type Choices = BTreeMap<String, String>;
 
 /// In one go. The rest is read after the next check.
 const MAX_MESSAGES: usize = 300;
@@ -167,20 +171,31 @@ impl Model {
     }
 
     /// Chooses folders for these senders and saves the choices as it goes. Returns how
-    /// many it found one for. An answer it can't use doesn't stop the rest.
+    /// many it found one for.
     pub fn choose_folders(&self, store: &Store, account: &Account, history: &FolderHistory, watch: &Watch) -> Result<usize, String> {
         self.check_made_for(&history.made_for)?;
-        let senders = &history.senders[..history.senders.len().min(folders::MAX_SENDERS)];
+        self.choose(&history.senders, watch, |senders| self.folders_for(&FolderQuestion { history, senders }), |chosen| store.add_folder_choices(account, chosen))
+    }
+
+    /// The same for what these senders write about.
+    pub fn choose_themes(&self, store: &Store, account: &Account, history: &SenderHistory, watch: &Watch) -> Result<usize, String> {
+        self.check_made_for(&history.made_for)?;
+        self.choose(&history.senders, watch, |senders| self.themes_for(&ThemeQuestion { history, senders }), |chosen| store.add_theme_choices(account, chosen))
+    }
+
+    /// Asks about some senders at a time. An answer it can't use doesn't stop the rest.
+    fn choose(&self, senders: &[Sender], watch: &Watch, ask: impl Fn(&[Sender]) -> Result<Choices, Problem>, save: impl Fn(Choices) -> Result<(), String>) -> Result<usize, String> {
+        let senders = &senders[..senders.len().min(folders::MAX_SENDERS)];
         let (mut found, mut problem) = (0, None);
         (watch.progress)(0, senders.len());
         for (n, some) in senders.chunks(folders::SENDERS_AT_ONCE).enumerate() {
             if (watch.cancelled)() {
                 break;
             }
-            match self.folders_for(&FolderQuestion { history, senders: some }) {
+            match ask(some) {
                 Ok(chosen) => {
                     found += chosen.len();
-                    store.add_folder_choices(account, chosen)?;
+                    save(chosen)?;
                 }
                 Err(Problem::Service(why)) => return Err(why),
                 Err(why) => problem = Some(why.text()),
@@ -193,14 +208,23 @@ impl Model {
     /// How often it chooses the folder that a sender's mail is already in. Saves nothing.
     pub fn check_folders(&self, history: &FolderHistory, known: &FolderChoices, watch: &Watch) -> Result<Agreement, String> {
         self.check_made_for(&history.made_for)?;
+        self.compare(&history.senders, known, watch, |senders| self.folders_for(&FolderQuestion { history: &history.hiding(senders), senders }))
+    }
+
+    /// How often it chooses the theme that the app's own lists have for a sender. Saves nothing.
+    pub fn check_themes(&self, history: &SenderHistory, known: &ThemeChoices, watch: &Watch) -> Result<Agreement, String> {
+        self.check_made_for(&history.made_for)?;
+        self.compare(&history.senders, known, watch, |senders| self.themes_for(&ThemeQuestion { history, senders }))
+    }
+
+    fn compare(&self, senders: &[Sender], known: &Choices, watch: &Watch, ask: impl Fn(&[Sender]) -> Result<Choices, Problem>) -> Result<Agreement, String> {
         let mut all = Agreement::default();
-        for (n, some) in history.senders.chunks(folders::SENDERS_AT_ONCE).enumerate() {
-            (watch.progress)(n * folders::SENDERS_AT_ONCE, history.senders.len());
-            let hidden = history.hiding(some);
-            match self.folders_for(&FolderQuestion { history: &hidden, senders: some }) {
+        for (n, some) in senders.chunks(folders::SENDERS_AT_ONCE).enumerate() {
+            (watch.progress)(n * folders::SENDERS_AT_ONCE, senders.len());
+            match ask(some) {
                 Ok(chosen) => for sender in some {
                     match chosen.get(&sender.email) {
-                        Some(folder) if known.get(&sender.email) == Some(folder) => all.same += 1,
+                        Some(choice) if known.get(&sender.email) == Some(choice) => all.same += 1,
                         Some(_) => all.different += 1,
                         None => all.none += 1,
                     }
@@ -217,6 +241,11 @@ impl Model {
         question.check(&said.text).map_err(Problem::Message)
     }
 
+    fn themes_for(&self, question: &ThemeQuestion) -> Result<ThemeChoices, Problem> {
+        let said = self.ask(themes::PROMPT, &question.as_data(), &question.schema())?;
+        question.check(&said.text).map_err(Problem::Message)
+    }
+
     pub fn try_out(&self, now: DateTime<Utc>) -> Result<(Reading, Duration), String> {
         let all = overview::practice(now);
         let item = all.read_check.iter().find(|i| !i.destinations.is_empty()).ok_or("The practice mail is missing.")?;
@@ -227,12 +256,13 @@ impl Model {
     }
 }
 
-/// Senders by whether the model chose the folder that their mail is in.
+/// Senders by whether the model chose the folder that their mail is in, or the theme that
+/// the app's own lists have for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Agreement {
     pub same: usize,
     pub different: usize,
-    /// It chose no folder.
+    /// It chose none.
     pub none: usize,
     /// They were in a question with an answer that couldn't be used.
     pub unusable: usize,
@@ -753,6 +783,56 @@ mod tests {
         assert!(model.choose_folders(&store, &account, &history, &unwatched()).is_err());
         assert!(!store.folder_choices_file(&account).exists());
         assert_eq!(model.asked.get().requests, 1, "it was still paid for");
+    }
+
+    #[test]
+    fn the_ai_sorts_only_senders_that_the_apps_own_lists_did_not() {
+        let named = |name: &str, email: &str| Message { bulk: true, from_name: name.into(), ..mail(email, email, "Weekly", 3) };
+        let (store, account) = history::tests::store("ai-themes", [named("Joy", "joy@a.example"), named("Joy Recipes", "joy@b.example"), Message { bulk: false, ..named("Ann", "ann@c.example") }].into(), &[]);
+        let theme_of = |email: &str| {
+            let (_, accounts) = overview::recall(&store, now()).unwrap().unwrap();
+            accounts[0].saved.as_ref().unwrap().1.messages.iter().find(|m| m.from_email == email).unwrap().theme.clone().map(|t| (t.name, t.by_ai))
+        };
+        assert_eq!((theme_of("joy@a.example"), theme_of("joy@b.example")), (None, Some(("Recipes".into(), false))));
+        assert!(SenderHistory::gather(&store, &account, now()).is_err(), "she didn't agree yet");
+        history::tests::agree(&store);
+        store.add_theme("Boats").unwrap();
+        let history = SenderHistory::gather(&store, &account, now()).unwrap();
+        let answer = |topic: &str| vec![(200, chat_answer(&json!({ "answers": [{ "sender": 1, "topic": topic }] }).to_string()))];
+        let (mut model, log) = model(answer("17"));
+        assert!(model.choose_themes(&store, &account, &history, &unwatched()).is_err() && log.lock().unwrap().is_empty(), "put together for another model");
+        model.choice = history.made_for.clone();
+        assert_eq!(model.choose_themes(&store, &account, &history, &unwatched()).unwrap(), 1);
+        let sent = format!("{:?}", log.lock().unwrap());
+        assert!(sent.contains("joy@a.example") && sent.contains("Boats") && !sent.contains("joy@b.example") && !sent.contains("ann@c.example"));
+        assert_eq!((theme_of("joy@a.example"), theme_of("joy@b.example")), (Some(("Boats".into(), true)), Some(("Recipes".into(), false))));
+        assert!(SenderHistory::gather(&store, &account, now()).unwrap().is_empty(), "nothing is left to ask");
+
+        // Its choice goes with the topic, with AI reading and with the account.
+        store.remove_theme("Boats").unwrap();
+        assert_eq!(theme_of("joy@a.example"), None);
+        let (file, on) = (store.theme_choices_file(&account), store.ai_settings().unwrap());
+        assert!(file.exists());
+        store.save_ai_settings(&Settings { choice: Choice::Off, ..on.clone() }).unwrap();
+        assert!(!file.exists());
+        store.save_ai_settings(&on).unwrap();
+        history::tests::agree(&store);
+        store.add_theme_choices(&account, [("joy@a.example".to_string(), "Pets".to_string())].into()).unwrap();
+        store.remove(&account).unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_check_of_themes_counts_how_often_the_model_agrees() {
+        let named = |name: &str, email: &str| Message { bulk: true, from_name: name.into(), ..mail(email, email, "Weekly", 3) };
+        let (store, account) = history::tests::store("ai-theme-check", [named("Joy", "joy@a.example"), named("Joy Recipes", "joy@b.example")].into(), &[]);
+        history::tests::agree(&store);
+        let (history, known) = SenderHistory::with_known_themes(&store, &account, now()).unwrap();
+        assert_eq!(known, [("joy@b.example".to_string(), "Recipes".to_string())].into());
+        let (mut model, _) = model(vec![(200, chat_answer(&json!({ "answers": [{ "sender": 1, "topic": "2" }] }).to_string()))]);
+        model.choice = history.made_for.clone();
+        assert_eq!(model.check_themes(&history, &known, &unwatched()).unwrap(), Agreement { different: 1, ..Default::default() });
+        assert!(!store.theme_choices_file(&account).exists());
     }
 
     #[test]
