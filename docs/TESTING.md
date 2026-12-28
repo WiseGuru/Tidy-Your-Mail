@@ -263,8 +263,8 @@ The phone app, on a phone with real accounts. Use messages that don't matter:
 
 ### Releasing a version
 
-1. Set the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `core/Cargo.toml`, then run `npm install --package-lock-only` and `cargo update -w` in `core/` and `src-tauri/`. `node scripts/check-release.mjs tag v0.4.0` names what was missed.
-2. Merge to `main`, then push a tag such as `v0.4.0` from there. [The workflow](../.github/workflows/release.yml) tests, waits for the owner's approval, builds, and leaves a draft.
+1. Set the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `core/Cargo.toml`, then run `npm install --package-lock-only` and `cargo update -w` in `core/`, `src-tauri/` and `mobile/`. `node scripts/check-release.mjs tag v0.4.0` names what was missed.
+2. Merge to `main`, then push a tag such as `v0.4.0` from there. [The workflow](../.github/workflows/release.yml) tests, waits for the owner's approval, first for the Mac and then for Linux, builds, and leaves a draft.
 3. Install the draft's files and try them, by the list below. A draft reaches nobody.
 4. Publish it as the latest release. Installed copies find it within a day. A prerelease is never offered to them.
 

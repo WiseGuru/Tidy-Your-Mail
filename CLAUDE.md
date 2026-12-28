@@ -1,6 +1,6 @@
 # Tidy-Your-Mail
 
-Mail Tidy is a desktop app (Tauri 2) that looks at Fastmail, Gmail and iCloud Mail accounts and suggests what to read, delete or file, and points out possible scams and real mail in Spam. It only reads mail, unless the person allows filing and marking as read for an account. The app is in `mail-tidy/`. It is at version 0.3.0 and is having its first tests with real accounts on Linux. An Android app that uses the same rules is in `mail-tidy/mobile/` (Rust) and `mail-tidy/android/` (Kotlin). It is in its first tests on a real phone.
+Mail Tidy is a desktop app (Tauri 2) that looks at Fastmail, Gmail and iCloud Mail accounts and suggests what to read, delete or file, and points out possible scams and real mail in Spam. It only reads mail, unless the person allows filing and marking as read for an account. The app is in `mail-tidy/`. It is at version 0.4.0 and is having its first tests with real accounts on Linux. An Android app that uses the same rules is in `mail-tidy/mobile/` (Rust) and `mail-tidy/android/` (Kotlin). It is in its first tests on a real phone.
 
 ## Commands
 
